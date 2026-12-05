@@ -39,7 +39,7 @@ export const CAMERA_PRESETS: Record<
 > = {
   chase: { pos: [0, 3.78, -10.1], target: [0, 0.42, 8.2], fov: 42, label: 'FSD Chase' },
   topdown: { pos: [0, 31.0, 7.6], target: [0, 0.0, 8.2], fov: 44, label: 'Top-Down' },
-  side: { pos: [14.2, 2.35, 6.2], target: [0, 0.75, 6.6], fov: 38, label: 'Side Profile' },
+  side: { pos: [34.5, 4.6, 6.8], target: [0, 0.75, 6.8], fov: 44, label: 'Side Profile' },
   studio: { pos: [4.8, 1.85, -5.8], target: [0, 0.70, 3.4], fov: 40, label: 'Studio 3/4' },
 };
 

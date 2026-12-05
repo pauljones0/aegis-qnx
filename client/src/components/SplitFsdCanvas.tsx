@@ -109,7 +109,7 @@ export function SplitFsdCanvas({ frame, cameraPreset, theme, onUserOrbit }: Spli
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.minDistance = 4.5;
-    controls.maxDistance = 42.0;
+    controls.maxDistance = 56.0;
     controls.maxPolarAngle = Math.PI * 0.485;
     controls.minPolarAngle = 0.08;
     controls.enabled = inspectTarget === null;

@@ -85,18 +85,25 @@ function loadAssetOnce(key: ModelAssetKey): Promise<NormalizedAsset> {
   const spec = MODEL_PATHS[key];
   const loader = new GLTFLoader();
   const promise = new Promise<NormalizedAsset>((resolve) => {
-    loader.load(
-      spec.url,
-      (gltf) => {
-        const normalized = normalizeGlbScene(gltf.scene, spec.targetLengthM);
-        resolve({ template: normalized });
-      },
-      undefined,
-      (err) => {
-        console.warn(`[AegisQNX] Fallback mesh for ${key}:`, err);
-        resolve({ template: buildFallbackBox(spec.targetLengthM, key === 'suv') });
-      },
-    );
+    const attemptLoad = (retriesLeft: number): void => {
+      loader.load(
+        spec.url,
+        (gltf) => {
+          const normalized = normalizeGlbScene(gltf.scene, spec.targetLengthM);
+          resolve({ template: normalized });
+        },
+        undefined,
+        (err) => {
+          if (retriesLeft > 0) {
+            setTimeout(() => attemptLoad(retriesLeft - 1), 250);
+            return;
+          }
+          console.warn(`[AegisQNX] Fallback mesh for ${key}:`, err);
+          resolve({ template: buildFallbackBox(spec.targetLengthM, key === 'suv') });
+        },
+      );
+    };
+    attemptLoad(1);
   });
 
   assetPromises.set(key, promise);
