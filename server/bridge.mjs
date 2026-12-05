@@ -1,13 +1,19 @@
 #!/usr/bin/env node
-import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
-import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { parseKev } from '../shared/kevParser.mjs';
+import { decodePcapng, encodePcapng } from '../shared/pcapngCodec.mjs';
+import {
+  createHighwayWorld,
+  stepHighwayWorld,
+  triggerCutInHazard,
+} from '../shared/vehiclePhysics.mjs';
+import { QnxTargetConnector } from './qnxConnector.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,42 +21,62 @@ const ROOT = path.resolve(__dirname, '..');
 const CAPTURES_DIR = path.join(ROOT, 'captures');
 const DIST_DIR = path.join(ROOT, 'dist');
 const SPIKE_LOG_PATH = path.join(ROOT, 'SPIKE_LOG.md');
-const QEMU_LIVE_SCRIPT = path.join(ROOT, 'scripts', 'qemu-live.py');
+const LUA_DISSECTOR_PATH = path.join(ROOT, 'tools', 'wireshark', 'qnx_ipc.lua');
 
 const SCENARIO_META = {
+  baseline_cruise: {
+    id: 'baseline_cruise',
+    title: 'Nominal Highway Cruise (Zero Faults)',
+    faultLabel: 'Baseline continuous ACC + EV traction loop (no fault injected)',
+    description:
+      'Both Monolithic and QNX 8.0 architectures cruise smoothly through multi-lane traffic over 20 Hz IPC.',
+  },
   kill_lidar: {
     id: 'kill_lidar',
     title: 'Sensor Kill (SIGKILL)',
     faultLabel: 'SIGKILL -> aegis-lidar (uid=101) & aegis-mono (uid=104)',
-    description: 'Kills LiDAR resource manager mid-hazard. Monolithic loses all control; QNX Brake kernel watchdog locks 100% AEB while Guardian respawns LiDAR with a new PID.',
+    description:
+      'Kills LiDAR resource manager mid-hazard. Monolithic loses all control; QNX Brake & Motor watchdogs cut traction torque and lock 100% AEB while Guardian respawns LiDAR.',
   },
   segv_planner: {
     id: 'segv_planner',
     title: 'Planner Fault (SIGSEGV)',
     faultLabel: 'SIGSEGV -> aegis-planner (uid=102) & aegis-mono (uid=104)',
-    description: 'Triggers a null-pointer dereference in planning. Monolithic aborts on Signal 11; QNX isolates fault to Planner while Brake holds AEB and Guardian respawns.',
+    description:
+      'Triggers a null-pointer dereference in planning. Monolithic aborts on Signal 11; QNX isolates fault to Planner while Motor/Brake hold AEB and Guardian respawns.',
   },
   cpu_flood: {
     id: 'cpu_flood',
     title: 'CPU Saturation (Priority & Lock Interference)',
     faultLabel: 'Equal Prio-10 CPU flood in aegis-infotainment & mono worker',
-    description: 'Spawns a Prio-10 CPU flood inside infotainment AND inside Monolithic peer thread. Monolithic lock/CPU stalls; QNX real-time priority preemption keeps safety loop responsive.',
+    description:
+      'Spawns a Prio-10 CPU flood inside infotainment AND inside Monolithic peer thread. Monolithic lock/CPU stalls; QNX real-time priority preemption keeps safety loop responsive.',
   },
   rogue_brake: {
     id: 'rogue_brake',
     title: 'Rogue Brake Release (Kernel Ability EPERM)',
     faultLabel: 'UID-200 unauthorized DCMD_AEGIS_SET_CMD',
-    description: 'Untrusted UID-200 module sends DCMD_AEGIS_SET_CMD to drop braking. Monolithic lacks address/privilege isolation; QNX Brake rejects with EPERM via iofunc_client_info_able(aegis/brake_write).',
+    description:
+      'Untrusted UID-200 module sends DCMD_AEGIS_SET_CMD to drop braking. Monolithic lacks address/privilege isolation; QNX Brake rejects with EPERM via iofunc_client_info_able(aegis/brake_write).',
+  },
+  rogue_motor: {
+    id: 'rogue_motor',
+    title: 'Rogue Motor Unintended Acceleration (Kernel Ability EPERM)',
+    faultLabel: 'UID-200 unauthorized DCMD_AEGIS_SET_TORQUE (+350 N*m)',
+    description:
+      'Untrusted UID-200 module commands +350 N*m full-throttle motor torque during cut-in. Monolithic accelerates into the lead vehicle; QNX Motor blocks with EPERM via iofunc_client_info_able(aegis/motor_write).',
   },
   chaos_storm: {
     id: 'chaos_storm',
-    title: 'Chaos Storm (All 4 Simultaneous Faults)',
-    faultLabel: 'CPU flood + UID-200 SET_CMD + SIGKILL LiDAR + SIGSEGV Planner',
-    description: 'Combines CPU flood, unauthorized DCMD_AEGIS_SET_CMD, SIGKILL on LiDAR, and SIGSEGV on Planner during a single emergency cut-in. QNX contains every fault, blocks EPERM, holds AEB, respawns both servers, and stops safely.',
+    title: 'Chaos Storm (All Simultaneous Faults)',
+    faultLabel: 'CPU flood + UID-200 brake/motor spoofs + SIGKILL LiDAR + SIGSEGV Planner',
+    description:
+      'Combines CPU flood, unauthorized brake/motor devctl spoofs, SIGKILL on LiDAR, and SIGSEGV on Planner. QNX contains every fault, blocks EPERM, cuts motor torque, holds AEB, respawns servers, and stops safely.',
   },
 };
 
 const VALID_SCENARIOS = new Set(Object.keys(SCENARIO_META));
+const UPLOAD_LIMIT_BYTES = 25 * 1024 * 1024;
 
 function parseArgs(argv) {
   const opts = {
@@ -81,6 +107,10 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.jsonl': 'application/x-ndjson; charset=utf-8',
+  '.kev': 'application/octet-stream',
+  '.pcapng': 'application/octet-stream',
+  '.lua': 'text/plain; charset=utf-8',
+  '.glb': 'model/gltf-binary',
   '.md': 'text/markdown; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
@@ -100,27 +130,34 @@ function delay(ms) {
 }
 
 async function readShaMap() {
-  const raw = await fsp.readFile(path.join(CAPTURES_DIR, 'SHA256SUMS'), 'utf8');
-  const map = new Map();
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const match = trimmed.match(/^([a-f0-9]{64})\s+(.+)$/i);
-    if (match) {
-      map.set(match[2].trim(), match[1].toLowerCase());
+  try {
+    const raw = await fsp.readFile(path.join(CAPTURES_DIR, 'SHA256SUMS'), 'utf8');
+    const map = new Map();
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const match = trimmed.match(/^([a-f0-9]{64})\s+(.+)$/i);
+      if (match) {
+        map.set(match[2].trim(), match[1].toLowerCase());
+      }
     }
+    return map;
+  } catch {
+    return new Map();
   }
-  return map;
 }
 
 function summarizeFrames(frames) {
   if (!frames.length) return null;
   const first = frames[0];
   const last = frames[frames.length - 1];
-  const sawWatchdog = frames.some((f) => f.qnx?.watchdog_tripped);
-  const maxRogueBlocks = frames.reduce((acc, f) => Math.max(acc, f.qnx?.rogue_blocks ?? 0), 0);
+  const sawWatchdog = frames.some((f) => f.qnx?.watchdog_tripped || f.qnx?.motor?.watchdog_tripped);
+  const maxRogueBlocks = frames.reduce(
+    (acc, f) => Math.max(acc, (f.qnx?.rogue_blocks ?? 0) + (f.qnx?.motor?.rogue_blocks ?? 0)),
+    0,
+  );
   const maxRespawns = frames.reduce((acc, f) => Math.max(acc, f.qnx?.respawn_count ?? 0), 0);
-  const monoCrashFrame = frames.find((f) => f.mono && !f.mono.alive);
+  const monoCrashFrame = frames.find((f) => f.mono && !f.mono.alive && (f.mono.last_signal ?? 0) > 0) ?? frames.find((f) => f.mono && !f.mono.alive);
   return {
     ticks: frames.length,
     monoCollided: Boolean(last.mono_world?.collided),
@@ -136,8 +173,19 @@ function summarizeFrames(frames) {
     initialPlannerPid: first.qnx?.procs?.planner?.pid ?? null,
     finalPlannerPid: last.qnx?.procs?.planner?.pid ?? null,
     brakePrio: last.qnx?.procs?.brake?.prio ?? null,
+    motorPrio: last.qnx?.procs?.motor?.prio ?? null,
     infotainmentPrio: last.qnx?.procs?.infotainment?.prio ?? null,
   };
+}
+
+async function listAvailableScenarios() {
+  const existing = [];
+  for (const id of VALID_SCENARIOS) {
+    if (fs.existsSync(path.join(CAPTURES_DIR, `${id}.jsonl`))) {
+      existing.push(id);
+    }
+  }
+  return existing;
 }
 
 async function loadCapture(scenario) {
@@ -146,6 +194,7 @@ async function loadCapture(scenario) {
   }
   const filename = `${scenario}.jsonl`;
   const filePath = path.join(CAPTURES_DIR, filename);
+  const kevPath = path.join(CAPTURES_DIR, `${scenario}.kev`);
   const [buf, shaMap] = await Promise.all([fsp.readFile(filePath), readShaMap()]);
   const actualSha = createHash('sha256').update(buf).digest('hex').toLowerCase();
   const expectedSha = shaMap.get(filename) ?? null;
@@ -157,12 +206,87 @@ async function loadCapture(scenario) {
   return {
     scenario,
     filename,
+    hasKev: fs.existsSync(kevPath),
+    kevFilename: fs.existsSync(kevPath) ? `${scenario}.kev` : null,
     sha256: actualSha,
     expectedSha256: expectedSha,
     verified: Boolean(expectedSha && actualSha === expectedSha),
     frames,
     summary: summarizeFrames(frames),
   };
+}
+
+function buildQuickPacketsFromFrames(frames) {
+  const packets = [];
+  for (let i = 0; i < frames.length; i += 1) {
+    const f = frames[i];
+    const procs = f.qnx?.procs ?? {};
+    const tUs = Math.round((f.t_sec ?? f.tick * 0.05) * 1_000_000);
+    for (const ev of f.events ?? []) {
+      const m = ev.msg ?? '';
+      packets.push({
+        no: packets.length + 1,
+        frameIndex: i,
+        tick: f.tick,
+        tSec: f.t_sec,
+        tUs,
+        deltaUs: packets.length === 0 ? 0 : 120,
+        arch: m.includes('mono') ? 'mono' : 'qnx',
+        proto: m.includes('EPERM') ? 'ABILITY' : m.includes('WATCHDOG') ? 'PULSE' : m.includes('FAULT') ? 'SIGNAL' : 'PROCMGR',
+        severity: m.includes('EPERM') || m.includes('FAULT') || m.includes('CRASH') ? 'crit' : m.includes('WATCHDOG') ? 'warn' : 'nominal',
+        src: 'aegis-guardian',
+        srcPid: 0,
+        srcUid: 0,
+        srcPrio: 20,
+        dst: 'qnx-pipeline',
+        op: m.slice(0, 48),
+        errCode: m.includes('EPERM') ? 'EPERM' : 'EOK',
+        sigNum: m.includes('signal=9') ? 9 : m.includes('signal=11') ? 11 : 0,
+        abilityName: f.qnx?.ability ?? 'aegis/brake_write',
+        info: m,
+        rawBytes: Buffer.from(m, 'utf8'),
+      });
+    }
+    if (procs.lidar?.pid) {
+      const scanBytes = Buffer.alloc(72);
+      scanBytes.writeUInt32LE(f.tick >>> 0, 0);
+      scanBytes.writeUInt32LE(f.hazard ? 1 : 0, 4);
+      scanBytes.writeUInt32LE(4, 8);
+      scanBytes.writeUInt32LE(0, 12);
+      scanBytes.writeDoubleLE(f.qnx_world?.speed_mps ?? 0, 16);
+      scanBytes.writeDoubleLE(f.qnx_world?.obstacle_dist_m ?? 0, 24);
+      scanBytes.writeDoubleLE(f.lead_speed_mps ?? 4.0, 32);
+      scanBytes.writeDoubleLE(0.0, 40);
+      scanBytes.writeDoubleLE(25.8, 48);
+      scanBytes.writeDoubleLE(42.0, 56);
+      scanBytes.writeDoubleLE(58.0, 64);
+      packets.push({
+        no: packets.length + 1,
+        frameIndex: i,
+        tick: f.tick,
+        tSec: f.t_sec,
+        tUs: tUs + 450,
+        deltaUs: 450,
+        arch: 'qnx',
+        proto: 'RESMGR',
+        severity: f.hazard ? 'warn' : 'nominal',
+        src: 'aegis-planner',
+        srcPid: procs.planner?.pid ?? 0,
+        srcUid: procs.planner?.uid ?? 102,
+        srcPrio: procs.planner?.prio ?? 14,
+        dst: '/dev/aegis/lidar',
+        dstPid: procs.lidar?.pid ?? 0,
+        op: 'DCMD_AEGIS_WAIT_SCAN',
+        errCode: procs.lidar?.alive ? 'EOK' : 'ESRCH',
+        sigNum: 0,
+        abilityName: 'aegis/lidar_read',
+        info: `v=${(f.qnx_world?.speed_mps ?? 0).toFixed(2)} m/s gap=${(f.qnx_world?.obstacle_dist_m ?? 0).toFixed(2)} m`,
+        rawBytes: scanBytes,
+        abiLabel: 'aegis_scan_t',
+      });
+    }
+  }
+  return packets;
 }
 
 async function loadEvidence() {
@@ -203,21 +327,22 @@ async function loadEvidence() {
 }
 
 const QNX_API_INVENTORY = [
-  { api: 'procmgr_ability_create / procmgr_ability', role: 'Registers custom kernel abilities (aegis/brake_write, lidar_read/write, actuator_status) & locks per-UID prio caps (1-18/16/14/10)', file: 'qnx/aegis_guardian.c' },
-  { api: 'iofunc_client_info_able + iofunc_client_info_ext_free', role: 'Kernel-verified client ability inspection enforcing EPERM on DCMD_AEGIS_SET_CMD, WAIT_STATUS, & /dev/aegis/lidar', file: 'qnx/aegis_brake.c & aegis_lidar.c' },
-  { api: 'ChannelCreate(_NTO_CHF_FIXED_PRIORITY) + dispatch_create_channel', role: 'Pins safety servers at fixed priorities (18 > 16 > 14 > 10) immune to client-driven priority inversion', file: 'qnx/aegis_brake.c & aegis_lidar.c' },
-  { api: '_RESMGR_NOREPLY + MsgReply + unblock/close_ocb', role: 'Event-driven blocking IPC without polling loops across LiDAR & Brake resource managers', file: 'qnx/aegis_lidar.c & aegis_brake.c' },
-  { api: 'pulse_attach + message_connect + timer_create(CLOCK_MONOTONIC)', role: 'Deterministic 35ms CLOCK_MONOTONIC kernel pulse Watchdog driving 100% AEB hold on upstream stall', file: 'qnx/aegis_brake.c' },
+  { api: 'procmgr_ability_create / procmgr_ability', role: 'Registers custom kernel abilities (aegis/brake_write, motor_write, lidar_read/write, actuator_status, motor_status) & locks per-UID prio caps', file: 'qnx/aegis_guardian.c' },
+  { api: 'iofunc_client_info_able + iofunc_client_info_ext_free', role: 'Kernel-verified client ability inspection enforcing EPERM on DCMD_AEGIS_SET_CMD, DCMD_AEGIS_SET_TORQUE, & /dev/aegis/lidar', file: 'qnx/aegis_brake.c, aegis_motor.c, aegis_lidar.c' },
+  { api: 'ChannelCreate(_NTO_CHF_FIXED_PRIORITY) + dispatch_create_channel', role: 'Pins safety servers at fixed priorities (18 > 17 > 16 > 14 > 10) immune to client-driven priority inversion', file: 'qnx/aegis_brake.c, aegis_motor.c, aegis_lidar.c' },
+  { api: '_RESMGR_NOREPLY + MsgReply + unblock/close_ocb', role: 'Event-driven blocking IPC without polling loops across LiDAR, Motor & Brake resource managers', file: 'qnx/aegis_lidar.c, aegis_motor.c, aegis_brake.c' },
+  { api: 'pulse_attach + message_connect + timer_create(CLOCK_MONOTONIC)', role: 'Deterministic 35ms CLOCK_MONOTONIC kernel pulse Watchdogs driving torque-cut and 100% AEB hold on upstream stall', file: 'qnx/aegis_brake.c & aegis_motor.c' },
+  { api: 'tracelogger + TraceEvent(_NTO_TRACE_INSERTCUSEREVENT)', role: 'Standard QNX 8.0 instrumented microkernel .kev ring/linear kernel event recording + custom ECU IPC markers', file: 'qnx/aegis_brake.c, aegis_motor.c, aegis_guardian.c' },
   { api: 'MsgRegisterEvent(&ev, SYSMGR_COID) + procmgr_event_notify_add', role: 'Updateable PROCMGR_EVENT_PROCESS_DEATH pulse trigger with dead PID payload for Guardian respawn', file: 'qnx/aegis_guardian.c' },
-  { api: 'DCMD_PROC_TIDSTATUS (/proc/<pid>/as)', role: 'Live Neutrino thread priority & scheduling state introspection (READY/RECEIVE/REPLY/SLEEP/MUTEX)', file: 'qnx/aegis_guardian.c' },
-  { api: 'slog2_register + slog2f + secpol_resmgr_attach', role: 'Kernel-backed structured safety/EPERM audit logs and security-policy resmgr attachment on /dev/aegis/actuator', file: 'qnx/aegis_brake.c & aegis_guardian.c' },
+  { api: 'DCMD_PROC_TIDSTATUS + slog2_register + secpol_resmgr_attach', role: 'Live Neutrino thread scheduling introspection, kernel-backed safety logs & security-policy resource manager attachment', file: 'qnx/aegis_guardian.c, aegis_brake.c, aegis_motor.c' },
 ];
 
 async function buildAuditBundle() {
+  const scenarios = await listAvailableScenarios();
   const [evidence, captures] = await Promise.all([
     loadEvidence(),
     Promise.all(
-      Array.from(VALID_SCENARIOS).map(async (id) => {
+      scenarios.map(async (id) => {
         const cap = await loadCapture(id);
         return {
           id,
@@ -226,17 +351,19 @@ async function buildAuditBundle() {
           sha256: cap.sha256,
           expectedSha256: cap.expectedSha256,
           verified: cap.verified,
+          hasKev: cap.hasKev,
           summary: cap.summary,
         };
       }),
     ),
   ]);
   return {
-    schemaVersion: '1.0.0',
+    schemaVersion: '2.0.0',
     generatedAt: new Date().toISOString(),
     qnxRelease: 'QNX aegis-qnx 8.0.0 x86_64',
     framework: 'ISO 26262 Freedom From Interference (Spatial, Temporal, Privilege, Fault)',
-    section46iComplianceNotice: 'Architectural isolation comparison only (Monolithic single-process vs. QNX 8.0 Microkernel-isolated architectures, both executing C11 on QNX 8.0). Zero Linux/other-OS comparisons or raw OS performance benchmarks.',
+    section46iComplianceNotice:
+      'Architectural isolation comparison only (Monolithic single-process vs. QNX 8.0 Microkernel-isolated architectures, both executing C11 on QNX 8.0). Zero Linux/other-OS comparisons or raw OS performance benchmarks.',
     captures,
     qnxApiInventory: QNX_API_INVENTORY,
     evidence: {
@@ -248,240 +375,28 @@ async function buildAuditBundle() {
   };
 }
 
-class QnxGuardianClient {
-  constructor(host, port) {
-    this.host = host;
-    this.port = port;
-    this.socket = null;
-    this.buffer = '';
-    this.waiter = null;
-    this.mutex = Promise.resolve();
-  }
-
-  get isConnected() {
-    return Boolean(this.socket && !this.socket.destroyed && this.socket.writable);
-  }
-
-  async connect(timeoutMs = 5000) {
-    if (this.isConnected) return;
-    await new Promise((resolve, reject) => {
-      const sock = net.createConnection({ host: this.host, port: this.port });
-      sock.setNoDelay(true);
-      const timer = setTimeout(() => {
-        sock.destroy();
-        reject(new Error(`Timed out connecting to QNX guardian at ${this.host}:${this.port}`));
-      }, timeoutMs);
-
-      sock.once('connect', () => {
-        clearTimeout(timer);
-        this.socket = sock;
-        this.buffer = '';
-        sock.on('data', (chunk) => {
-          this.buffer += chunk.toString('utf8');
-          this.flushLines();
-        });
-        sock.on('error', (err) => {
-          if (this.waiter) {
-            const w = this.waiter;
-            this.waiter = null;
-            w.reject(err);
-          }
-          this.socket = null;
-        });
-        sock.on('close', () => {
-          if (this.waiter) {
-            const w = this.waiter;
-            this.waiter = null;
-            w.reject(new Error('QNX guardian socket closed'));
-          }
-          this.socket = null;
-        });
-        resolve();
-      });
-
-      sock.once('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
+async function readBodyBuffer(req, limitBytes = UPLOAD_LIMIT_BYTES) {
+  return await new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > limitBytes) {
+        reject(new Error(`Payload exceeds ${limitBytes} bytes`));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
     });
-  }
-
-  flushLines() {
-    while (this.waiter && this.buffer.includes('\n')) {
-      const nl = this.buffer.indexOf('\n');
-      const line = this.buffer.slice(0, nl).trim();
-      this.buffer = this.buffer.slice(nl + 1);
-      if (!line) continue;
-      let parsed;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (this.waiter.predicate && !this.waiter.predicate(parsed)) {
-        continue;
-      }
-      const w = this.waiter;
-      this.waiter = null;
-      w.resolve(parsed);
-    }
-  }
-
-  close() {
-    if (this.socket) {
-      this.socket.destroy();
-      this.socket = null;
-    }
-  }
-
-  request(payload, predicate = null, timeoutMs = 8000) {
-    const run = async () => {
-      await this.connect();
-      return await new Promise((resolve, reject) => {
-        if (!this.socket || !this.socket.writable) {
-          reject(new Error('QNX guardian socket unavailable'));
-          return;
-        }
-        const timer = setTimeout(() => {
-          if (this.waiter) {
-            this.waiter = null;
-          }
-          reject(new Error(`QNX request timeout (${payload.type})`));
-        }, timeoutMs);
-
-        this.waiter = {
-          predicate,
-          resolve: (val) => {
-            clearTimeout(timer);
-            resolve(val);
-          },
-          reject: (err) => {
-            clearTimeout(timer);
-            reject(err);
-          },
-        };
-        this.socket.write(`${JSON.stringify(payload)}\n`);
-        this.flushLines();
-      });
-    };
-    const next = this.mutex.then(run, run);
-    this.mutex = next.catch(() => {});
-    return next;
-  }
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
 }
 
-class QemuManager {
-  constructor(qnxPort) {
-    this.qnxPort = qnxPort;
-    this.child = null;
-    this.ready = false;
-    this.bootPromise = null;
-    this.lastError = null;
-    this.guardian = new QnxGuardianClient('127.0.0.1', qnxPort);
-  }
-
-  async canReachPort() {
-    if (this.guardian.isConnected) return true;
-    try {
-      await this.guardian.connect(800);
-      this.ready = true;
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  status() {
-    return {
-      ok: true,
-      qemuConnected: this.ready || this.guardian.isConnected,
-      qemuBooting: Boolean(this.bootPromise),
-      transport: 'serial',
-      port: this.qnxPort,
-      qnxRelease: 'QNX aegis-qnx 8.0.0 x86_64',
-      error: this.lastError,
-    };
-  }
-
-  async ensureBooted() {
-    if (await this.canReachPort()) {
-      return this.status();
-    }
-    if (this.bootPromise) {
-      await this.bootPromise;
-      return this.status();
-    }
-
-    this.lastError = null;
-    this.bootPromise = new Promise((resolve, reject) => {
-      const pyBin = resolvePythonBin();
-      const child = spawn(pyBin, [QEMU_LIVE_SCRIPT, '--port', String(this.qnxPort)], {
-        cwd: ROOT,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      this.child = child;
-      let stdoutBuf = '';
-      let stderrBuf = '';
-      let settled = false;
-
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          this.lastError = 'Timed out booting QNX 8.0 QEMU guest';
-          reject(new Error(this.lastError));
-        }
-      }, 180000);
-
-      child.stdout.on('data', (chunk) => {
-        const text = chunk.toString('utf8');
-        stdoutBuf += text;
-        if (stdoutBuf.includes('AEGIS_QEMU_LIVE') && !settled) {
-          settled = true;
-          clearTimeout(timer);
-          this.ready = true;
-          resolve();
-        }
-      });
-
-      child.stderr.on('data', (chunk) => {
-        stderrBuf += chunk.toString('utf8');
-      });
-
-      child.on('exit', (code, sig) => {
-        clearTimeout(timer);
-        this.ready = false;
-        this.child = null;
-        this.guardian.close();
-        if (!settled) {
-          settled = true;
-          this.lastError = stderrBuf.trim() || `qemu-live.py exited (code=${code}, sig=${sig})`;
-          reject(new Error(this.lastError));
-        }
-      });
-    }).finally(() => {
-      this.bootPromise = null;
-    });
-
-    await this.bootPromise;
-    await this.guardian.connect(5000);
-    return this.status();
-  }
-
-  shutdown() {
-    this.guardian.close();
-    if (this.child && !this.child.killed) {
-      this.child.kill('SIGTERM');
-    }
-    this.ready = false;
-  }
-}
-
-function resolvePythonBin() {
-  if (process.env.PYTHON) return process.env.PYTHON;
-  for (const candidate of ['/usr/bin/python3', '/usr/local/bin/python3']) {
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return 'python3';
+async function readJsonBody(req) {
+  const buf = await readBodyBuffer(req, 1024 * 1024);
+  if (buf.length === 0) return {};
+  return JSON.parse(buf.toString('utf8'));
 }
 
 function sendJson(res, status, payload) {
@@ -524,7 +439,7 @@ async function serveStatic(reqPath, res) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const qemu = new QemuManager(opts.qnxPort);
+  const connector = new QnxTargetConnector({ rootDir: ROOT, qnxPort: opts.qnxPort });
 
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url ?? '/', `http://127.0.0.1:${opts.port}`);
@@ -532,31 +447,155 @@ async function main() {
 
     try {
       if (req.method === 'GET' && pathname === '/api/health') {
-        await qemu.canReachPort();
-        sendJson(res, 200, qemu.status());
+        await connector.canReachGuardian();
+        sendJson(res, 200, connector.status());
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/api/qemu/boot') {
-        const status = await qemu.ensureBooted();
+      if (req.method === 'GET' && pathname === '/api/target/status') {
+        await connector.canReachGuardian();
+        sendJson(res, 200, connector.status());
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/target/connect') {
+        const body = await readJsonBody(req);
+        const status = await connector.connectTarget(body);
         sendJson(res, 200, status);
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/api/target/disconnect') {
+        const status = await connector.connectTarget({ mode: 'offline' });
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/target/pull-kev') {
+        const body = await readJsonBody(req);
+        const parsed = await connector.pullLiveKev(Number(body.seconds ?? 2));
+        sendJson(res, 200, {
+          ok: true,
+          header: parsed.header,
+          summary: parsed.summary,
+          processMap: parsed.processMap,
+          abilityMap: parsed.abilityMap,
+          packets: parsed.packets.map((p) => ({ ...p, rawBytes: Array.from(p.rawBytes) })),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/qemu/boot') {
+        const status = await connector.ensureQemuBooted();
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/trace/upload') {
+        const raw = await readBodyBuffer(req);
+        const fname = reqUrl.searchParams.get('filename') ?? 'upload.trace';
+        const isKev = raw.includes(Buffer.from('TRACE_HEADER_BEGIN::'));
+        if (isKev) {
+          const parsed = parseKev(raw, { sourceFile: fname });
+          sendJson(res, 200, {
+            format: 'kev',
+            header: parsed.header,
+            summary: parsed.summary,
+            processMap: parsed.processMap,
+            abilityMap: parsed.abilityMap,
+            packets: parsed.packets.map((p) => ({ ...p, rawBytes: Array.from(p.rawBytes) })),
+          });
+          return;
+        }
+        const decoded = decodePcapng(raw);
+        sendJson(res, 200, {
+          format: 'pcapng',
+          interfaces: decoded.interfaces,
+          summary: {
+            sourceFile: fname,
+            rawRecordCount: decoded.packets.length,
+            packetCount: decoded.packets.length,
+            processCount: 0,
+            classCounts: {},
+          },
+          packets: decoded.packets.map((p) => ({ ...p, rawBytes: Array.from(p.rawBytes) })),
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/tools/qnx_ipc.lua') {
+        const lua = await fsp.readFile(LUA_DISSECTOR_PATH, 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="qnx_ipc.lua"',
+        });
+        res.end(lua);
+        return;
+      }
+
       if (req.method === 'GET' && pathname === '/api/captures') {
+        const scenarios = await listAvailableScenarios();
         const list = await Promise.all(
-          Array.from(VALID_SCENARIOS).map(async (id) => {
+          scenarios.map(async (id) => {
             const cap = await loadCapture(id);
             return {
               ...SCENARIO_META[id],
               sha256: cap.sha256,
               expectedSha256: cap.expectedSha256,
               verified: cap.verified,
+              hasKev: cap.hasKev,
               summary: cap.summary,
             };
           }),
         );
         sendJson(res, 200, { captures: list });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/captures/') && pathname.endsWith('/kev')) {
+        const scenario = pathname.slice('/api/captures/'.length, -'/kev'.length);
+        if (!VALID_SCENARIOS.has(scenario)) {
+          sendJson(res, 404, { error: 'Unknown scenario' });
+          return;
+        }
+        const kevPath = path.join(CAPTURES_DIR, `${scenario}.kev`);
+        if (!fs.existsSync(kevPath)) {
+          sendJson(res, 404, { error: `Real .kev trace not captured yet for ${scenario}` });
+          return;
+        }
+        const kevBuf = await fsp.readFile(kevPath);
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="aegis-qnx-${scenario}.kev"`,
+        });
+        res.end(kevBuf);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/captures/') && pathname.endsWith('/pcapng')) {
+        const scenario = pathname.slice('/api/captures/'.length, -'/pcapng'.length);
+        if (!VALID_SCENARIOS.has(scenario)) {
+          sendJson(res, 404, { error: 'Unknown scenario' });
+          return;
+        }
+        const kevPath = path.join(CAPTURES_DIR, `${scenario}.kev`);
+        let packets;
+        if (fs.existsSync(kevPath)) {
+          const parsed = parseKev(await fsp.readFile(kevPath), { sourceFile: `${scenario}.kev` });
+          packets = parsed.packets;
+        } else {
+          const cap = await loadCapture(scenario);
+          packets = buildQuickPacketsFromFrames(cap.frames);
+        }
+        const pcapBuf = encodePcapng(packets, {
+          os: 'QNX 8.0.0 x86_64',
+          app: `AegisQNX (${scenario})`,
+        });
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="aegis-qnx-${scenario}.pcapng"`,
+        });
+        res.end(Buffer.from(pcapBuf));
         return;
       }
 
@@ -617,142 +656,155 @@ async function main() {
       }
     };
 
-    const runLiveScenario = async (scenario, autoFault) => {
+    const runLiveSession = async ({ scenario = 'chaos_storm', mode = 'continuous', autoFault = false }) => {
       stopActiveRun();
-      if (!VALID_SCENARIOS.has(scenario)) {
-        sendWs({ type: 'error', message: `Unsupported scenario: ${scenario}` });
-        return;
-      }
+      const continuous = mode === 'continuous' || !autoFault;
 
-      const runToken = { cancelled: false, manualFaultQueue: [] };
+      const runToken = {
+        cancelled: false,
+        actionQueue: [],
+        paused: false,
+      };
       activeRun = runToken;
 
       try {
-        if (!(await qemu.canReachPort())) {
+        if (!(await connector.canReachGuardian())) {
           sendWs({ type: 'status', phase: 'booting', message: 'Booting disposable QNX 8.0 QEMU guest...' });
-          await qemu.ensureBooted();
+          await connector.ensureQemuBooted();
         }
         if (runToken.cancelled) return;
 
-        sendWs({ type: 'status', phase: 'running', scenario, source: 'live_qnx' });
-        await qemu.guardian.request({ type: 'reset' }, (m) => m.ack === 'reset', 8000);
+        sendWs({ type: 'status', phase: 'running', scenario, mode: continuous ? 'continuous' : 'scripted', source: 'live_qnx' });
+        await connector.guardian.request({ type: 'reset' }, (m) => m.ack === 'reset', 8000);
         if (runToken.cancelled) return;
 
-        const dt = 0.05;
-        let monoSpeed = 26.0;
-        let monoDist = 85.0;
-        let monoX = 0.0;
-        let qnxSpeed = 26.0;
-        let qnxDist = 85.0;
-        let qnxX = 0.0;
-        let monoCollided = false;
-        let qnxCollided = false;
-        let faultInjected = false;
-        const faultTick = 18;
-        const chaosTick = 22;
+        const world = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
+        let faultsRun = 0;
 
-        for (let tick = 1; tick <= 105; tick += 1) {
+        for (let tick = 1; tick <= 60000; tick += 1) {
           if (runToken.cancelled) break;
+          if (runToken.paused) {
+            await delay(60);
+            tick -= 1;
+            continue;
+          }
           const t0 = Date.now();
-          const hazard = tick >= faultTick;
-          if (tick === faultTick) {
-            monoDist = 38.0;
-            qnxDist = 38.0;
-          }
-          const obsRel = hazard ? 4.0 : 26.0;
 
-          if (autoFault && tick === chaosTick && !faultInjected) {
-            await qemu.guardian.request({ type: 'chaos', fault: scenario }, (m) => m.ack === 'chaos', 8000);
-            faultInjected = true;
-            if (runToken.cancelled) break;
-          } else if (autoFault && scenario === 'chaos_storm' && tick === 26) {
-            await qemu.guardian.request({ type: 'chaos', fault: 'segv_planner' }, (m) => m.ack === 'chaos', 8000);
-            if (runToken.cancelled) break;
+          // Optional scripted demo sequence when requested explicitly
+          if (!continuous) {
+            if (tick === 18) triggerCutInHazard(world, 38.0, 4.0);
+            if (tick === 22) {
+              runToken.actionQueue.push({ kind: 'chaos', fault: scenario });
+              world.faultInjected = true;
+            }
+            if (scenario === 'chaos_storm' && tick === 26) {
+              runToken.actionQueue.push({ kind: 'chaos', fault: 'segv_planner' });
+            }
           }
 
-          while (runToken.manualFaultQueue.length > 0) {
-            const faultName = runToken.manualFaultQueue.shift();
-            await qemu.guardian.request({ type: 'chaos', fault: faultName }, (m) => m.ack === 'chaos', 8000);
-            faultInjected = true;
+          // Drain user-triggered debugger actions (clicks, drag-drops, CLI, crafted hex devctls)
+          while (runToken.actionQueue.length > 0) {
+            const act = runToken.actionQueue.shift();
+            if (act.kind === 'hazard') {
+              triggerCutInHazard(world, act.distM ?? 38.0, act.leadSpeedMps ?? 4.0);
+            } else if (act.kind === 'chaos') {
+              if (!world.hazard && act.autoHazard !== false) {
+                triggerCutInHazard(world, 38.0, 4.0);
+              }
+              await connector.guardian.request({ type: 'chaos', fault: act.fault }, (m) => m.ack === 'chaos', 8000);
+              world.faultInjected = true;
+              faultsRun += 1;
+            } else if (act.kind === 'inject') {
+              if (!world.hazard && act.autoHazard !== false) {
+                triggerCutInHazard(world, 38.0, 4.0);
+              }
+              await connector.guardian.request({ type: 'inject', ...act.payload }, (m) => m.ack === 'inject', 8000);
+              world.faultInjected = true;
+              faultsRun += 1;
+            }
             if (runToken.cancelled) break;
           }
           if (runToken.cancelled) break;
 
-          const resp = await qemu.guardian.request(
+          const laneOff = round3(Math.sin(tick * 0.14) * 0.06);
+          const leadRel = world.hazard ? world.cutInLeadSpeedMps : 25.6 + Math.sin(tick * 0.08) * 1.4;
+
+          const resp = await connector.guardian.request(
             {
               type: 'step',
               tick,
-              ego_speed: round3(qnxSpeed),
-              obstacle_dist: round3(Math.max(0.0, qnxDist)),
-              mono_speed: round3(monoSpeed),
-              mono_dist: round3(Math.max(0.0, monoDist)),
-              obstacle_rel: round3(obsRel),
-              lane_offset: tick % 20 < 10 ? 0.08 : -0.06,
-              hazard,
+              ego_speed: world.qnx.speedMps,
+              obstacle_dist: Math.max(0, world.qnx.obstacleDistM),
+              mono_speed: world.mono.speedMps,
+              mono_dist: Math.max(0, world.mono.obstacleDistM),
+              obstacle_rel: round3(leadRel),
+              lane_offset: laneOff,
+              hazard: world.hazard,
             },
             (m) => typeof m.tick === 'number' && m.tick === tick,
             8000,
           );
           if (runToken.cancelled) break;
 
-          const monoState = resp.mono;
-          const qnxState = resp.qnx;
+          const qnxState = resp.qnx ?? {};
+          const monoState = resp.mono ?? {};
+          const qnxTorque = qnxState.motor?.torque_nm ?? (qnxState.aeb_active ? 0 : 40);
+          const monoTorque = monoState.motor_torque_nm ?? 40;
 
-          if (!monoCollided) {
-            const monoDecel = monoState.alive ? (monoState.brake_pct / 100.0) * 9.2 : 0.0;
-            monoSpeed = Math.max(0.0, monoSpeed - monoDecel * dt);
-            monoX += monoSpeed * dt;
-            if (hazard) {
-              monoDist -= (monoSpeed - obsRel) * dt;
-              if (monoDist <= 0.0) {
-                monoDist = 0.0;
-                monoCollided = true;
-              }
-            }
-          }
-
-          if (!qnxCollided) {
-            const qnxDecel = (qnxState.brake_pct / 100.0) * 9.2;
-            qnxSpeed = Math.max(0.0, qnxSpeed - qnxDecel * dt);
-            qnxX += qnxSpeed * dt;
-            if (hazard) {
-              qnxDist -= (qnxSpeed - obsRel) * dt;
-              if (qnxDist <= 0.0) {
-                qnxDist = 0.0;
-                qnxCollided = true;
-              }
-            }
-          }
+          const envInfo = stepHighwayWorld(
+            world,
+            {
+              torqueNm: qnxTorque,
+              brakePct: qnxState.brake_pct ?? 0,
+              alive: true,
+            },
+            {
+              torqueNm: monoTorque,
+              brakePct: monoState.brake_pct ?? 0,
+              alive: Boolean(monoState.alive),
+            },
+            0.05,
+          );
 
           const frame = {
-            scenario,
+            scenario: faultsRun > 0 ? scenario : 'baseline_cruise',
             tick,
-            t_sec: round2(tick * dt),
-            hazard,
-            fault_injected: faultInjected,
+            t_sec: round2(tick * 0.05),
+            hazard: world.hazard,
+            fault_injected: world.faultInjected,
+            lead_speed_mps: envInfo.leadSpeedMps,
+            traffic: world.vehicles.map((v) => ({
+              id: v.id,
+              kind: v.kind,
+              laneX: round2(v.laneX),
+              relZ: round2(v.relZ),
+              speedMps: round2(v.speedMps),
+              hazardSignaled: v.hazardSignaled,
+            })),
             mono_world: {
-              speed_mps: round3(monoSpeed),
-              obstacle_dist_m: round3(monoDist),
-              pos_m: round3(monoX),
-              collided: monoCollided,
+              speed_mps: world.mono.speedMps,
+              obstacle_dist_m: world.mono.obstacleDistM,
+              pos_m: world.mono.posM,
+              collided: world.mono.collided,
+              rpm: world.mono.rpm,
+              power_kw: world.mono.powerKw,
             },
             qnx_world: {
-              speed_mps: round3(qnxSpeed),
-              obstacle_dist_m: round3(qnxDist),
-              pos_m: round3(qnxX),
-              collided: qnxCollided,
+              speed_mps: world.qnx.speedMps,
+              obstacle_dist_m: world.qnx.obstacleDistM,
+              pos_m: world.qnx.posM,
+              collided: world.qnx.collided,
+              rpm: world.qnx.rpm,
+              power_kw: world.qnx.powerKw,
             },
             ...resp,
           };
 
           sendWs({ type: 'frame', source: 'live_qnx', frame });
 
-          if (qnxSpeed <= 0.05 && (monoCollided || monoSpeed <= 0.05) && tick >= 75) {
+          if (!continuous && world.qnx.speedMps <= 0.05 && (world.mono.collided || world.mono.speedMps <= 0.05) && tick >= 75) {
             sendWs({ type: 'complete', source: 'live_qnx', scenario, ticks: tick });
             break;
-          }
-          if (tick === 105) {
-            sendWs({ type: 'complete', source: 'live_qnx', scenario, ticks: tick });
           }
 
           const elapsed = Date.now() - t0;
@@ -779,12 +831,33 @@ async function main() {
         return;
       }
       if (msg.type === 'start') {
-        void runLiveScenario(msg.scenario ?? 'kill_lidar', msg.autoFault !== false);
-      } else if (msg.type === 'chaos') {
-        const fault = msg.fault;
-        if (VALID_SCENARIOS.has(fault) && activeRun) {
-          activeRun.manualFaultQueue.push(fault);
+        void runLiveSession({
+          scenario: msg.scenario ?? 'chaos_storm',
+          mode: msg.mode ?? (msg.autoFault === false ? 'continuous' : 'scripted'),
+          autoFault: msg.autoFault !== false,
+        });
+      } else if (msg.type === 'chaos' && activeRun) {
+        if (VALID_SCENARIOS.has(msg.fault) || msg.fault === 'kill_motor') {
+          activeRun.actionQueue.push({
+            kind: 'chaos',
+            fault: msg.fault,
+            autoHazard: msg.autoHazard !== false,
+          });
         }
+      } else if (msg.type === 'inject' && activeRun) {
+        activeRun.actionQueue.push({
+          kind: 'inject',
+          payload: msg.payload ?? msg,
+          autoHazard: msg.autoHazard !== false,
+        });
+      } else if (msg.type === 'hazard' && activeRun) {
+        activeRun.actionQueue.push({
+          kind: 'hazard',
+          distM: Number(msg.distM ?? 38.0),
+          leadSpeedMps: Number(msg.leadSpeedMps ?? 4.0),
+        });
+      } else if (msg.type === 'pause' && activeRun) {
+        activeRun.paused = Boolean(msg.paused);
       } else if (msg.type === 'stop' || msg.type === 'reset') {
         stopActiveRun();
         sendWs({ type: 'status', phase: 'idle' });
@@ -796,7 +869,7 @@ async function main() {
 
   if (opts.bootQemu) {
     console.log('[aegis-bridge] Booting disposable QNX 8.0 QEMU guest...');
-    await qemu.ensureBooted();
+    await connector.ensureQemuBooted();
     console.log(`[aegis-bridge] QNX 8.0 guest online via serial 127.0.0.1:${opts.qnxPort}`);
   }
 
@@ -806,7 +879,7 @@ async function main() {
   console.log(`[aegis-bridge] Listening on http://127.0.0.1:${opts.port} (serveDist=${opts.serveDist})`);
 
   const cleanup = () => {
-    qemu.shutdown();
+    connector.shutdown();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1500).unref();
   };

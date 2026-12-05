@@ -167,18 +167,18 @@ export class HighwayWorld {
   setTheme(theme: StudioTheme): void {
     const isLight = theme === 'light';
     if (isLight) {
-      this.scene.background = new THREE.Color(0xe5e8ee);
-      this.scene.fog = new THREE.FogExp2(0xe6e9ef, 0.0115);
-      this.skyMat.uniforms.uHorizon.value.setHex(0xeef0f4);
-      this.skyMat.uniforms.uMid.value.setHex(0xe4e7ee);
-      this.skyMat.uniforms.uZenith.value.setHex(0xd6dbe4);
-      this.roadMat.map = null;
-      this.roadMat.color.setHex(0xcbd2dc);
+      this.scene.background = new THREE.Color(0xd8dee7);
+      this.scene.fog = new THREE.FogExp2(0xd8dee7, 0.0115);
+      this.skyMat.uniforms.uHorizon.value.setHex(0xe2e8f0);
+      this.skyMat.uniforms.uMid.value.setHex(0xd4dce6);
+      this.skyMat.uniforms.uZenith.value.setHex(0xc4cfdc);
+      this.roadMat.map = this.asphalt.map;
+      this.roadMat.color.setHex(0x94a3b8);
       this.roadMat.needsUpdate = true;
-      this.apronMat.color.setHex(0xdbe0e8);
-      this.edgeLineMat.color.setHex(0x8b95a5);
-      this.dashMat.color.setHex(0x8892a2);
-      for (const tm of this.tickMats) tm.opacity = 0.72;
+      this.apronMat.color.setHex(0xcbd5e1);
+      this.edgeLineMat.color.setHex(0x64748b);
+      this.dashMat.color.setHex(0x64748b);
+      for (const tm of this.tickMats) tm.opacity = 0.86;
     } else {
       this.scene.background = new THREE.Color(0x12151c);
       this.scene.fog = new THREE.FogExp2(0x12151c, 0.0135);

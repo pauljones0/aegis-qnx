@@ -70,10 +70,10 @@ export function createStudioEnvironment(
 
   const softboxScale = isLight ? 0.80 : 1.0;
 
-  // Dual neutral linear overhead studio strips running parallel to the road axis (Z)
-  addPanel(1.4, 0.2, 28, [-2.8, 7.0, 0], [0, 0, 0], 1.75 * softboxScale, 1.78 * softboxScale, 1.85 * softboxScale);
-  addPanel(1.4, 0.2, 28, [2.8, 7.0, 0], [0, 0, 0], 1.75 * softboxScale, 1.78 * softboxScale, 1.85 * softboxScale);
-  addPanel(3.8, 0.2, 24, [0, 8.8, 0], [0, 0, 0], 0.88 * softboxScale, 0.90 * softboxScale, 0.94 * softboxScale);
+  // Dual neutral linear overhead studio strips running parallel to the road axis (Z), capped below bloom threshold
+  addPanel(1.4, 0.2, 28, [-2.8, 7.0, 0], [0, 0, 0], 1.12 * softboxScale, 1.14 * softboxScale, 1.18 * softboxScale);
+  addPanel(1.4, 0.2, 28, [2.8, 7.0, 0], [0, 0, 0], 1.12 * softboxScale, 1.14 * softboxScale, 1.18 * softboxScale);
+  addPanel(3.8, 0.2, 24, [0, 8.8, 0], [0, 0, 0], 0.85 * softboxScale, 0.88 * softboxScale, 0.92 * softboxScale);
 
   // Neutral silver side horizon bounce cards for sculpted flank creases
   addPanel(26, 2.4, 0, [-11.5, 2.1, 0], [0, Math.PI / 2, 0], 0.95 * softboxScale, 1.00 * softboxScale, 1.08 * softboxScale);

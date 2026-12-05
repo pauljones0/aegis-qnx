@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { TrafficSnapshotItem } from '../types';
 import type { StudioTheme } from './studioRenderer';
 import { createContactShadowTexture } from './studioRenderer';
 import {
@@ -29,6 +30,10 @@ export interface LaneVisualState {
   respawnCount: number;
   tick: number;
   hazard: boolean;
+  motorTorqueNm?: number;
+  motorCut?: boolean;
+  traffic?: TrafficSnapshotItem[];
+  staticScrub?: boolean;
   inspectTarget?: 'ego' | 'suv' | null;
   inspectView?: 'rear-left' | 'front-right';
 }
@@ -37,7 +42,7 @@ export const CAMERA_PRESETS: Record<
   CameraPreset,
   { pos: [number, number, number]; target: [number, number, number]; fov: number; label: string }
 > = {
-  chase: { pos: [0, 3.78, -10.1], target: [0, 0.42, 8.2], fov: 42, label: 'FSD Chase' },
+  chase: { pos: [0, 3.78, -10.1], target: [0, 0.42, 8.2], fov: 42, label: 'Vector Chase' },
   topdown: { pos: [0, 31.0, 7.6], target: [0, 0.0, 8.2], fov: 44, label: 'Top-Down' },
   side: { pos: [34.5, 4.6, 6.8], target: [0, 0.75, 6.8], fov: 44, label: 'Side Profile' },
   studio: { pos: [4.8, 1.85, -5.8], target: [0, 0.70, 3.4], fov: 40, label: 'Studio 3/4' },
@@ -67,6 +72,7 @@ export class FsdLaneWorld {
   private respawnFlash = 0;
   private crashShake = 0;
   private prevCollided = false;
+  private hazardBlend = 0;
   private theme: StudioTheme = 'dark';
   private disposed = false;
 
@@ -170,10 +176,25 @@ export class FsdLaneWorld {
 
     this.highway.update(state.posM);
 
-    for (const ac of this.ambientTraffic) {
-      ac.rig.group.visible = true;
-      const drift = (state.posM * ac.relSpeed) % 120;
-      ac.rig.group.position.z = ((ac.baseZ - drift + 120) % 112) - 10;
+    if (state.traffic && state.traffic.length > 0) {
+      const visibleTraffic = state.traffic.filter(
+        (t) => !(state.hazard && Math.abs(t.laneX) < 1.2 && Math.abs(t.relZ - state.obstacleDistM) < 7),
+      );
+      this.ambientTraffic.forEach((ac, idx) => {
+        const item = visibleTraffic[idx];
+        if (!item) {
+          ac.rig.group.visible = false;
+          return;
+        }
+        ac.rig.group.visible = true;
+        ac.rig.group.position.set(item.laneX, 0, 4.94 + item.relZ * 0.72);
+      });
+    } else {
+      for (const ac of this.ambientTraffic) {
+        ac.rig.group.visible = true;
+        const drift = (state.posM * ac.relSpeed) % 120;
+        ac.rig.group.position.z = ((ac.baseZ - drift + 120) % 112) - 10;
+      }
     }
 
     const isSequential = this.prevTick > 0 && Math.abs(state.tick - this.prevTick) <= 2;
@@ -194,7 +215,13 @@ export class FsdLaneWorld {
     this.prevRespawns = state.respawnCount;
     this.prevTick = state.tick;
 
-    const egoPitch = state.brakePct > 8 ? 0.018 * (state.brakePct / 100) : 0;
+    const tq = state.motorTorqueNm ?? 0;
+    const egoPitch =
+      state.brakePct > 8
+        ? 0.018 * (state.brakePct / 100)
+        : tq >= 200
+          ? -0.022
+          : 0;
     if (this.ego) {
       this.ego.group.visible = true;
       this.ego.group.position.set(0, 0, 0);
@@ -205,6 +232,20 @@ export class FsdLaneWorld {
       this.ego.taillightMat.emissiveIntensity = braking ? 1.8 + brakeFrac * 2.0 : 0.65;
       this.ego.chmslMat.emissiveIntensity = braking ? 1.4 + brakeFrac * 2.0 : 0.25;
       this.ego.brakePoolMat.opacity = braking ? 0.06 + brakeFrac * 0.12 : 0.02;
+
+      if (tq >= 200) {
+        this.ego.motorGlowMat.color.setHex(0xef4444);
+        this.ego.motorGlowMat.opacity = 0.58;
+      } else if (state.motorCut || state.watchdogTripped) {
+        this.ego.motorGlowMat.color.setHex(0xf59e0b);
+        this.ego.motorGlowMat.opacity = 0.36;
+      } else if (tq < -5) {
+        this.ego.motorGlowMat.color.setHex(0x10b981);
+        this.ego.motorGlowMat.opacity = 0.28;
+      } else {
+        this.ego.motorGlowMat.color.setHex(this.isQnx ? 0x14b8a6 : 0x60a5fa);
+        this.ego.motorGlowMat.opacity = 0.16;
+      }
 
       for (const m of this.ego.modelMaterials) {
         if (state.collided || !state.alive) {
@@ -241,14 +282,24 @@ export class FsdLaneWorld {
       }
     }
 
-    const cutInProgress = Math.max(0, Math.min(1, (state.tick - 14) / 8));
+    let cutInProgress = 0;
+    if (!state.hazard) {
+      this.hazardBlend = state.staticScrub ? 0 : Math.max(0, this.hazardBlend - dtSec * 3.0);
+      cutInProgress = this.hazardBlend;
+    } else if (state.staticScrub) {
+      cutInProgress = state.tick < 30 ? Math.max(0, Math.min(1, (state.tick - 14) / 8)) : 1;
+      this.hazardBlend = cutInProgress;
+    } else {
+      this.hazardBlend = Math.min(1, this.hazardBlend + dtSec * 2.4);
+      cutInProgress = this.hazardBlend;
+    }
     const smoothMerge = cutInProgress * cutInProgress * (3 - 2 * cutInProgress);
     const mergeDerivative = cutInProgress > 0 && cutInProgress < 1 ? 6 * cutInProgress * (1 - cutInProgress) : 0;
     const hazardX = -3.8 * (1.0 - smoothMerge);
-    const hazardZ = 4.94 + state.obstacleDistM * 0.72;
+    const hazardZ = 4.94 + (state.hazard ? state.obstacleDistM : Math.max(state.obstacleDistM, 52)) * 0.72;
 
     if (this.hazardSuv) {
-      this.hazardSuv.group.visible = true;
+      this.hazardSuv.group.visible = state.hazard || state.obstacleDistM < 95;
       this.hazardSuv.group.position.set(hazardX, 0, hazardZ);
       this.hazardSuv.group.rotation.set(0, -mergeDerivative * 0.16, 0);
 

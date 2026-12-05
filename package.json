@@ -8,7 +8,7 @@
   },
   "description": "AegisQNX — QNX 8.0 Microkernel vs. Monolithic ADAS Fault-Isolation Cockpit",
   "scripts": {
-    "sync:data": "mkdir -p client/public/data && cp captures/*.jsonl captures/SHA256SUMS SPIKE_LOG.md client/public/data/",
+    "sync:data": "mkdir -p client/public/data client/public/tools && cp captures/*.jsonl captures/SHA256SUMS SPIKE_LOG.md client/public/data/ && (ls captures/*.kev >/dev/null 2>&1 && cp captures/*.kev client/public/data/ || true) && cp tools/wireshark/qnx_ipc.lua client/public/tools/qnx_ipc.lua",
     "dev:server": "node server/bridge.mjs --port 4173",
     "dev:client": "vite --host 127.0.0.1 --port 5173",
     "build": "npm run sync:data && vite build",

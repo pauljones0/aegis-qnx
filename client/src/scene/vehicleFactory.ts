@@ -9,6 +9,7 @@ export interface EgoVehicleRig {
   taillightMat: THREE.MeshStandardMaterial;
   chmslMat: THREE.MeshStandardMaterial;
   brakePoolMat: THREE.MeshBasicMaterial;
+  motorGlowMat: THREE.MeshBasicMaterial;
   headlightBeamMat: THREE.ShaderMaterial | null;
   sensorBeaconMat: THREE.MeshStandardMaterial | null;
   shadowMesh: THREE.Mesh;
@@ -146,6 +147,20 @@ export async function buildEgoGlbRig(
   brakePool.position.set(0, 0.014, -2.10);
   group.add(brakePool);
 
+  // Visible EV Electric Motor drivetrain perimeter glow (traction/regen/surge)
+  const motorGlowMat = new THREE.MeshBasicMaterial({
+    color: 0x14b8a6,
+    map: createSoftGlowTexture(255, 255, 255),
+    transparent: true,
+    opacity: 0.16,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const motorGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.48, 3.05), motorGlowMat);
+  motorGlow.rotation.x = -Math.PI / 2;
+  motorGlow.position.set(0, 0.036, -0.35);
+  group.add(motorGlow);
+
   const { mesh: beamMesh, mat: headlightBeamMat } = createHeadlightBeamMesh();
   group.add(beamMesh);
 
@@ -191,6 +206,7 @@ export async function buildEgoGlbRig(
     taillightMat,
     chmslMat,
     brakePoolMat,
+    motorGlowMat,
     headlightBeamMat,
     sensorBeaconMat,
     shadowMesh,

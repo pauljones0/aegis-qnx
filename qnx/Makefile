@@ -3,7 +3,7 @@ OUT ?= ../.run/bin
 VARIANT ?= gcc_ntox86_64
 CFLAGS = -V$(VARIANT) -std=c11 -D_QNX_SOURCE -O2 -Wall -Wextra -Werror
 
-BINS = $(OUT)/aegis-lidar $(OUT)/aegis-brake $(OUT)/aegis-planner \
+BINS = $(OUT)/aegis-lidar $(OUT)/aegis-motor $(OUT)/aegis-brake $(OUT)/aegis-planner \
        $(OUT)/aegis-infotainment $(OUT)/aegis-mono $(OUT)/aegis-guardian
 
 .PHONY: all clean
@@ -11,6 +11,9 @@ all: $(BINS)
 
 $(OUT)/aegis-lidar: aegis_lidar.c aegis_proto.h | $(OUT)
 	$(QCC) $(CFLAGS) -o "$@" aegis_lidar.c -lslog2
+
+$(OUT)/aegis-motor: aegis_motor.c aegis_proto.h | $(OUT)
+	$(QCC) $(CFLAGS) -o "$@" aegis_motor.c -lslog2 -lsecpol -lm
 
 $(OUT)/aegis-brake: aegis_brake.c aegis_proto.h | $(OUT)
 	$(QCC) $(CFLAGS) -o "$@" aegis_brake.c -lslog2 -lsecpol

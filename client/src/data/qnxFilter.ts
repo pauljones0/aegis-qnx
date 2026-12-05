@@ -10,11 +10,11 @@ export interface FilterChipSpec {
 export const QUICK_FILTERS: FilterChipSpec[] = [
   { id: 'all', label: 'All Frames', expr: '' },
   { id: 'eperm', label: 'EPERM Denied', expr: 'err == EPERM', tone: 'crit' },
+  { id: 'motor', label: 'Motor Drive', expr: 'dst contains motor || src contains motor', tone: 'allow' },
   { id: 'watchdog', label: '35ms Watchdog', expr: 'proto == PULSE', tone: 'warn' },
   { id: 'signals', label: 'Signals & Respawns', expr: 'proto == SIGNAL || proto == PROCMGR', tone: 'crit' },
   { id: 'uid200', label: 'UID 200 Spoof', expr: 'uid == 200', tone: 'warn' },
-  { id: 'brake', label: 'Brake Channel', expr: 'dst contains actuator || src contains brake', tone: 'allow' },
-  { id: 'mono', label: 'Monolithic Baseline', expr: 'arch == mono', tone: 'crit' },
+  { id: 'mono', label: 'Monolithic', expr: 'arch == mono', tone: 'crit' },
 ];
 
 export interface CompiledFilter {
@@ -50,7 +50,14 @@ const KNOWN_FIELDS = new Set([
   'info',
   'severity',
   'len',
+  'delta',
+  'cpu',
+  'dcmd',
+  'no',
+  'time',
 ]);
+
+const NUMERIC_FIELDS = new Set(['no', 'pid', 'uid', 'prio', 'tick', 'sig', 'signal', 'len', 'delta', 'cpu', 'dcmd', 'time']);
 
 function tokenize(input: string): Token[] {
   const tokens: Token[] = [];
@@ -99,6 +106,9 @@ function tokenize(input: string): Token[] {
       i += 1;
       continue;
     }
+    if (ch === '=' || ch === '&' || ch === '|') {
+      throw new Error(`Incomplete operator '${ch}' — use ==, !=, &&, or ||`);
+    }
     if (ch === '"' || ch === "'") {
       const quote = ch;
       i += 1;
@@ -107,7 +117,7 @@ function tokenize(input: string): Token[] {
         val += input[i];
         i += 1;
       }
-      if (i >= n) throw new Error(`Unterminated string literal`);
+      if (i >= n) throw new Error('Unterminated string literal');
       i += 1;
       tokens.push({ type: 'word', value: val });
       continue;
@@ -117,6 +127,9 @@ function tokenize(input: string): Token[] {
     while (i < n && !/[\s()!&|=<>~]/.test(input[i])) {
       word += input[i];
       i += 1;
+    }
+    if (word.length === 0) {
+      throw new Error(`Unexpected token '${input[i]}'`);
     }
     const lower = word.toLowerCase();
     if (lower === 'and') tokens.push({ type: 'and' });
@@ -144,6 +157,16 @@ function getFieldValue(pkt: QnxTracePacket, field: string): string | number {
       return pkt.srcPrio;
     case 'tick':
       return pkt.tick;
+    case 'delta':
+      return pkt.deltaUs ?? 0;
+    case 'cpu':
+      return pkt.cpu ?? 0;
+    case 'dcmd':
+      return pkt.dcmd ?? 0;
+    case 'no':
+      return pkt.no;
+    case 'time':
+      return pkt.tSec;
     case 'err':
     case 'status':
       return pkt.errCode;
@@ -167,28 +190,51 @@ function getFieldValue(pkt: QnxTracePacket, field: string): string | number {
   }
 }
 
+function makeComparisonPredicate(
+  field: string,
+  op: '==' | '!=' | '>=' | '<=' | '>' | '<' | 'contains' | '~',
+  rhsRaw: string,
+): (pkt: QnxTracePacket) => boolean {
+  const rhsLower = rhsRaw.toLowerCase();
+  const rhsUpper = rhsRaw.toUpperCase();
+  const rhsNum = Number(rhsRaw);
+
+  if (NUMERIC_FIELDS.has(field) && (Number.isNaN(rhsNum) || rhsRaw.trim() === '')) {
+    throw new Error(`Numeric value expected for '${field}' (got '${rhsRaw}')`);
+  }
+
+  if (field === 'proto' && op === '==') return (p) => p.proto === rhsUpper;
+  if (field === 'proto' && op === '!=') return (p) => p.proto !== rhsUpper;
+  if ((field === 'err' || field === 'status') && op === '==') return (p) => p.errCode === rhsUpper;
+  if ((field === 'err' || field === 'status') && op === '!=') return (p) => p.errCode !== rhsUpper;
+  if (field === 'arch' && op === '==') return (p) => p.arch === rhsLower;
+  if (field === 'uid' && op === '==') return (p) => p.srcUid === rhsNum;
+  if (field === 'tick' && op === '==') return (p) => p.tick === rhsNum;
+  if (field === 'tick' && op === '>=') return (p) => p.tick >= rhsNum;
+  if (field === 'tick' && op === '<=') return (p) => p.tick <= rhsNum;
+
+  return (p) => evalComparison(p, field, op, rhsLower, rhsNum);
+}
+
 function evalComparison(
   pkt: QnxTracePacket,
   field: string,
   op: '==' | '!=' | '>=' | '<=' | '>' | '<' | 'contains' | '~',
-  rhsRaw: string,
+  rhsLower: string,
+  rhsNum: number,
 ): boolean {
-  // Handle dstPid match seamlessly on pid==
   if (field === 'pid' && (op === '==' || op === '!=')) {
-    const rhsNum = Number(rhsRaw);
     const match = pkt.srcPid === rhsNum || pkt.dstPid === rhsNum;
     return op === '==' ? match : !match;
   }
 
   const raw = getFieldValue(pkt, field);
-  const rhsLower = rhsRaw.toLowerCase();
 
   if (op === 'contains' || op === '~') {
     return String(raw).toLowerCase().includes(rhsLower);
   }
 
   if (typeof raw === 'number') {
-    const rhsNum = Number(rhsRaw);
     if (Number.isNaN(rhsNum)) return false;
     switch (op) {
       case '==':
@@ -208,7 +254,6 @@ function evalComparison(
 
   const lhsLower = String(raw).toLowerCase();
   if (op === '==') {
-    // Allow src==infotainment or exact match
     if (field === 'src' || field === 'dst') {
       return lhsLower === rhsLower || lhsLower.includes(rhsLower);
     }
@@ -233,6 +278,7 @@ function freeTextMatch(pkt: QnxTracePacket, needleLower: string): boolean {
     pkt.abilityName.toLowerCase().includes(needleLower) ||
     pkt.info.toLowerCase().includes(needleLower) ||
     String(pkt.srcPid).includes(needleLower) ||
+    String(pkt.srcUid).includes(needleLower) ||
     String(pkt.dstPid ?? '').includes(needleLower) ||
     `t${pkt.tick}`.includes(needleLower)
   );
@@ -264,20 +310,20 @@ export function compileDisplayFilter(expr: string): CompiledFilter {
     };
 
     const parseAnd = (): ((p: QnxTracePacket) => boolean) => {
-      let left = parseNot();
+      let left = parseUnary();
       while (peek()?.type === 'and') {
         consume();
-        const right = parseNot();
+        const right = parseUnary();
         const prevLeft = left;
         left = (p) => prevLeft(p) && right(p);
       }
       return left;
     };
 
-    const parseNot = (): ((p: QnxTracePacket) => boolean) => {
+    const parseUnary = (): ((p: QnxTracePacket) => boolean) => {
       if (peek()?.type === 'not') {
         consume();
-        const inner = parseNot();
+        const inner = parseUnary();
         return (p) => !inner(p);
       }
       return parsePrimary();
@@ -290,42 +336,49 @@ export function compileDisplayFilter(expr: string): CompiledFilter {
       if (tok.type === 'lparen') {
         consume();
         const inner = parseOr();
-        const close = consume();
-        if (!close || close.type !== 'rparen') throw new Error('Missing closing ")"');
+        if (peek()?.type !== 'rparen') {
+          throw new Error('Missing closing )');
+        }
+        consume();
         return inner;
       }
 
       if (tok.type === 'word') {
-        consume();
-        const nextTok = peek();
-        if (nextTok?.type === 'op') {
-          consume();
-          const rhsTok = consume();
+        const lhs = consume() as Extract<Token, { type: 'word' }>;
+        const next = peek();
+        if (next && next.type === 'op') {
+          const opTok = consume() as Extract<Token, { type: 'op' }>;
+          const rhsTok = peek();
           if (!rhsTok || rhsTok.type !== 'word') {
-            throw new Error(`Expected value after "${nextTok.value}"`);
+            throw new Error(`Expected value after ${opTok.value}`);
           }
-          const field = tok.value.toLowerCase();
+          consume();
+          const field = lhs.value.toLowerCase();
           if (!KNOWN_FIELDS.has(field)) {
-            throw new Error(`Unknown field "${tok.value}"`);
+            throw new Error(`Unknown field '${lhs.value}'`);
           }
-          return (p) => evalComparison(p, field, nextTok.value, rhsTok.value);
+          return makeComparisonPredicate(field, opTok.value, rhsTok.value);
         }
-        const needle = tok.value.toLowerCase();
-        return (p) => freeTextMatch(p, needle);
+
+        const fieldBare = lhs.value.toLowerCase();
+        if (fieldBare === 'eperm') {
+          return (p) => p.errCode === 'EPERM';
+        }
+        return (p) => freeTextMatch(p, fieldBare);
       }
 
-      throw new Error(`Unexpected token "${tok.type}"`);
+      throw new Error(`Unexpected token in filter`);
     };
 
     const predicate = parseOr();
     if (pos < tokens.length) {
-      throw new Error(`Unexpected trailing operator/token`);
+      throw new Error('Unexpected trailing tokens');
     }
     return { valid: true, predicate };
   } catch (err) {
     return {
       valid: false,
-      error: err instanceof Error ? err.message : 'Invalid filter syntax',
+      error: err instanceof Error ? err.message : 'Invalid filter expression',
       predicate: () => true,
     };
   }

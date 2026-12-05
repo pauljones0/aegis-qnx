@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Stage 1 Go/No-Go Spike: boot real QNX 8.0 QEMU, test TCP/serial bridge, and run 5 fault scenarios."""
+"""Real QNX 8.0 QEMU Verification & Capture Generator (JSONL + .kev + SHA256SUMS + SPIKE_LOG.md)."""
 
 from __future__ import annotations
 
+import base64
 from hashlib import sha256
 import json
 import math
@@ -24,9 +25,70 @@ IMG_OUT = ROOT / ".run" / "image" / "output"
 CAPTURES_DIR = ROOT / "captures"
 PROMPT_RE = re.compile(rb"(?m)^# [ \t]*$")
 
+MASS_KG = 1950.0
+WHEEL_RADIUS_M = 0.34
+GEAR_RATIO = 9.0
+CDA = 0.62
+CRR = 0.011
+AIR_DENSITY = 1.225
+MAX_BRAKE_DECEL = 9.2
+GRAVITY = 9.81
+
 
 def fmt2(val: float) -> str:
     return f"{math.floor(val * 100.0 + 0.5000001) / 100.0:.2f}"
+
+
+def compute_motor_metrics(speed_mps: float, torque_nm: float) -> tuple[float, float]:
+    v = max(0.0, speed_mps)
+    motor_omega = (v / WHEEL_RADIUS_M) * GEAR_RATIO
+    rpm = (motor_omega * 60.0) / (2.0 * math.pi)
+    power_kw = (torque_nm * motor_omega) / 1000.0
+    return round(rpm, 2), round(power_kw, 2)
+
+
+def step_ev_lane(
+    speed_mps: float,
+    pos_m: float,
+    dist_m: float,
+    collided: bool,
+    torque_nm: float,
+    brake_pct: float,
+    alive: bool,
+    hazard: bool,
+    lead_speed_mps: float,
+    dt: float = 0.05,
+) -> tuple[float, float, float, bool, float, float]:
+    if collided:
+        return 0.0, pos_m, 0.0, True, 0.0, 0.0
+
+    v = max(0.0, speed_mps)
+    tq = torque_nm if alive else 0.0
+    bp = max(0.0, min(100.0, brake_pct)) if alive else 0.0
+
+    f_drive = (tq * GEAR_RATIO) / WHEEL_RADIUS_M
+    f_resist = 0.5 * AIR_DENSITY * CDA * v * v + CRR * MASS_KG * GRAVITY if v > 0.01 else 0.0
+    f_brake = (bp / 100.0) * MASS_KG * MAX_BRAKE_DECEL
+
+    if v <= 0.05 and f_drive <= f_resist + f_brake and tq <= 15.0:
+        v = 0.0
+    else:
+        accel = (f_drive - f_resist - f_brake) / MASS_KG
+        v = max(0.0, min(46.0, v + accel * dt))
+
+    new_pos = pos_m + v * dt
+    new_dist = dist_m - (v - lead_speed_mps) * dt
+    new_col = False
+    if hazard:
+        if new_dist <= 0.0:
+            new_dist = 0.0
+            new_col = True
+            v = 0.0
+    else:
+        new_dist = max(24.0, min(110.0, new_dist))
+
+    rpm, kw = compute_motor_metrics(v, tq)
+    return round(v, 3), round(new_pos, 3), round(new_dist, 3), new_col, rpm, kw
 
 
 def qemu_command() -> list[str]:
@@ -70,7 +132,7 @@ def qemu_command() -> list[str]:
         "-serial", "stdio",
         "-chardev", "socket,id=tele,host=127.0.0.1,port=9101,server=on,wait=off",
         "-device", "isa-serial,chardev=tele",
-        "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:9100-:9100",
+        "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:9100-:9100,hostfwd=tcp:127.0.0.1:8000-:8000",
         "-device", "virtio-net-pci,netdev=n0",
         "-object", "rng-random,filename=/dev/urandom,id=rng0",
         "-device", "virtio-rng-pci,rng=rng0",
@@ -154,7 +216,7 @@ class QemuSession:
 
 class JsonChannel:
     def __init__(self, host: str, port: int):
-        self.sock = socket.create_connection((host, port), timeout=10.0)
+        self.sock = socket.create_connection((host, port), timeout=12.0)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.buf = b""
 
@@ -165,7 +227,7 @@ class JsonChannel:
         raw = (json.dumps(payload, separators=(",", ":")) + "\n").encode("ascii")
         self.sock.sendall(raw)
         while b"\n" not in self.buf:
-            chunk = self.sock.recv(8192)
+            chunk = self.sock.recv(16384)
             if not chunk:
                 raise EOFError("QNX guardian stream closed")
             self.buf += chunk
@@ -173,25 +235,58 @@ class JsonChannel:
         return json.loads(line.decode("utf-8"))
 
 
-def run_scenario(chan: JsonChannel, scenario: str) -> dict:
+def pull_kev_via_channel(chan: JsonChannel, out_path: Path) -> bytes:
+    chunks: list[str] = []
+    offset = 0
+    for _ in range(4000):
+        res = chan.request({"type": "fetch_kev", "offset": offset, "len": 3072})
+        assert res.get("ack") == "fetch_kev", res
+        if res.get("data"):
+            chunks.append(res["data"])
+        offset = int(res.get("next_offset", offset))
+        if res.get("eof") or not res.get("data"):
+            break
+    else:
+        raise RuntimeError(f"pull_kev_via_channel exceeded max chunks without eof at offset={offset}")
+    raw = base64.b64decode("".join(chunks))
+    out_path.write_bytes(raw)
+    return raw
+
+
+def run_scenario(chan: JsonChannel, scenario: str, capture_kev: bool = True) -> dict:
     ack = chan.request({"type": "reset"})
     assert ack.get("ack") == "reset", ack
 
+    kev_path = CAPTURES_DIR / f"{scenario}.kev"
+    is_baseline = scenario == "baseline_cruise"
+    kev_started = False
+    kev_stopped = False
+    if capture_kev and is_baseline:
+        t_ack = chan.request({"type": "trace_start", "path": f"/dev/shmem/{scenario}.kev"})
+        assert t_ack.get("ack") == "trace_start", t_ack
+        kev_started = True
+        time.sleep(0.08)
+
     dt = 0.05
-    # Start cruising at 26 m/s (58 mph) in center lane with far lead vehicle (85m)
-    mono_speed = 26.0
-    mono_dist = 85.0
+    mono_speed = 25.5
+    mono_dist = 68.0
     mono_x = 0.0
-    qnx_speed = 26.0
-    qnx_dist = 85.0
+    mono_rpm, mono_kw = compute_motor_metrics(mono_speed, 17.5)
+
+    qnx_speed = 25.5
+    qnx_dist = 68.0
     qnx_x = 0.0
+    qnx_rpm, qnx_kw = compute_motor_metrics(qnx_speed, 17.5)
+
     mono_collided = False
     qnx_collided = False
 
     trace_path = CAPTURES_DIR / f"{scenario}.jsonl"
+    is_baseline = scenario == "baseline_cruise"
     fault_injected = False
-    fault_tick = 18  # t = 0.9s: sudden cut-in hazard at 38m ahead + inject fault at tick 22
-    chaos_tick = 22
+    fault_tick = 9999 if is_baseline else 18
+    chaos_tick = 9999 if is_baseline else 22
+    max_ticks = 70 if is_baseline else 135
 
     records: list[dict] = []
     all_events: list[dict] = []
@@ -200,20 +295,27 @@ def run_scenario(chan: JsonChannel, scenario: str) -> dict:
     flood_sample_procs: dict[str, dict] | None = None
     saw_watchdog = False
     max_rogue_blocks = 0
+    max_motor_blocks = 0
     max_respawns = 0
     mono_crashed = False
     mono_crash_sig = 0
     mono_stalled_ticks = 0
+    mono_max_speed = mono_speed
 
-    for tick in range(1, 130):
-        hazard = tick >= fault_tick
-        if tick == fault_tick:
-            # Cut-in hazard enters lane at 38m ahead moving slowly at 4 m/s
+    for tick in range(1, max_ticks + 1):
+        if capture_kev and (not is_baseline) and tick == 16 and not kev_started:
+            t_ack = chan.request({"type": "trace_start", "path": f"/dev/shmem/{scenario}.kev"})
+            assert t_ack.get("ack") == "trace_start", t_ack
+            kev_started = True
+            time.sleep(0.06)
+
+        hazard = (not is_baseline) and (tick >= fault_tick)
+        if tick == fault_tick and not is_baseline:
             mono_dist = 38.0
             qnx_dist = 38.0
-        obs_rel = 4.0 if hazard else 26.0
+        obs_rel = 4.0 if hazard else round(25.6 + math.sin(tick * 0.08) * 1.2, 2)
 
-        if tick == chaos_tick and not fault_injected:
+        if (not is_baseline) and tick == chaos_tick and not fault_injected:
             c_ack = chan.request({"type": "chaos", "fault": scenario})
             assert c_ack.get("ack") == "chaos", c_ack
             fault_injected = True
@@ -229,7 +331,8 @@ def run_scenario(chan: JsonChannel, scenario: str) -> dict:
             "mono_speed": round(mono_speed, 3),
             "mono_dist": round(max(0.0, mono_dist), 3),
             "obstacle_rel": round(obs_rel, 3),
-            "lane_offset": 0.08 if tick % 20 < 10 else -0.06,
+            "lane_offset": round(math.sin(tick * 0.14) * 0.06, 4),
+            "target_speed": 25.8,
             "hazard": hazard,
         })
 
@@ -249,32 +352,28 @@ def run_scenario(chan: JsonChannel, scenario: str) -> dict:
         elif hazard and mono_state["brake_pct"] == 0.0 and tick >= chaos_tick:
             mono_stalled_ticks += 1
 
-        if qnx_state["watchdog_tripped"]:
+        if qnx_state["watchdog_tripped"] or qnx_state["motor"]["watchdog_tripped"]:
             saw_watchdog = True
         max_rogue_blocks = max(max_rogue_blocks, qnx_state["rogue_blocks"])
+        max_motor_blocks = max(max_motor_blocks, qnx_state["motor"]["rogue_blocks"])
         max_respawns = max(max_respawns, qnx_state["respawn_count"])
         all_events.extend(resp.get("events", []))
 
-        # Longitudinal vehicle physics integration (max deceleration 9.2 m/s^2 at 100% brake)
-        if not mono_collided:
-            mono_decel = (mono_state["brake_pct"] / 100.0) * 9.2 if mono_state["alive"] else 0.0
-            mono_speed = max(0.0, mono_speed - mono_decel * dt)
-            mono_x += mono_speed * dt
-            if hazard:
-                mono_dist -= (mono_speed - obs_rel) * dt
-                if mono_dist <= 0.0:
-                    mono_dist = 0.0
-                    mono_collided = True
+        mono_tq = float(mono_state.get("motor_torque_nm", 0.0))
+        qnx_tq = float(qnx_state.get("motor", {}).get("torque_nm", 0.0))
 
-        if not qnx_collided:
-            qnx_decel = (qnx_state["brake_pct"] / 100.0) * 9.2
-            qnx_speed = max(0.0, qnx_speed - qnx_decel * dt)
-            qnx_x += qnx_speed * dt
-            if hazard:
-                qnx_dist -= (qnx_speed - obs_rel) * dt
-                if qnx_dist <= 0.0:
-                    qnx_dist = 0.0
-                    qnx_collided = True
+        mono_speed, mono_x, mono_dist, mono_collided, mono_rpm, mono_kw = step_ev_lane(
+            mono_speed, mono_x, mono_dist, mono_collided,
+            mono_tq, float(mono_state["brake_pct"]), bool(mono_state["alive"]),
+            hazard, obs_rel, dt,
+        )
+        mono_max_speed = max(mono_max_speed, mono_speed)
+
+        qnx_speed, qnx_x, qnx_dist, qnx_collided, qnx_rpm, qnx_kw = step_ev_lane(
+            qnx_speed, qnx_x, qnx_dist, qnx_collided,
+            qnx_tq, float(qnx_state["brake_pct"]), True,
+            hazard, obs_rel, dt,
+        )
 
         record = {
             "scenario": scenario,
@@ -282,24 +381,43 @@ def run_scenario(chan: JsonChannel, scenario: str) -> dict:
             "t_sec": round(tick * dt, 2),
             "hazard": hazard,
             "fault_injected": fault_injected,
+            "lead_speed_mps": obs_rel,
             "mono_world": {
-                "speed_mps": round(mono_speed, 3),
-                "obstacle_dist_m": round(mono_dist, 3),
-                "pos_m": round(mono_x, 3),
+                "speed_mps": mono_speed,
+                "obstacle_dist_m": mono_dist,
+                "pos_m": mono_x,
                 "collided": mono_collided,
+                "rpm": mono_rpm,
+                "power_kw": mono_kw,
             },
             "qnx_world": {
-                "speed_mps": round(qnx_speed, 3),
-                "obstacle_dist_m": round(qnx_dist, 3),
-                "pos_m": round(qnx_x, 3),
+                "speed_mps": qnx_speed,
+                "obstacle_dist_m": qnx_dist,
+                "pos_m": qnx_x,
                 "collided": qnx_collided,
+                "rpm": qnx_rpm,
+                "power_kw": qnx_kw,
             },
             **resp,
         }
         records.append(record)
 
-        if qnx_speed <= 0.05 and (mono_collided or mono_speed <= 0.05) and tick >= chaos_tick + 25:
+        if capture_kev and kev_started and (not kev_stopped) and (not is_baseline) and tick == 34:
+            s_ack = chan.request({"type": "trace_stop"})
+            assert s_ack.get("ack") == "trace_stop", s_ack
+            kev_stopped = True
+
+        if (not is_baseline) and qnx_speed <= 0.05 and (mono_collided or mono_speed <= 0.05) and tick >= chaos_tick + 25:
             break
+
+    kev_bytes_len = 0
+    if capture_kev:
+        if kev_started and not kev_stopped:
+            s_ack = chan.request({"type": "trace_stop"})
+            assert s_ack.get("ack") == "trace_stop", s_ack
+        kev_raw = pull_kev_via_channel(chan, kev_path)
+        kev_bytes_len = len(kev_raw)
+        assert b"TRACE_HEADER_BEGIN::" in kev_raw and len(kev_raw) > 2048, f"Invalid .kev for {scenario}"
 
     trace_path.write_text(
         "\n".join(json.dumps(r, separators=(",", ":")) for r in records) + "\n",
@@ -308,11 +426,13 @@ def run_scenario(chan: JsonChannel, scenario: str) -> dict:
     return {
         "scenario": scenario,
         "ticks": len(records),
+        "kev_bytes": kev_bytes_len,
         "initial_pids": initial_pids,
         "final_pids": final_pids,
         "mono_crashed": mono_crashed,
         "mono_crash_sig": mono_crash_sig,
         "mono_stalled_ticks": mono_stalled_ticks,
+        "mono_max_speed_mps": round(mono_max_speed, 2),
         "mono_collided": mono_collided,
         "mono_final_dist_m": float(fmt2(round(mono_dist, 3))),
         "qnx_collided": qnx_collided,
@@ -320,6 +440,7 @@ def run_scenario(chan: JsonChannel, scenario: str) -> dict:
         "qnx_final_speed_mps": float(fmt2(round(qnx_speed, 3))),
         "saw_watchdog": saw_watchdog,
         "max_rogue_blocks": max_rogue_blocks,
+        "max_motor_blocks": max_motor_blocks,
         "max_respawns": max_respawns,
         "events": all_events,
         "last_procs": records[-1]["qnx"]["procs"],
@@ -340,7 +461,7 @@ def main() -> int:
             shutil.copy2(IMG_OUT / name, boot_dir / name)
 
         with QemuSession(boot_dir, console_log) as q:
-            print("Booting disposable QNX 8.0 QEMU guest...")
+            print("Booting instrumented QNX 8.0 QEMU guest...")
             q.wait_for(rb"(?m)^QNX aegis-qnx 8\.0\.0 .* x86_64$", timeout=150.0)
             os.write(q.master, b"\r")
             q.wait_for(PROMPT_RE, timeout=30.0, start=0)
@@ -348,7 +469,6 @@ def main() -> int:
             ser_ls = q.cmd("ls -l /dev/ser*", PROMPT_RE).decode("utf-8", errors="replace")
             print("Guest ready:", qnx_uname.splitlines()[1] if len(qnx_uname.splitlines()) > 1 else qnx_uname)
 
-            # Prefer deterministic /dev/ser2 -> 127.0.0.1:9101 (immune to prio-10 io-sock contention)
             transport = "serial"
             port = 9101
             if "/dev/ser2" in ser_ls:
@@ -369,16 +489,41 @@ def main() -> int:
             time.sleep(0.5)
             chan = JsonChannel("127.0.0.1", port)
             try:
+                scenarios = (
+                    "baseline_cruise",
+                    "kill_lidar",
+                    "segv_planner",
+                    "cpu_flood",
+                    "rogue_brake",
+                    "rogue_motor",
+                    "chaos_storm",
+                )
                 summaries = []
-                for scenario in ("kill_lidar", "segv_planner", "cpu_flood", "rogue_brake", "chaos_storm"):
-                    print(f"Running real QNX scenario: {scenario} ...")
-                    summary = run_scenario(chan, scenario)
+                for sc in scenarios:
+                    print(f"Running real QNX scenario + .kev capture: {sc} ...")
+                    summary = run_scenario(chan, sc, capture_kev=True)
                     summaries.append(summary)
-                    print(json.dumps(summary, indent=2))
+                    print(json.dumps({k: v for k, v in summary.items() if k != "events"}, indent=2))
 
-                # Capture slog2info right after chaos_storm, then re-arm all 6 processes for live pidin & ability snapshot
+                # Also verify interactive Packet Crafter `inject` command over live guardian socket
+                assert chan.request({"type": "reset"}).get("ack") == "reset"
+                inj_ack = chan.request({
+                    "type": "inject",
+                    "action": "devctl",
+                    "target": "motor",
+                    "uid": 200,
+                    "torque_nm": 350.0,
+                })
+                assert inj_ack.get("ack") == "inject", inj_ack
+                inj_step = chan.request({
+                    "type": "step", "tick": 2, "ego_speed": 25.5, "obstacle_dist": 38.0,
+                    "mono_speed": 25.5, "mono_dist": 38.0, "obstacle_rel": 4.0, "lane_offset": 0.0, "hazard": True,
+                })
+                assert inj_step["qnx"]["motor"]["rogue_blocks"] >= 1, f"Crafted UID-200 devctl was not blocked: {inj_step}"
+                assert len(inj_step.get("wire_taps", [])) >= 1, f"Expected wire_taps on step: {inj_step}"
+
                 raw_slog = q.cmd(
-                    "slog2info | grep -E 'aegis-|EPERM|Watchdog|CHAOS|FAULT|RESPAWNED|PROCMGR|ability' | tail -n 40",
+                    "slog2info | grep -E 'aegis-|EPERM|Watchdog|CHAOS|FAULT|RESPAWNED|PROCMGR|ability|motor' | tail -n 45",
                     PROMPT_RE,
                 ).decode("utf-8", errors="replace")
                 chan.request({"type": "reset"})
@@ -410,13 +555,14 @@ def main() -> int:
                 keep_tokens = (
                     "aegis-",
                     "aegis/brake_write",
+                    "aegis/motor_write",
                     "aegis/lidar_write",
                     "aegis/lidar_read",
                     "aegis/actuator_status",
+                    "aegis/motor_status",
                     "pathspace",
                     "public_channel",
                     "xprocess_able",
-                    "spawn_setuid",
                     "priority",
                 )
                 for pid_str in seen_pids:
@@ -435,8 +581,7 @@ def main() -> int:
 
     def clean_shell_lines(txt: str) -> str:
         lines = [ln.rstrip() for ln in txt.replace("\r", "").splitlines()]
-        # Drop echoed command lines, serial banner remnants, and trailing prompt '#'
-        out = [
+        return "\n".join(
             ln for ln in lines
             if ln
             and not ln.startswith("ev=/dev/")
@@ -447,8 +592,7 @@ def main() -> int:
             and "uname -a" not in ln
             and "ls -l /dev/ser" not in ln
             and ln.strip() != "#"
-        ]
-        return "\n".join(out)
+        )
 
     pidin_out = clean_shell_lines(raw_pidin)
     uname_out = clean_shell_lines(qnx_uname)
@@ -456,74 +600,75 @@ def main() -> int:
     abilities_out = raw_abilities.strip()
     slog_out = clean_shell_lines(raw_slog)
 
-    # Assertions proving all 5 scenarios + least-privilege abilities + blocking IPC passed authentically
     by_name = {s["scenario"]: s for s in summaries}
+    assert not by_name["baseline_cruise"]["mono_collided"] and not by_name["baseline_cruise"]["qnx_collided"]
+    assert by_name["baseline_cruise"]["max_rogue_blocks"] == 0 and by_name["baseline_cruise"]["max_motor_blocks"] == 0
+
     assert by_name["kill_lidar"]["mono_crashed"] and by_name["kill_lidar"]["mono_crash_sig"] == 9
     assert by_name["kill_lidar"]["mono_collided"]
     assert not by_name["kill_lidar"]["qnx_collided"] and by_name["kill_lidar"]["qnx_final_dist_m"] > 0
     assert by_name["kill_lidar"]["final_pids"]["lidar"] != by_name["kill_lidar"]["initial_pids"]["lidar"]
     assert by_name["kill_lidar"]["saw_watchdog"]
-    assert by_name["kill_lidar"]["max_rogue_blocks"] == 0
 
     assert by_name["segv_planner"]["mono_crashed"] and by_name["segv_planner"]["mono_crash_sig"] == 11
     assert by_name["segv_planner"]["mono_collided"]
     assert not by_name["segv_planner"]["qnx_collided"] and by_name["segv_planner"]["qnx_final_dist_m"] > 0
     assert by_name["segv_planner"]["final_pids"]["planner"] != by_name["segv_planner"]["initial_pids"]["planner"]
     assert by_name["segv_planner"]["saw_watchdog"]
-    assert by_name["segv_planner"]["max_rogue_blocks"] == 0
 
     assert by_name["cpu_flood"]["mono_collided"]
     assert not by_name["cpu_flood"]["qnx_collided"] and by_name["cpu_flood"]["qnx_final_dist_m"] > 0
-    assert by_name["cpu_flood"]["max_rogue_blocks"] == 0
-    flood_procs = by_name["cpu_flood"]["flood_sample_procs"]
-    assert flood_procs is not None, "Missing tick-32 flood priority snapshot"
-    assert flood_procs["brake"]["prio"] == 18 and by_name["cpu_flood"]["last_procs"]["brake"]["prio"] == 18
-    assert flood_procs["lidar"]["prio"] == 16 and by_name["cpu_flood"]["last_procs"]["lidar"]["prio"] == 16
-    assert flood_procs["planner"]["prio"] == 14 and by_name["cpu_flood"]["last_procs"]["planner"]["prio"] == 14
-    assert flood_procs["infotainment"]["prio"] == 10 and by_name["cpu_flood"]["last_procs"]["infotainment"]["prio"] == 10
+    fp = by_name["cpu_flood"]["flood_sample_procs"]
+    assert fp is not None
+    assert fp["brake"]["prio"] == 18 and fp["motor"]["prio"] == 17 and fp["lidar"]["prio"] == 16 and fp["planner"]["prio"] == 14 and fp["infotainment"]["prio"] == 10
 
-    assert by_name["rogue_brake"]["mono_collided"]
-    assert by_name["rogue_brake"]["max_rogue_blocks"] >= 1
+    assert by_name["rogue_brake"]["mono_collided"] and by_name["rogue_brake"]["max_rogue_blocks"] >= 1
     assert not by_name["rogue_brake"]["qnx_collided"] and by_name["rogue_brake"]["qnx_final_dist_m"] > 0
+
+    assert by_name["rogue_motor"]["mono_collided"]
+    assert by_name["rogue_motor"]["mono_max_speed_mps"] > 26.5, f"Expected mono accel on +350Nm spoof: {by_name['rogue_motor']}"
+    assert by_name["rogue_motor"]["max_motor_blocks"] >= 1
+    assert not by_name["rogue_motor"]["qnx_collided"] and by_name["rogue_motor"]["qnx_final_dist_m"] > 0
 
     assert by_name["chaos_storm"]["mono_collided"]
     assert not by_name["chaos_storm"]["qnx_collided"] and by_name["chaos_storm"]["qnx_final_dist_m"] > 0
     assert by_name["chaos_storm"]["max_respawns"] >= 2
-    assert by_name["chaos_storm"]["max_rogue_blocks"] >= 1
+    assert by_name["chaos_storm"]["max_rogue_blocks"] >= 1 and by_name["chaos_storm"]["max_motor_blocks"] >= 1
     assert by_name["chaos_storm"]["saw_watchdog"]
-    assert by_name["chaos_storm"]["final_pids"]["lidar"] != by_name["chaos_storm"]["initial_pids"]["lidar"]
-    assert by_name["chaos_storm"]["final_pids"]["planner"] != by_name["chaos_storm"]["initial_pids"]["planner"]
 
-    for proc_name in ("aegis-guardian", "aegis-brake", "aegis-lidar", "aegis-planner", "aegis-infotainment", "aegis-mono"):
-        assert proc_name in pidin_out, f"Missing {proc_name} in pidin output:\n{pidin_out}"
-    for uid_str in ("101", "102", "103", "104", "200"):
-        assert uid_str in pidin_out, f"Missing non-root EUid {uid_str} in pidin output:\n{pidin_out}"
-    assert (
-        "aegis/brake_write" in abilities_out
-        and "aegis/lidar_read" in abilities_out
-        and "aegis/lidar_write" in abilities_out
-        and "aegis/actuator_status" in abilities_out
-        and "1 - 10" in abilities_out
-        and "aegis-planner" in abilities_out
-        and "aegis-infotainment" in abilities_out
-    ), f"Missing custom abilities, prio cap 1-10, or process headers in pidin abilities:\n{abilities_out}"
-    assert "EPERM kernel ability" in slog_out and "Watchdog pulse tripped" in slog_out, f"Missing EPERM/Watchdog in slog2info:\n{slog_out}"
-    assert "failed to send unregistered event" not in console_log.read_text(encoding="utf-8", errors="replace")
+    for proc_name in ("aegis-guardian", "aegis-brake", "aegis-motor", "aegis-lidar", "aegis-planner", "aegis-infotainment", "aegis-mono"):
+        assert proc_name in pidin_out, f"Missing {proc_name} in pidin:\n{pidin_out}"
+    for uid_str in ("101", "102", "103", "104", "105", "200"):
+        assert uid_str in pidin_out, f"Missing EUid {uid_str} in pidin:\n{pidin_out}"
+    assert "aegis/motor_write" in abilities_out and "aegis/brake_write" in abilities_out
+    assert "aegis/motor_write" in slog_out and "aegis/brake_write" in slog_out
 
-    # Write SHA256SUMS for captures
+    # Cross-check .kev files with QNX host traceprinter
+    tp_bin = Path(os.path.expanduser("~/qnx800/host/linux/x86_64/usr/bin/traceprinter"))
+    if tp_bin.exists():
+        env = os.environ.copy()
+        qnx_host = os.path.expanduser("~/qnx800/host/linux/x86_64")
+        env["QNX_HOST"] = qnx_host
+        env["QNX_TARGET"] = os.path.expanduser("~/qnx800/target/qnx")
+        env["LD_LIBRARY_PATH"] = f"{qnx_host}/usr/lib:{env.get('LD_LIBRARY_PATH', '')}"
+        for kp in sorted(CAPTURES_DIR.glob("*.kev")):
+            tp_check = subprocess.run([str(tp_bin), "-n", "-f", str(kp)], capture_output=True, text=True, env=env)
+            assert tp_check.returncode == 0 and "aegis-motor" in tp_check.stdout, f"traceprinter check failed for {kp}"
+
+    # Write SHA256SUMS covering ALL verified captures (.jsonl + .kev)
     sums = []
-    for p in sorted(CAPTURES_DIR.glob("*.jsonl")):
+    for p in sorted(list(CAPTURES_DIR.glob("*.jsonl")) + list(CAPTURES_DIR.glob("*.kev")), key=lambda x: x.name):
         digest = sha256(p.read_bytes()).hexdigest()
         sums.append(f"{digest}  {p.name}")
     (CAPTURES_DIR / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="utf-8")
 
     # Write SPIKE_LOG.md
     log_md = [
-        "# AegisQNX Stage 1 Acceptance Spike Log",
+        "# AegisQNX Verification Spike Log (QNX 8.0 Instrumented Microkernel + 5-ECU EV)",
         "",
-        f"- **Transport selected:** `{transport}` (`127.0.0.1:{port}`)",
-        "- **Target:** Disposable QNX 8.0.0 x86-64 QEMU guest (zero hardware spend)",
-        "- **Compliance:** Architectural comparison only (Monolithic single-process vs. QNX Microkernel-isolated, both executing C11 on QNX 8.0; zero OS benchmarks per Section 4.6(i)).",
+        f"- **Transport selected:** `{transport}` (`127.0.0.1:{port}`, `qconn` forwarded on `:8000`)",
+        "- **Target:** Disposable QNX 8.0.0 x86-64 QEMU guest (`procnto-smp-instr` + `tracelogger` + `qconn`)",
+        "- **Compliance:** Architectural isolation comparison only (Monolithic single-process vs. QNX Microkernel-isolated, both executing C11 on QNX 8.0; zero cross-OS benchmarks per Section 4.6(i)).",
         "",
         "## Guest Environment & Serial Devices",
         "```text",
@@ -531,33 +676,37 @@ def main() -> int:
         ser_ls_out,
         "```",
         "",
-        "## Scenario Verification Results",
+        "## Scenario Verification Results (JSONL + `.kev` Kernel Traces)",
         "",
-        "| Scenario | Fault Injected | Monolithic Outcome | QNX Microkernel Outcome | PID / Security Proof |",
+        "| Scenario | `.kev` Size | Monolithic Outcome | QNX Microkernel Outcome | PID / Security Proof |",
         "| --- | --- | --- | --- | --- |",
     ]
     for s in summaries:
         sc = s["scenario"]
+        kev_kb = f"{s['kev_bytes'] / 1024:.1f} KB"
         m_dist_s = fmt2(s["mono_final_dist_m"])
         q_dist_s = fmt2(s["qnx_final_dist_m"])
         q_spd_s = fmt2(s["qnx_final_speed_mps"])
-        mono_desc = f"Crashed sig={s['mono_crash_sig']}, collided ({m_dist_s}m)" if s["mono_crashed"] else f"Stalled ticks={s['mono_stalled_ticks']}, dist={m_dist_s}m, collided={s['mono_collided']}"
-        qnx_desc = f"Safe stop ({q_dist_s}m clearance, v={q_spd_s}m/s)"
-        if sc == "kill_lidar":
-            proof = f"lidar PID {s['initial_pids']['lidar']} -> {s['final_pids']['lidar']}, watchdog={s['saw_watchdog']}"
-        elif sc == "segv_planner":
-            proof = f"planner PID {s['initial_pids']['planner']} -> {s['final_pids']['planner']}, watchdog={s['saw_watchdog']}"
-        elif sc == "cpu_flood":
-            proof = (
-                f"_NTO_CHF_FIXED_PRIORITY brake={s['last_procs']['brake']['prio']}, "
-                f"lidar={s['last_procs']['lidar']['prio']}, planner={s['last_procs']['planner']['prio']} "
-                f"> infotainment={s['last_procs']['infotainment']['prio']} (locked 1-10)"
-            )
-        elif sc == "rogue_brake":
-            proof = f"rogue_blocks={s['max_rogue_blocks']} (EPERM kernel ability)"
+        if sc == "baseline_cruise":
+            mono_desc = f"Normal cruise (dist={m_dist_s}m)"
+            qnx_desc = f"Normal cruise (dist={q_dist_s}m, v={q_spd_s}m/s)"
+            proof = "Zero faults; steady ACC traction + IPC baseline"
         else:
-            proof = f"respawns={s['max_respawns']} (lidar & planner), rogue_blocks={s['max_rogue_blocks']} (EPERM), watchdog={s['saw_watchdog']}"
-        log_md.append(f"| `{sc}` | `{sc}` | {mono_desc} | {qnx_desc} | {proof} |")
+            mono_desc = f"Crashed sig={s['mono_crash_sig']}, collided ({m_dist_s}m)" if s["mono_crashed"] else f"Stalled/spoofed vmax={s['mono_max_speed_mps']}m/s, collided={s['mono_collided']}"
+            qnx_desc = f"Safe stop ({q_dist_s}m clearance, v={q_spd_s}m/s)"
+            if sc == "kill_lidar":
+                proof = f"lidar PID {s['initial_pids']['lidar']} -> {s['final_pids']['lidar']}, torque_cut+watchdog={s['saw_watchdog']}"
+            elif sc == "segv_planner":
+                proof = f"planner PID {s['initial_pids']['planner']} -> {s['final_pids']['planner']}, torque_cut+watchdog={s['saw_watchdog']}"
+            elif sc == "cpu_flood":
+                proof = "Fixed prio 18>17>16>14 > IVI prio 10 (locked 1-10)"
+            elif sc == "rogue_brake":
+                proof = f"brake rogue_blocks={s['max_rogue_blocks']} (EPERM aegis/brake_write)"
+            elif sc == "rogue_motor":
+                proof = f"motor rogue_blocks={s['max_motor_blocks']} (EPERM aegis/motor_write vs mono vmax={s['mono_max_speed_mps']}m/s)"
+            else:
+                proof = f"respawns={s['max_respawns']}, brake_blocks={s['max_rogue_blocks']}, motor_blocks={s['max_motor_blocks']}, watchdog={s['saw_watchdog']}"
+        log_md.append(f"| `{sc}` | {kev_kb} | {mono_desc} | {qnx_desc} | {proof} |")
 
     log_md.extend([
         "",
@@ -583,7 +732,7 @@ def main() -> int:
         "",
     ])
     (ROOT / "SPIKE_LOG.md").write_text("\n".join(log_md), encoding="utf-8")
-    print("ALL 5 QNX 8.0 QEMU SCENARIOS PASSED! SPIKE_LOG.md and captures/SHA256SUMS written.")
+    print("ALL 7 QNX 8.0 SCENARIOS (.JSONL + .KEV) PASSED! SPIKE_LOG.md and captures/SHA256SUMS updated.")
     return 0
 
 

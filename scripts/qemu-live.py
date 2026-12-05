@@ -67,6 +67,8 @@ def qemu_command(serial_port: int) -> list[str]:
         "-serial", "stdio",
         "-chardev", f"socket,id=tele,host=127.0.0.1,port={serial_port},server=on,wait=off",
         "-device", "isa-serial,chardev=tele",
+        "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:9100-:9100,hostfwd=tcp:127.0.0.1:8000-:8000",
+        "-device", "virtio-net-pci,netdev=n0",
         "-object", "rng-random,filename=/dev/urandom,id=rng0",
         "-device", "virtio-rng-pci,rng=rng0",
     ]

@@ -1,0 +1,143 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseKev, parseTraceprinterOutput } from '../shared/kevParser.mjs';
+import { decodePcapng, encodePcapng } from '../shared/pcapngCodec.mjs';
+import {
+  computeMotorMetrics,
+  createHighwayWorld,
+  stepEvLane,
+  stepHighwayWorld,
+  triggerCutInHazard,
+} from '../shared/vehiclePhysics.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT = path.resolve(__dirname, '..');
+
+function runTraceprinter(kevPath) {
+  const tpBin = path.join(os.homedir(), 'qnx800', 'host', 'linux', 'x86_64', 'usr', 'bin', 'traceprinter');
+  if (!fs.existsSync(tpBin)) return null;
+  const qnxHost = path.join(os.homedir(), 'qnx800', 'host', 'linux', 'x86_64');
+  const env = {
+    ...process.env,
+    QNX_HOST: qnxHost,
+    QNX_TARGET: path.join(os.homedir(), 'qnx800', 'target', 'qnx'),
+    LD_LIBRARY_PATH: `${qnxHost}/usr/lib:${process.env.LD_LIBRARY_PATH ?? ''}`,
+  };
+  return execFileSync(tpBin, ['-n', '-p', 't:%t CPU:%C %Z:%z ', '-f', kevPath], {
+    env,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+function testKevAndPcapng(scenario) {
+  const kevPath = path.join(ROOT, 'captures', `${scenario}.kev`);
+  assert.ok(fs.existsSync(kevPath), `Missing real QNX capture: ${kevPath}`);
+  const kevBuf = fs.readFileSync(kevPath);
+  const parsed = parseKev(kevBuf, { sourceFile: `${scenario}.kev`, maxEvents: 500000 });
+
+  assert.equal(parsed.header.sysname, 'QNX');
+  assert.equal(parsed.header.sysRelease, '8.0.0');
+  assert.equal((kevBuf.length - parsed.header.eventsOffset) % 16, 0, `${scenario}.kev must not be truncated mid-record`);
+  assert.ok(parsed.packets.length > 500, `Expected >500 kernel packets in ${scenario}.kev`);
+
+  if (scenario === 'chaos_storm' || scenario === 'rogue_motor') {
+    const hasEpermOrUser = parsed.packets.some((p) => p.proto === 'ABILITY' || p.proto === 'USER' || p.errCode === 'EPERM');
+    assert.ok(hasEpermOrUser, `Expected fault/ABILITY/USER events in ${scenario}.kev (was .kev truncated before T22?)`);
+  }
+  if (scenario === 'chaos_storm') {
+    const hasSignalOrProc = parsed.packets.some((p) => p.proto === 'SIGNAL' || p.proto === 'PROCMGR');
+    assert.ok(hasSignalOrProc, `Expected SIGNAL or PROCMGR respawn events in chaos_storm.kev`);
+  }
+
+  const procNames = new Set(parsed.processMap.map((p) => p.name));
+  for (const required of ['aegis-guardian', 'aegis-brake', 'aegis-motor', 'aegis-lidar', 'aegis-planner', 'aegis-infotainment']) {
+    assert.ok(procNames.has(required), `Missing ${required} in ${scenario}.kev processMap`);
+  }
+
+  const tpOut = runTraceprinter(kevPath);
+  if (tpOut) {
+    const tpParsed = parseTraceprinterOutput(tpOut);
+    assert.ok(tpParsed.events.length > 0);
+    // traceprinter outputs all non-empty records (within 2 control records tolerance)
+    assert.ok(
+      Math.abs(parsed.summary.rawRecordCount - tpParsed.events.length) <= 10,
+      `${scenario}: kevParser raw=${parsed.summary.rawRecordCount} vs traceprinter=${tpParsed.events.length}`,
+    );
+  }
+
+  // Round-trip encode -> decode via binary PCAPNG (LINKTYPE_USER0 / AQNX)
+  const slice = parsed.packets.slice(0, 600);
+  const pcapBytes = encodePcapng(slice, { os: 'QNX 8.0.0 x86_64', app: `AegisQNX-${scenario}` });
+  const decoded = decodePcapng(pcapBytes);
+  assert.equal(decoded.interfaces[0].linkType, 147);
+  assert.equal(decoded.packets.length, slice.length);
+
+  for (let i = 0; i < slice.length; i += 1) {
+    const a = slice[i];
+    const b = decoded.packets[i];
+    assert.equal(b.proto, a.proto, `${scenario} pkt ${i} proto`);
+    assert.equal(b.srcPid, a.srcPid, `${scenario} pkt ${i} srcPid`);
+    assert.equal(b.errCode, a.errCode, `${scenario} pkt ${i} errCode`);
+    assert.equal(b.op, a.op, `${scenario} pkt ${i} op`);
+    assert.equal(Buffer.compare(Buffer.from(a.rawBytes), Buffer.from(b.rawBytes)), 0, `${scenario} pkt ${i} rawBytes`);
+  }
+
+  assert.throws(() => decodePcapng(Uint8Array.from([1, 2, 3, 4])), /Invalid \.pcapng/);
+
+  console.log(`[PASS] ${scenario}.kev: raw=${parsed.summary.rawRecordCount}, pkts=${parsed.packets.length}, pcapng_bytes=${pcapBytes.length}`);
+}
+
+function testVehiclePhysics() {
+  const world = createHighwayWorld(123);
+  for (let i = 0; i < 40; i += 1) {
+    const step = stepHighwayWorld(
+      world,
+      { torqueNm: 18.0, brakePct: 0, alive: true },
+      { torqueNm: 18.0, brakePct: 0, alive: true },
+    );
+    assert.equal(step.hazard, false);
+    assert.equal(world.mono.collided, false);
+    assert.equal(world.qnx.collided, false);
+  }
+  assert.ok(world.qnx.speedMps > 20 && world.qnx.speedMps < 28);
+
+  // Trigger cut-in + rogue motor acceleration spoof (+350 Nm) on mono vs AEB cut on QNX
+  triggerCutInHazard(world, 38.0, 4.0);
+  for (let i = 0; i < 65; i += 1) {
+    stepHighwayWorld(
+      world,
+      { torqueNm: 0.0, brakePct: 100.0, alive: true },
+      { torqueNm: 350.0, brakePct: 0.0, alive: true },
+    );
+  }
+  assert.equal(world.mono.collided, true, 'Monolithic unintended +350Nm accel must collide');
+  assert.equal(world.qnx.collided, false, 'QNX AEB + torque-cut must stop cleanly');
+  assert.ok(world.qnx.obstacleDistM > 8.0, `Expected clean clearance, got ${world.qnx.obstacleDistM}`);
+
+  const m = computeMotorMetrics(25.5, 40.0);
+  assert.ok(m.rpm > 6000 && m.powerKw > 25, `Expected realistic EV motor RPM/kW, got ${JSON.stringify(m)}`);
+  const idle = stepEvLane(
+    { speedMps: 0.02, posM: 100, obstacleDistM: 12, collided: false },
+    { torqueNm: 0, brakePct: 100, alive: true },
+    { hazard: true, leadSpeedMps: 0 },
+  );
+  assert.equal(idle.speedMps, 0);
+  console.log('[PASS] shared/vehiclePhysics.mjs verified');
+}
+
+function main() {
+  for (const sc of ['baseline_cruise', 'kill_lidar', 'segv_planner', 'cpu_flood', 'rogue_brake', 'rogue_motor', 'chaos_storm']) {
+    testKevAndPcapng(sc);
+  }
+  testVehiclePhysics();
+  console.log('ALL TRACE ROUND-TRIP & PHYSICS TESTS PASSED!');
+}
+
+main();

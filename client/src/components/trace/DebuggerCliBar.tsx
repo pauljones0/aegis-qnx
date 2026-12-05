@@ -1,0 +1,232 @@
+import { useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Terminal } from 'lucide-react';
+import type { InjectedCommandSpec } from '../../types';
+
+interface DebuggerCliBarProps {
+  onExecuteCommand: (spec: InjectedCommandSpec) => Promise<string>;
+  onFilterApply?: (expr: string) => void;
+}
+
+const QUICK_CLI_HINTS = [
+  'kill -9 lidar',
+  'segv planner',
+  'devctl /dev/aegis/motor +350Nm uid 200',
+  'devctl /dev/aegis/brake 0% uid 200',
+  'hog 450ms',
+  'storm',
+  'reset',
+];
+
+function parseQnxCommand(
+  raw: string,
+): { kind: 'inject'; spec: InjectedCommandSpec } | { kind: 'filter'; expr: string } | { kind: 'help'; msg: string } {
+  const line = raw.trim();
+  const low = line.toLowerCase();
+
+  if (!line || low === 'help' || low === '?') {
+    return {
+      kind: 'help',
+      msg: 'Commands: kill -9 <lidar|planner|motor|brake|mono> | segv [proc] | hog 450ms | devctl /dev/aegis/motor +350Nm uid 200 | devctl /dev/aegis/actuator 0% uid 200 | hazard | storm | reset | filter <expr>',
+    };
+  }
+
+  if (low === 'filter' || low.startsWith('filter ')) {
+    return { kind: 'filter', expr: line.slice(6).trim() };
+  }
+
+  if (low === 'reset' || low === 'cruise' || low === 'clear') {
+    return { kind: 'inject', spec: { action: 'reset', summary: 'CLI: reset cruise' } };
+  }
+
+  if (low === 'storm' || low === 'chaos' || low === 'chaos_storm') {
+    return { kind: 'inject', spec: { action: 'storm', summary: 'CLI: full Chaos Storm' } };
+  }
+
+  if (low.startsWith('hazard') || low.includes('cutin') || low.includes('cut-in')) {
+    return { kind: 'inject', spec: { action: 'hazard', summary: 'CLI: cut-in hazard @ 38m' } };
+  }
+
+  const resolveProc = (): 'brake' | 'motor' | 'lidar' | 'planner' | 'infotainment' | 'mono' =>
+    low.includes('planner')
+      ? 'planner'
+      : low.includes('motor')
+        ? 'motor'
+        : low.includes('brake') || low.includes('actuator')
+          ? 'brake'
+          : low.includes('infotainment') || low.includes('ivi')
+            ? 'infotainment'
+            : low.includes('mono')
+              ? 'mono'
+              : 'lidar';
+
+  if (low.startsWith('segv') || low.includes('sigsegv')) {
+    const proc = low.includes('planner') || (!low.includes('lidar') && !low.includes('motor') && !low.includes('brake'))
+      ? 'planner'
+      : resolveProc();
+    return {
+      kind: 'inject',
+      spec: { action: 'segv', proc, signal: 11, summary: `CLI: SIGSEGV aegis-${proc}` },
+    };
+  }
+
+  if (low.startsWith('hog') || low.includes('flood')) {
+    return {
+      kind: 'inject',
+      spec: { action: 'hog', uid: 200, summary: 'CLI: CPU burst hog @ priority 10 (UID 200)' },
+    };
+  }
+
+  if (low.startsWith('kill')) {
+    const proc = resolveProc();
+    const sigMatch = low.match(/\s-(\d+)/);
+    const sig = sigMatch ? Number(sigMatch[1]) : 9;
+    return {
+      kind: 'inject',
+      spec: {
+        action: sig === 11 && proc === 'planner' ? 'segv' : 'kill',
+        proc,
+        signal: sig,
+        summary: `CLI: kill -${sig} aegis-${proc}`,
+      },
+    };
+  }
+
+  if (
+    low.startsWith('devctl') ||
+    low.startsWith('spoof') ||
+    low.includes('/dev/aegis/') ||
+    low.includes('rogue_')
+  ) {
+    const target: 'motor' | 'brake' =
+      low.includes('brake') || low.includes('actuator') || low.includes('rogue_brake')
+        ? 'brake'
+        : 'motor';
+    const uidMatch = low.match(/\buid\s*=?\s*(\d+)\b/);
+    const uid = uidMatch ? Number(uidMatch[1]) : 200;
+    const withoutUid = low.replace(/\buid\s*=?\s*\d+\b/g, ' ').replace(/\/dev\/aegis\/\S+/g, ' ');
+    const valMatch = withoutUid.match(/([+-]?\d+(?:\.\d+)?)\s*(?:nm|%|pct)?/);
+    const numVal = valMatch ? Number(valMatch[1]) : target === 'motor' ? 350 : 0;
+    return {
+      kind: 'inject',
+      spec: {
+        action: 'devctl',
+        target,
+        uid,
+        torque_nm: target === 'motor' ? numVal : undefined,
+        brake_pct: target === 'brake' ? numVal : undefined,
+        aeb_active: 0,
+        summary: `CLI: devctl(/dev/aegis/${target === 'brake' ? 'actuator' : 'motor'}, ${target === 'motor' ? `${numVal} N·m` : `${numVal}%`}, uid=${uid})`,
+      },
+    };
+  }
+
+  return {
+    kind: 'help',
+    msg: `Unknown command '${line}'. Type 'help' or try: kill -9 lidar | devctl /dev/aegis/motor +350Nm uid 200 | devctl /dev/aegis/actuator 0% uid 200 | storm | reset`,
+  };
+}
+
+export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliBarProps) {
+  const [input, setInput] = useState('');
+  const [statusMsg, setStatusMsg] = useState<string>('Ready · kill -9 lidar · devctl /dev/aegis/motor +350Nm uid 200 · storm · reset');
+  const [statusTone, setStatusTone] = useState<'neutral' | 'ok' | 'err'>('neutral');
+  const [history, setHistory] = useState<string[]>([]);
+  const [histIdx, setHistIdx] = useState(-1);
+
+  const runCmd = async (cmdStr: string) => {
+    const trimmed = cmdStr.trim();
+    if (!trimmed) return;
+    setHistory((prev) => [trimmed, ...prev.filter((h) => h !== trimmed)].slice(0, 20));
+    setHistIdx(-1);
+
+    const parsed = parseQnxCommand(trimmed);
+    if (parsed.kind === 'help') {
+      const low = trimmed.toLowerCase();
+      setStatusTone(low === 'help' || low === '?' ? 'neutral' : 'err');
+      setStatusMsg(parsed.msg);
+      return;
+    }
+    if (parsed.kind === 'filter') {
+      onFilterApply?.(parsed.expr);
+      setStatusTone('ok');
+      setStatusMsg(`Applied display filter: ${parsed.expr || '(cleared)'}`);
+      return;
+    }
+
+    try {
+      const reply = await onExecuteCommand(parsed.spec);
+      setStatusTone('ok');
+      setStatusMsg(reply);
+    } catch (err) {
+      setStatusTone('err');
+      setStatusMsg(err instanceof Error ? err.message : 'Command failed');
+    }
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void runCmd(input);
+    setInput('');
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowUp' && history.length > 0) {
+      e.preventDefault();
+      const next = Math.min(history.length - 1, histIdx + 1);
+      setHistIdx(next);
+      setInput(history[next] ?? '');
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (histIdx <= 0) {
+        setHistIdx(-1);
+        setInput('');
+      } else {
+        const next = histIdx - 1;
+        setHistIdx(next);
+        setInput(history[next] ?? '');
+      }
+    }
+  };
+
+  return (
+    <div className="ws-cli-bar">
+      <form className="ws-cli-form" onSubmit={handleSubmit}>
+        <Terminal size={13} className="ws-cli-icon" />
+        <span className="ws-cli-prompt mono">qnx&gt;</span>
+        <input
+          type="text"
+          className="ws-cli-input mono"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder="kill -9 lidar · devctl /dev/aegis/motor +350Nm uid 200 · storm · reset"
+          aria-label="QNX debugger command line"
+          spellCheck={false}
+        />
+        <button type="submit" className="ws-cli-run">
+          Exec
+        </button>
+      </form>
+
+      <div className="ws-cli-hints">
+        {QUICK_CLI_HINTS.map((hint) => (
+          <button
+            key={hint}
+            type="button"
+            className="ws-cli-hint mono"
+            onClick={() => {
+              void runCmd(hint);
+            }}
+            title={`Run: ${hint}`}
+          >
+            {hint}
+          </button>
+        ))}
+      </div>
+
+      <span className={`ws-cli-status mono tone-${statusTone}`} title={statusMsg}>
+        {statusMsg}
+      </span>
+    </div>
+  );
+}

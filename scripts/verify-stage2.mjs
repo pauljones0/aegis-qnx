@@ -50,31 +50,34 @@ async function main() {
     const capsRes = await fetch(`${baseUrl}/api/captures`);
     assert.equal(capsRes.status, 200);
     const caps = await capsRes.json();
-    assert.equal(caps.captures.length, 5, 'Expected all 5 captures including chaos_storm');
+    assert.equal(caps.captures.length, 7, 'Expected all 7 captures including rogue_motor & chaos_storm');
     assert(caps.captures.some((c) => c.id === 'chaos_storm'), 'Missing chaos_storm capture');
+    assert(caps.captures.some((c) => c.id === 'rogue_motor'), 'Missing rogue_motor capture');
     for (const c of caps.captures) {
       assert.equal(c.verified, true, `Capture not verified: ${c.id}`);
     }
-    console.log('Verified all 5 SHA-256 captures via /api/captures');
+    console.log('Verified all 7 SHA-256 captures via /api/captures');
 
     const evRes = await fetch(`${baseUrl}/api/evidence`);
     assert.equal(evRes.status, 200);
     const ev = await evRes.json();
     assert(ev.pidin.includes('aegis-brake'), 'pidin missing aegis-brake');
+    assert(ev.pidin.includes('aegis-motor'), 'pidin missing aegis-motor');
     assert(ev.abilities.includes('aegis/brake_write'), 'abilities missing aegis/brake_write');
+    assert(ev.abilities.includes('aegis/motor_write'), 'abilities missing aegis/motor_write');
     assert(ev.slog2info.includes('EPERM'), 'slog2info missing EPERM');
     console.log('Verified /api/evidence pidin + abilities + slog2info');
 
     const bundleRes = await fetch(`${baseUrl}/api/audit-bundle`);
     assert.equal(bundleRes.status, 200);
     const bundle = await bundleRes.json();
-    assert.equal(bundle.captures.length, 5, 'Audit bundle expected 5 captures');
-    assert(bundle.qnxApiInventory.length >= 7, 'Audit bundle expected >= 7 QNX API inventory entries');
+    assert.equal(bundle.captures.length, 7, 'Audit bundle expected 7 captures');
+    assert(bundle.qnxApiInventory.length >= 6, 'Audit bundle expected >= 6 QNX API inventory entries');
     assert(bundle.section46iComplianceNotice, 'Audit bundle missing section46iComplianceNotice');
     for (const c of bundle.captures) {
       assert.equal(c.verified, true, `Audit bundle capture unverified: ${c.id}`);
     }
-    console.log(`Verified /api/audit-bundle (${bundle.qnxApiInventory.length} APIs, 5 verified captures)`);
+    console.log(`Verified /api/audit-bundle (${bundle.qnxApiInventory.length} APIs, 7 verified captures)`);
 
     // Run live chaos_storm scenario end-to-end over WebSocket against real QNX 8.0 QEMU
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);

@@ -1,18 +1,29 @@
+import { useMemo } from 'react';
 import {
   Activity,
   Binary,
   Download,
+  FileCode2,
   FileSpreadsheet,
   GitBranch,
   Maximize2,
   Minimize2,
   ShieldCheck,
   Terminal,
-  X,
 } from 'lucide-react';
-import { exportPacketsToCsv, type QnxTracePacket } from '../../data/qnxDissector';
-import type { EvidenceData, TelemetryFrame } from '../../types';
+import type { QnxTracePacket } from '../../data/qnxDissector';
+import type {
+  EvidenceData,
+  FaultChipId,
+  InjectedCommandSpec,
+  ScenarioId,
+  TargetConnectionMode,
+  TargetConnectionStatus,
+  TelemetryFrame,
+} from '../../types';
 import { CryptographicProofView } from './CryptographicProofView';
+import { DebuggerCliBar } from './DebuggerCliBar';
+import { FaultInjectorBar } from './FaultInjectorBar';
 import { IpcFlowGraphView } from './IpcFlowGraphView';
 import { PacketDissectorView } from './PacketDissectorView';
 import { SchedulerTimelineView } from './SchedulerTimelineView';
@@ -24,6 +35,7 @@ interface QnxKernelTraceWorkbenchProps {
   open: boolean;
   layout: TraceLayoutMode;
   view: TraceViewId;
+  scenario: ScenarioId;
   evidence: EvidenceData | null;
   frames: TelemetryFrame[];
   frame: TelemetryFrame | null;
@@ -32,19 +44,42 @@ interface QnxKernelTraceWorkbenchProps {
   selectedPacketNo: number | null;
   followPlayhead: boolean;
   filterExpr: string;
+  stagedFaults: FaultChipId[];
+  draggingFault: FaultChipId | null;
+  targetStatus: TargetConnectionStatus;
+  traceSource: 'live_ipc' | 'raw_kev' | 'uploaded_trace';
+  traceSourceLabel: string;
+  traceLoading: boolean;
+  onStartSplitterDrag?: (clientY: number) => void;
   onLayoutChange: (layout: TraceLayoutMode) => void;
   onViewChange: (view: TraceViewId) => void;
   onSelectPacket: (pkt: QnxTracePacket) => void;
   onFollowPlayheadChange: (follow: boolean) => void;
   onFilterChange: (expr: string) => void;
   onSeek: (frameIdx: number) => void;
-  onClose: () => void;
+  onDraggingFaultChange: (fault: FaultChipId | null) => void;
+  onAddStagedFault: (fault: FaultChipId) => void;
+  onRemoveStagedFault: (fault: FaultChipId) => void;
+  onClearStage: () => void;
+  onTriggerFaults: (faults: FaultChipId[], labelOverride?: string) => Promise<void>;
+  onInjectCommand: (spec: InjectedCommandSpec) => Promise<string>;
+  onSwitchTraceSource: (kind: 'live_ipc' | 'raw_kev') => Promise<void>;
+  onConnectTarget: (opts: {
+    mode: TargetConnectionMode;
+    host?: string;
+    port?: number;
+    user?: string;
+  }) => Promise<TargetConnectionStatus>;
+  onPullLiveKev: (seconds?: number) => Promise<number>;
+  onImportTraceFile: (file: File) => Promise<string>;
+  onExportTrace: (kind: 'pcapng' | 'csv' | 'lua' | 'audit' | 'kev') => void;
 }
 
 export function QnxKernelTraceWorkbench({
   open,
   layout,
   view,
+  scenario,
   evidence,
   frames,
   frame,
@@ -53,62 +88,53 @@ export function QnxKernelTraceWorkbench({
   selectedPacketNo,
   followPlayhead,
   filterExpr,
+  stagedFaults,
+  draggingFault,
+  targetStatus,
+  traceSource,
+  traceSourceLabel,
+  traceLoading,
+  onStartSplitterDrag,
   onLayoutChange,
   onViewChange,
   onSelectPacket,
   onFollowPlayheadChange,
   onFilterChange,
   onSeek,
-  onClose,
+  onDraggingFaultChange,
+  onAddStagedFault,
+  onRemoveStagedFault,
+  onClearStage,
+  onTriggerFaults,
+  onInjectCommand,
+  onSwitchTraceSource,
+  onConnectTarget,
+  onPullLiveKev,
+  onImportTraceFile,
+  onExportTrace,
 }: QnxKernelTraceWorkbenchProps) {
+  const alertCount = useMemo(
+    () => packets.filter((p) => p.severity === 'crit' || p.severity === 'warn').length,
+    [packets],
+  );
+
   if (!open) return null;
 
-  const handleDownloadCsv = () => {
-    const csv = exportPacketsToCsv(packets);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `aegis-qnx-trace-${frame?.scenario ?? 'capture'}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleDownloadAudit = async () => {
-    try {
-      const res = await fetch('/api/audit-bundle');
-      if (res.ok) {
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'aegis-qnx-iso26262-audit-bundle.json';
-        a.click();
-        URL.revokeObjectURL(url);
-        return;
-      }
-    } catch {
-      // Static fallback below
+  const mapNodeToFault = (nodeId: string, dropped?: FaultChipId): FaultChipId => {
+    if (dropped) return dropped;
+    switch (nodeId) {
+      case 'planner':
+        return 'segv_planner';
+      case 'motor':
+        return 'rogue_motor';
+      case 'brake':
+        return 'rogue_brake';
+      case 'infotainment':
+        return 'cpu_flood';
+      default:
+        return 'kill_lidar';
     }
-    const fallback = {
-      schemaVersion: '1.0.0',
-      generatedAt: new Date().toISOString(),
-      qnxRelease: 'QNX aegis-qnx 8.0.0 x86_64',
-      framework: 'ISO 26262 Freedom From Interference',
-      checksums: evidence?.checksums ?? [],
-      packetCount: packets.length,
-      evidence,
-    };
-    const blob = new Blob([JSON.stringify(fallback, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'aegis-qnx-iso26262-audit-bundle.json';
-    a.click();
-    URL.revokeObjectURL(url);
   };
-
-  const alertCount = packets.filter((p) => p.severity === 'crit' || p.severity === 'warn').length;
 
   return (
     <section
@@ -116,17 +142,34 @@ export function QnxKernelTraceWorkbench({
       role="region"
       aria-label="QNX 8.0 Kernel Trace Debugger"
     >
-      {/* Workbench Header */}
+      {/* Draggable Horizontal Cockpit Splitter */}
+      {layout === 'split' && (
+        <div
+          className="wb-splitter-handle"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            onStartSplitterDrag?.(e.clientY);
+          }}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize 3D viewport and Wireshark debugger pane"
+          title="Drag vertically to resize 3D Viewport / Kernel Debugger"
+        >
+          <span className="wb-splitter-grip" />
+        </div>
+      )}
+
+      {/* Workbench Tab & Export Header */}
       <div className="trace-wb-head">
         <div className="trace-wb-title-group">
-          <Terminal size={15} className="accent-teal-icon" />
+          <Terminal size={14} className="accent-teal-icon" />
           <strong>QNX 8.0 Kernel Trace</strong>
           <span className="ws-head-badge mono">
-            {packets.length} frames · {alertCount} kernel alerts
+            {packets.length.toLocaleString()} frames · {alertCount.toLocaleString()} alerts
           </span>
           {frame && (
             <span className="ws-head-tick mono">
-              T{frame.tick} ({frame.t_sec.toFixed(2)}s)
+              T{frame.tick} · {traceSourceLabel}
             </span>
           )}
         </div>
@@ -139,7 +182,7 @@ export function QnxKernelTraceWorkbench({
             className={`wb-tab ${view === 'packets' ? 'active' : ''}`}
             onClick={() => onViewChange('packets')}
           >
-            <Binary size={13} />
+            <Binary size={12} />
             <span>Packet Dissector</span>
           </button>
           <button
@@ -149,7 +192,7 @@ export function QnxKernelTraceWorkbench({
             className={`wb-tab ${view === 'flow' ? 'active' : ''}`}
             onClick={() => onViewChange('flow')}
           >
-            <GitBranch size={13} />
+            <GitBranch size={12} />
             <span>IPC Flow Graph</span>
           </button>
           <button
@@ -159,8 +202,8 @@ export function QnxKernelTraceWorkbench({
             className={`wb-tab ${view === 'sched' ? 'active' : ''}`}
             onClick={() => onViewChange('sched')}
           >
-            <Activity size={13} />
-            <span>Scheduler &amp; AEB</span>
+            <Activity size={12} />
+            <span>Scheduler &amp; EV Curves</span>
           </button>
           <button
             type="button"
@@ -169,8 +212,8 @@ export function QnxKernelTraceWorkbench({
             className={`wb-tab ${view === 'proof' ? 'active' : ''}`}
             onClick={() => onViewChange('proof')}
           >
-            <ShieldCheck size={13} />
-            <span>Cryptographic Proof</span>
+            <ShieldCheck size={12} />
+            <span>Target &amp; Proof</span>
           </button>
         </nav>
 
@@ -178,36 +221,83 @@ export function QnxKernelTraceWorkbench({
           <button
             type="button"
             className="pill-btn subtle"
-            onClick={() => onLayoutChange(layout === 'split' ? 'full' : 'split')}
-            title={layout === 'split' ? 'Expand workbench to full screen' : 'Dock bottom split below 3D viewport'}
+            onClick={() => onExportTrace('pcapng')}
+            title="Export Wireshark-compatible LINKTYPE_USER0 .pcapng binary capture"
           >
-            {layout === 'split' ? <Maximize2 size={12} /> : <Minimize2 size={12} />}
-            <span>{layout === 'split' ? 'Full View' : 'Split 3D'}</span>
-          </button>
-
-          <button type="button" className="pill-btn subtle" onClick={handleDownloadCsv} title="Export dissected trace to CSV">
-            <FileSpreadsheet size={12} />
-            <span>CSV</span>
-          </button>
-
-          <button type="button" className="pill-btn subtle" onClick={handleDownloadAudit} title="Export ISO 26262 audit JSON">
             <Download size={12} />
-            <span>Audit</span>
+            <span>.pcapng</span>
           </button>
 
           <button
             type="button"
             className="pill-btn subtle"
-            onClick={onClose}
-            aria-label="Close kernel trace debugger"
+            onClick={() => onExportTrace('lua')}
+            title="Download Wireshark Lua Dissector (tools/wireshark/qnx_ipc.lua)"
           >
-            <X size={13} />
-            <span>Close</span>
+            <FileCode2 size={12} />
+            <span>qnx_ipc.lua</span>
+          </button>
+
+          <button
+            type="button"
+            className="pill-btn subtle"
+            onClick={() => onExportTrace('csv')}
+            title="Export dissected packets to CSV"
+          >
+            <FileSpreadsheet size={12} />
+            <span>CSV</span>
+          </button>
+
+          <button
+            type="button"
+            className="pill-btn subtle"
+            onClick={() => onLayoutChange(layout === 'split' ? 'full' : 'split')}
+            title={layout === 'split' ? 'Expand debugger to 100vh' : 'Restore split 3D + Debugger cockpit'}
+          >
+            {layout === 'split' ? <Maximize2 size={12} /> : <Minimize2 size={12} />}
+            <span>{layout === 'split' ? 'Full' : 'Split 3D'}</span>
           </button>
         </div>
       </div>
 
-      {/* Active Debugger Body */}
+      {/* Interactive Fault Injector Bar (Click, Stage Chaos Storm, Drag onto 3D / Trace / Nodes) */}
+      <FaultInjectorBar
+        stagedFaults={stagedFaults}
+        activeScenario={scenario}
+        draggingFault={draggingFault}
+        traceSource={traceSource}
+        traceLoading={traceLoading}
+        packetCount={packets.length}
+        onDraggingFaultChange={onDraggingFaultChange}
+        onAddStagedFault={onAddStagedFault}
+        onRemoveStagedFault={onRemoveStagedFault}
+        onClearStage={onClearStage}
+        onTriggerSingle={(f) => {
+          void onTriggerFaults([f]);
+        }}
+        onIgniteStage={() => {
+          if (stagedFaults.length > 0) {
+            void onTriggerFaults(stagedFaults, `Staged Chaos Storm (${stagedFaults.length} faults)`);
+          }
+        }}
+        onTriggerFullStorm={() => {
+          void onTriggerFaults(
+            ['kill_lidar', 'segv_planner', 'rogue_brake', 'rogue_motor', 'cpu_flood'],
+            'Full Compound Chaos Storm',
+          );
+        }}
+        onResetCruise={() => {
+          void onInjectCommand({ action: 'reset', summary: 'Reset to clean EV cruising' });
+        }}
+        onSwitchTraceSource={(kind) => {
+          void onSwitchTraceSource(kind);
+        }}
+      />
+
+      {/* Debugger CLI Terminal (qnx> kill -9 lidar / devctl / storm / reset) */}
+      <DebuggerCliBar onExecuteCommand={onInjectCommand} onFilterApply={onFilterChange} />
+
+      {/* Active Debugger View Body */}
       <div className="trace-wb-body">
         {view === 'packets' ? (
           <PacketDissectorView
@@ -215,18 +305,24 @@ export function QnxKernelTraceWorkbench({
             selectedPacketNo={selectedPacketNo}
             followPlayhead={followPlayhead}
             filterExpr={filterExpr}
+            draggingFault={draggingFault}
             onSelectPacket={(pkt) => {
               onSelectPacket(pkt);
               onSeek(pkt.frameIndex);
             }}
             onFollowPlayheadChange={onFollowPlayheadChange}
             onFilterChange={onFilterChange}
+            onInjectCommand={onInjectCommand}
+            onDropFaultOnDebugger={(fault) => {
+              void onTriggerFaults([fault], `Dropped ${fault} onto Packet Stream`);
+            }}
           />
         ) : view === 'flow' ? (
           <IpcFlowGraphView
             packets={packets}
             selectedPacketNo={selectedPacketNo}
             currentTick={frame?.tick ?? 22}
+            draggingFault={draggingFault}
             onSelectPacket={(pkt) => {
               onSelectPacket(pkt);
               onSeek(pkt.frameIndex);
@@ -235,6 +331,10 @@ export function QnxKernelTraceWorkbench({
               onSelectPacket(pkt);
               onSeek(pkt.frameIndex);
               onViewChange('packets');
+            }}
+            onTriggerNodeFault={(nodeId, dropped) => {
+              const f = mapNodeToFault(nodeId, dropped);
+              void onTriggerFaults([f], `IPC Flow Injection on ${nodeId}: ${f}`);
             }}
           />
         ) : view === 'sched' ? (
@@ -245,7 +345,15 @@ export function QnxKernelTraceWorkbench({
             onSeek={onSeek}
           />
         ) : (
-          <CryptographicProofView evidence={evidence} />
+          <CryptographicProofView
+            evidence={evidence}
+            targetStatus={targetStatus}
+            traceSourceLabel={traceSourceLabel}
+            onConnectTarget={onConnectTarget}
+            onPullLiveKev={onPullLiveKev}
+            onImportTraceFile={onImportTraceFile}
+            onExportTrace={onExportTrace}
+          />
         )}
       </div>
     </section>

@@ -1,0 +1,198 @@
+import { useState } from 'react';
+import { Flame, GripVertical, Plus, RotateCcw, Zap } from 'lucide-react';
+import { FAULT_CHIPS } from '../../data/scenarios';
+import type { FaultChipId, ScenarioId } from '../../types';
+
+interface FaultInjectorBarProps {
+  stagedFaults: FaultChipId[];
+  activeScenario: ScenarioId;
+  draggingFault: FaultChipId | null;
+  traceSource: 'live_ipc' | 'raw_kev' | 'uploaded_trace';
+  traceLoading: boolean;
+  packetCount: number;
+  onDraggingFaultChange: (fault: FaultChipId | null) => void;
+  onAddStagedFault: (fault: FaultChipId) => void;
+  onRemoveStagedFault: (fault: FaultChipId) => void;
+  onClearStage: () => void;
+  onTriggerSingle: (fault: FaultChipId) => void;
+  onIgniteStage: () => void;
+  onTriggerFullStorm: () => void;
+  onResetCruise: () => void;
+  onSwitchTraceSource: (kind: 'live_ipc' | 'raw_kev') => void;
+}
+
+const CHIP_SHORT_LABELS: Partial<Record<FaultChipId, string>> = {
+  kill_lidar: 'SIGKILL LiDAR',
+  segv_planner: 'SIGSEGV Plan',
+  rogue_motor: 'Motor +350Nm',
+  rogue_brake: 'Brake 0%',
+  cpu_flood: 'CPU P10',
+  cutin_hazard: 'Cut-In 38m',
+};
+
+export function FaultInjectorBar({
+  stagedFaults,
+  activeScenario,
+  draggingFault,
+  traceSource,
+  traceLoading,
+  packetCount,
+  onDraggingFaultChange,
+  onAddStagedFault,
+  onRemoveStagedFault,
+  onClearStage,
+  onTriggerSingle,
+  onIgniteStage,
+  onTriggerFullStorm,
+  onResetCruise,
+  onSwitchTraceSource,
+}: FaultInjectorBarProps) {
+  const [trayHover, setTrayHover] = useState(false);
+
+  return (
+    <div className="ws-injector-bar" role="toolbar" aria-label="Debugger fault injection palette">
+      <div className="ws-injector-chips">
+        <span className="ws-injector-label mono">INJECT:</span>
+        {FAULT_CHIPS.map((chip) => {
+          const isStaged = stagedFaults.includes(chip.id);
+          const isActive =
+            (activeScenario === 'kill_lidar' && chip.id === 'kill_lidar') ||
+            (activeScenario === 'segv_planner' && chip.id === 'segv_planner') ||
+            (activeScenario === 'cpu_flood' && chip.id === 'cpu_flood') ||
+            (activeScenario === 'rogue_brake' && chip.id === 'rogue_brake') ||
+            (activeScenario === 'rogue_motor' && chip.id === 'rogue_motor');
+          const displayLabel = CHIP_SHORT_LABELS[chip.id] ?? chip.label;
+          return (
+            <div
+              key={chip.id}
+              className={`ws-fault-chip-wrap tone-${chip.tone} ${isActive ? 'active' : ''} ${draggingFault === chip.id ? 'dragging' : ''}`}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData('text/aegis-fault', chip.id);
+                e.dataTransfer.effectAllowed = 'copy';
+                onDraggingFaultChange(chip.id);
+              }}
+              onDragEnd={() => onDraggingFaultChange(null)}
+              title={`${chip.description} — Click to inject now, drag onto 3D vehicle/table/tray`}
+            >
+              <button
+                type="button"
+                className="ws-fault-chip-btn"
+                data-fault-id={chip.id}
+                onClick={() => onTriggerSingle(chip.id)}
+              >
+                <GripVertical size={10} className="ws-grip" />
+                <span>{displayLabel}</span>
+              </button>
+              <button
+                type="button"
+                className={`ws-fault-stage-btn ${isStaged ? 'staged' : ''}`}
+                onClick={() => (isStaged ? onRemoveStagedFault(chip.id) : onAddStagedFault(chip.id))}
+                title={isStaged ? 'Remove from Chaos Storm tray' : 'Add to Chaos Storm tray'}
+                aria-label={`${isStaged ? 'Remove' : 'Stage'} ${chip.label}`}
+              >
+                {isStaged ? '✓' : <Plus size={10} />}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Storm Staging Tray + Action Controls */}
+      <div className="ws-injector-actions">
+        <div
+          className={`ws-storm-tray ${trayHover ? 'hover' : ''} ${stagedFaults.length > 0 ? 'armed' : ''}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            if (!trayHover) setTrayHover(true);
+          }}
+          onDragLeave={() => setTrayHover(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setTrayHover(false);
+            const id = (e.dataTransfer.getData('text/aegis-fault') as FaultChipId) || draggingFault;
+            if (id) onAddStagedFault(id);
+            onDraggingFaultChange(null);
+          }}
+          aria-label="Chaos Storm staging tray"
+        >
+          {stagedFaults.length === 0 ? (
+            <span className="ws-tray-empty mono">Stage Storm</span>
+          ) : (
+            <div className="ws-tray-pills">
+              {stagedFaults.map((fid) => {
+                const spec = FAULT_CHIPS.find((c) => c.id === fid);
+                return (
+                  <button
+                    key={fid}
+                    type="button"
+                    className="ws-tray-badge mono"
+                    onClick={() => onRemoveStagedFault(fid)}
+                    title="Click to unstage"
+                  >
+                    {spec?.shortTag ?? fid} ×
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className="ws-tray-ignite"
+                onClick={onIgniteStage}
+                title="Execute all staged faults simultaneously"
+              >
+                <Zap size={11} />
+                <span>Ignite ({stagedFaults.length})</span>
+              </button>
+              <button type="button" className="ws-tray-clear mono" onClick={onClearStage} title="Clear tray">
+                Clear
+              </button>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className={`ws-action-btn storm ${activeScenario === 'chaos_storm' ? 'active' : ''}`}
+          data-fault-id="chaos_storm"
+          onClick={onTriggerFullStorm}
+          title="Simultaneous SIGKILL LiDAR + SIGSEGV Planner + Rogue Brake + Rogue Motor + CPU Flood"
+        >
+          <Flame size={11} />
+          <span>Storm</span>
+        </button>
+
+        <button
+          type="button"
+          className="ws-action-btn reset"
+          onClick={onResetCruise}
+          title="Resume continuous clean autonomous EV highway cruising"
+        >
+          <RotateCcw size={11} />
+          <span>Reset</span>
+        </button>
+
+        <div className="ws-source-switch" role="group" aria-label="Kernel trace source">
+          <button
+            type="button"
+            className={`ws-src-btn ${traceSource === 'live_ipc' ? 'active' : ''}`}
+            onClick={() => onSwitchTraceSource('live_ipc')}
+          >
+            IPC
+          </button>
+          <button
+            type="button"
+            className={`ws-src-btn ${traceSource === 'raw_kev' ? 'active' : ''}`}
+            onClick={() => onSwitchTraceSource('raw_kev')}
+            title="Load full 50k+ event raw QNX tracelogger .kev binary capture"
+          >
+            {traceLoading ? '.kev…' : 'Raw .kev'}
+          </button>
+          <span className="ws-pkt-badge mono" title="Loaded trace events/packets">
+            {packetCount.toLocaleString()} pkts
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}

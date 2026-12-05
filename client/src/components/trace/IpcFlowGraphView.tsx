@@ -1,13 +1,16 @@
 import { useMemo, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import type { QnxTracePacket, TraceSeverity } from '../../data/qnxDissector';
+import type { FaultChipId } from '../../types';
 
 interface IpcFlowGraphViewProps {
   packets: QnxTracePacket[];
   selectedPacketNo: number | null;
   currentTick: number;
+  draggingFault?: FaultChipId | null;
   onSelectPacket: (pkt: QnxTracePacket) => void;
   onOpenInDissector: (pkt: QnxTracePacket) => void;
+  onTriggerNodeFault?: (nodeId: string, droppedFault?: FaultChipId) => void;
 }
 
 interface SwimlaneColumn {
@@ -16,26 +19,29 @@ interface SwimlaneColumn {
   sub: string;
   x: number;
   isMono?: boolean;
+  faultHint?: FaultChipId;
 }
 
 const COLUMNS: SwimlaneColumn[] = [
-  { id: 'guardian', label: 'aegis-guardian', sub: 'p20 · u0 · root', x: 112 },
-  { id: 'lidar', label: 'aegis-lidar', sub: 'p16 · u101 · resmgr', x: 292 },
-  { id: 'planner', label: 'aegis-planner', sub: 'p14 · u102 · RNLI', x: 472 },
-  { id: 'brake', label: 'aegis-brake', sub: 'p18 · u103 · actuator', x: 652 },
-  { id: 'infotainment', label: 'aegis-infotainment', sub: 'p10 · u200 · R-LI', x: 832 },
-  { id: 'mono', label: 'aegis-mono', sub: 'p10 · u104 · fused', x: 1012, isMono: true },
+  { id: 'guardian', label: 'aegis-guardian', sub: 'p20 · u0 · kernel/wdt', x: 100 },
+  { id: 'lidar', label: 'aegis-lidar', sub: 'p16 · u101 · resmgr', x: 268, faultHint: 'kill_lidar' },
+  { id: 'planner', label: 'aegis-planner', sub: 'p14 · u102 · RNLI', x: 436, faultHint: 'segv_planner' },
+  { id: 'motor', label: 'aegis-motor', sub: 'p17 · u105 · inverter', x: 604, faultHint: 'rogue_motor' },
+  { id: 'brake', label: 'aegis-brake', sub: 'p18 · u103 · actuator', x: 772, faultHint: 'rogue_brake' },
+  { id: 'infotainment', label: 'aegis-infotainment', sub: 'p10 · u200 · R-LI', x: 940, faultHint: 'cpu_flood' },
+  { id: 'mono', label: 'aegis-mono', sub: 'p10 · u104 · fused', x: 1118, isMono: true },
 ];
 
 function resolveColumnIndex(endpoint: string, fallbackArch: 'qnx' | 'mono'): number {
   const lower = endpoint.toLowerCase();
-  if (lower.includes('mono')) return 5;
-  if (lower.includes('infotainment')) return 4;
-  if (lower.includes('brake') || lower.includes('actuator') || lower.includes('timer')) return 3;
+  if (lower.includes('mono')) return 6;
+  if (lower.includes('infotainment') || lower.includes('u200')) return 5;
+  if (lower.includes('timer') || lower.includes('guardian') || lower.includes('procmgr') || lower.includes('injector')) return 0;
+  if (lower.includes('motor') || lower.includes('torque')) return 3;
+  if (lower.includes('brake') || lower.includes('actuator')) return 4;
   if (lower.includes('planner')) return 2;
   if (lower.includes('lidar')) return 1;
-  if (lower.includes('guardian') || lower.includes('procmgr') || lower.includes('injector')) return 0;
-  return fallbackArch === 'mono' ? 5 : 0;
+  return fallbackArch === 'mono' ? 6 : 0;
 }
 
 function colorForSeverity(sev: TraceSeverity): string {
@@ -43,9 +49,9 @@ function colorForSeverity(sev: TraceSeverity): string {
     case 'crit':
       return '#ef4444';
     case 'warn':
-      return '#f59e0b';
+      return '#d97706';
     case 'allow':
-      return '#14b8a6';
+      return '#0f766e';
     default:
       return '#64748b';
   }
@@ -55,37 +61,57 @@ export function IpcFlowGraphView({
   packets,
   selectedPacketNo,
   currentTick,
+  draggingFault,
   onSelectPacket,
   onOpenInDissector,
+  onTriggerNodeFault,
 }: IpcFlowGraphViewProps) {
   const [windowMode, setWindowMode] = useState<'impact' | 'milestones'>('impact');
 
   const flowPackets = useMemo(() => {
+    // Prioritize critical/warn/ability/signal/procmgr events BEFORE downsampling large 50k .kev captures!
+    const nonSched = packets.filter((p) => p.proto !== 'SCHED');
+    const sourcePool =
+      nonSched.length > 1500
+        ? [
+            ...nonSched.filter((p) => p.severity === 'crit' || p.severity === 'warn' || p.proto === 'ABILITY' || p.proto === 'SIGNAL' || p.proto === 'PROCMGR' || p.proto === 'PULSE').slice(0, 60),
+            ...nonSched.filter((_, idx) => idx % Math.max(1, Math.floor(nonSched.length / 60)) === 0),
+          ].sort((a, b) => a.no - b.no)
+        : nonSched;
+
     if (windowMode === 'milestones') {
-      return packets.filter(
-        (p) =>
-          p.proto !== 'SCHED' &&
-          (p.severity !== 'nominal' ||
+      return sourcePool
+        .filter(
+          (p) =>
+            p.severity !== 'nominal' ||
             p.tick === 1 ||
             p.tick === 18 ||
+            p.tick === 74 ||
             p.tick === 75 ||
-            p.op.includes('WAIT_STATUS')),
-      );
+            p.op.includes('WAIT_STATUS') ||
+            p.op.includes('WAIT_MOTOR_STATUS'),
+        )
+        .slice(0, 80);
     }
 
-    // Impact & recovery causal flow focused cleanly on T18 baseline + key fault/recovery ticks
-    const minT = currentTick >= 16 && currentTick <= 34 ? 18 : Math.max(1, currentTick - 4);
-    const maxT = currentTick >= 16 && currentTick <= 34 ? 28 : minT + 10;
-    const keyPipelineTicks = new Set([minT, 18, 22, 23, 26, 27, currentTick]);
-    return packets.filter((p) => {
-      if (p.tick < minT || p.tick > maxT || p.proto === 'SCHED') return false;
-      if (p.proto === 'ABILITY' || p.proto === 'PULSE' || p.proto === 'SIGNAL' || p.proto === 'PROCMGR' || p.proto === 'MONO') {
-        return true;
-      }
-      if (!keyPipelineTicks.has(p.tick)) return false;
-      if (p.tick === 18) return p.op.includes('SET_SCAN') || p.op.includes('SET_CMD') || p.op.includes('WAIT_STATUS');
-      return p.op.includes('WAIT_STATUS');
-    });
+    const minTraceTick = sourcePool[0]?.tick ?? 1;
+    const maxTraceTick = sourcePool[sourcePool.length - 1]?.tick ?? currentTick;
+    const focusTick = Math.min(Math.max(currentTick, minTraceTick), maxTraceTick);
+    const minT = focusTick >= 16 && focusTick <= 34 && maxTraceTick >= 26 ? 18 : Math.max(minTraceTick, focusTick - 4);
+    const maxT = focusTick >= 16 && focusTick <= 34 && maxTraceTick >= 26 ? 28 : Math.min(maxTraceTick, minT + 10);
+    const keyPipelineTicks = new Set([minT, 18, 22, 23, 26, 27, focusTick]);
+
+    return sourcePool
+      .filter((p) => {
+        if (p.tick < minT || p.tick > maxT) return false;
+        if (p.severity !== 'nominal' || p.proto === 'ABILITY' || p.proto === 'PULSE' || p.proto === 'SIGNAL' || p.proto === 'PROCMGR' || p.proto === 'MONO') {
+          return true;
+        }
+        if (!keyPipelineTicks.has(p.tick)) return false;
+        if (p.tick === 18) return p.op.includes('SET_SCAN') || p.op.includes('SET_CMD') || p.op.includes('SET_TORQUE') || p.op.includes('WAIT_STATUS');
+        return p.op.includes('WAIT_STATUS') || p.op.includes('WAIT_MOTOR_STATUS') || p.op.includes('SET_CMD');
+      })
+      .slice(0, 80);
   }, [packets, windowMode, currentTick]);
 
   const selectedPacket = useMemo(() => {
@@ -97,12 +123,19 @@ export function IpcFlowGraphView({
   }, [flowPackets, packets, selectedPacketNo]);
 
   const headerH = 54;
-  const rowH = 31;
-  const svgW = 1124;
-  const svgH = Math.max(280, headerH + flowPackets.length * rowH + 22);
+  const rowH = 32;
+  const svgW = 1216;
+  const svgH = Math.max(270, headerH + flowPackets.length * rowH + 22);
 
   return (
-    <div className="ws-flow-shell">
+    <div
+      className="ws-flow-shell"
+      onDragOver={(e) => {
+        if (draggingFault || e.dataTransfer.types.includes('text/aegis-fault')) {
+          e.preventDefault();
+        }
+      }}
+    >
       <div className="ws-flow-toolbar">
         <div className="ws-flow-tabs">
           <button
@@ -110,29 +143,28 @@ export function IpcFlowGraphView({
             className={`pill-btn subtle ${windowMode === 'impact' ? 'active-pill' : ''}`}
             onClick={() => setWindowMode('impact')}
           >
-            {currentTick >= 16 && currentTick <= 34
-              ? 'Impact & Recovery Window (T18–T30)'
-              : `Active Window (around T${currentTick})`}
+            Impact &amp; Active Window
           </button>
           <button
             type="button"
             className={`pill-btn subtle ${windowMode === 'milestones' ? 'active-pill' : ''}`}
             onClick={() => setWindowMode('milestones')}
           >
-            Full Trace Milestones (T1–T75)
+            Full Trace Milestones
           </button>
+          <span className="muted-caption">Click any ECU node header or drop a fault chip to inject</span>
         </div>
 
         <div className="ws-flow-legend">
           <span><i className="fl-dot nominal" /> Nominal IPC</span>
-          <span><i className="fl-dot allow" /> AEB / Restored</span>
-          <span><i className="fl-dot warn" /> Watchdog / Respawn</span>
+          <span><i className="fl-dot allow" /> AEB / Torque Cut / Respawn</span>
+          <span><i className="fl-dot warn" /> Watchdog / Pulse</span>
           <span><i className="fl-dot crit" /> EPERM / Signal / Mono Fail</span>
         </div>
       </div>
 
       <div className="ws-flow-canvas-scroll">
-        <svg className="ws-flow-svg" viewBox={`0 0 ${svgW} ${svgH}`} role="img" aria-label="QNX IPC sequence flow graph">
+        <svg className="ws-flow-svg" viewBox={`0 0 ${svgW} ${svgH}`} role="img" aria-label="QNX 5-ECU IPC sequence flow graph">
           <defs>
             {(['nominal', 'allow', 'warn', 'crit'] as const).map((sev) => {
               const col = colorForSeverity(sev);
@@ -153,13 +185,31 @@ export function IpcFlowGraphView({
             })}
           </defs>
 
-          {/* Vertical Process Lifelines */}
+          {/* Vertical Process Lifelines + Interactive/Droppable Column Headers */}
           {COLUMNS.map((col) => (
-            <g key={col.id}>
+            <g
+              key={col.id}
+              style={{ cursor: col.faultHint ? 'pointer' : 'default' }}
+              onClick={() => {
+                if (col.faultHint && onTriggerNodeFault) {
+                  onTriggerNodeFault(col.id);
+                }
+              }}
+              onDragOver={(e) => {
+                if (col.id !== 'guardian') {
+                  e.preventDefault();
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const dropped = (e.dataTransfer.getData('text/aegis-fault') as FaultChipId) || draggingFault || undefined;
+                onTriggerNodeFault?.(col.id, dropped);
+              }}
+            >
               <rect
-                x={col.x - 76}
+                x={col.x - 74}
                 y={8}
-                width={152}
+                width={148}
                 height={42}
                 rx={9}
                 className={`flow-col-box ${col.isMono ? 'mono-col' : ''}`}
@@ -180,8 +230,8 @@ export function IpcFlowGraphView({
             </g>
           ))}
 
-          {/* Divider separating QNX columns from Monolithic Baseline */}
-          <line x1={922} y1={10} x2={922} y2={svgH - 10} className="flow-arch-split" />
+          {/* Divider separating QNX 5-ECU domain from Monolithic Baseline */}
+          <line x1={1028} y1={10} x2={1028} y2={svgH - 10} className="flow-arch-split" />
 
           {/* Directional Message Arrows */}
           {flowPackets.map((pkt, idx) => {
@@ -199,19 +249,19 @@ export function IpcFlowGraphView({
             const isEperm = pkt.errCode === 'EPERM';
             const shortLabel =
               isEperm
-                ? `✕ EPERM SET_CMD (u${pkt.srcUid})`
+                ? `X EPERM ${pkt.dst.includes('motor') ? 'SET_TORQUE' : 'SET_CMD'} (u${pkt.srcUid})`
                 : pkt.proto === 'SIGNAL'
-                  ? `✕ ${pkt.op}`
+                  ? `X ${pkt.op}`
                   : pkt.proto === 'PULSE' && pkt.severity === 'warn'
-                    ? `⏱ 35ms Watchdog AEB 100%`
+                    ? `[WDT] ${pkt.dst.includes('motor') ? 'Motor Cut 0Nm' : '35ms AEB Hold'}`
                     : pkt.proto === 'PROCMGR' && pkt.severity === 'warn'
-                      ? `↻ Respawn pid=${pkt.dstPid ?? ''}`
+                      ? `Respawn pid=${pkt.dstPid ?? ''}`
                       : pkt.proto === 'MONO'
-                        ? `✕ ${pkt.op}`
+                        ? `X ${pkt.op}`
                         : pkt.op.replace(/\s*\(Reply\)/, '');
 
-            const midX = isSelf ? x1 + 42 : (x1 + x2) / 2;
-            const labelW = Math.min(230, Math.max(108, shortLabel.length * 6.5 + 18));
+            const labelW = Math.min(248, Math.max(114, shortLabel.length * 6.8 + 20));
+            const midX = isSelf ? Math.min(svgW - labelW / 2 - 12, x1 + 66) : (x1 + x2) / 2;
 
             return (
               <g
@@ -226,7 +276,7 @@ export function IpcFlowGraphView({
 
                 {isSelf ? (
                   <path
-                    d={`M ${x1} ${y - 6} C ${x1 + 54} ${y - 10}, ${x1 + 54} ${y + 10}, ${x1 + 4} ${y + 6}`}
+                    d={`M ${x1} ${y - 6} C ${x1 + 44} ${y - 10}, ${x1 + 44} ${y + 10}, ${x1 + 5} ${y + 6}`}
                     fill="none"
                     stroke={color}
                     strokeWidth={isSel ? 2.4 : 1.7}
@@ -237,15 +287,22 @@ export function IpcFlowGraphView({
                     <line
                       x1={x1}
                       y1={y}
-                      x2={x2 + 14}
+                      x2={x2 + (x2 > x1 ? -14 : 14)}
                       y2={y}
                       stroke={color}
                       strokeWidth={2.2}
                       strokeDasharray="4 3"
                     />
-                    <circle cx={x2 + 10} cy={y} r={7} fill="#ef4444" />
-                    <text x={x2 + 10} y={y + 3.5} textAnchor="middle" fill="#ffffff" fontSize="9.5" fontWeight="700">
-                      ✕
+                    <circle cx={x2 + (x2 > x1 ? -10 : 10)} cy={y} r={7} fill="#ef4444" />
+                    <text
+                      x={x2 + (x2 > x1 ? -10 : 10)}
+                      y={y + 3.5}
+                      textAnchor="middle"
+                      fill="#ffffff"
+                      fontSize="9.5"
+                      fontWeight="700"
+                    >
+                      ×
                     </text>
                   </>
                 ) : (
@@ -260,7 +317,6 @@ export function IpcFlowGraphView({
                   />
                 )}
 
-                {/* Pill backdrop behind label so vertical lifelines never cut text */}
                 <rect
                   x={midX - labelW / 2}
                   y={y - 14}

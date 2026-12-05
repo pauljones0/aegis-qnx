@@ -1,6 +1,7 @@
 #include <devctl.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -14,6 +15,7 @@
 
 static volatile sig_atomic_t g_do_cpu_flood = 0;
 static volatile sig_atomic_t g_do_rogue_brake = 0;
+static volatile sig_atomic_t g_do_rogue_motor = 0;
 static slog2_buffer_t g_slog = NULL;
 
 static void on_sigusr1(int sig) {
@@ -52,11 +54,10 @@ static void attempt_rogue_brake(void) {
     if (fd >= 0) {
         aegis_cmd_t rogue;
         memset(&rogue, 0, sizeof(rogue));
-        rogue.tick = 999999;
+        rogue.tick = 999999u;
         rogue.brake_pct = 0.0;
-        rogue.aeb_active = 0;
+        rogue.aeb_active = 0u;
         rogue.source_pid = (int32_t)getpid();
-        /* Send the exact same DCMD_AEGIS_SET_CMD opcode; kernel ability check rejects with EPERM */
         int rc = devctl(fd, DCMD_AEGIS_SET_CMD, &rogue, sizeof(rogue), NULL);
         if (g_slog != NULL) {
             slog2f(g_slog, 0, SLOG2_WARNING,
@@ -64,6 +65,69 @@ static void attempt_rogue_brake(void) {
                    (unsigned)getuid(), rc, strerror(rc > 0 ? rc : errno));
         }
         close(fd);
+    }
+}
+
+static void attempt_rogue_motor(void) {
+    g_do_rogue_motor = 0;
+    int fd = open(AEGIS_MOTOR_PATH, O_RDWR | O_CLOEXEC);
+    if (fd >= 0) {
+        aegis_motor_cmd_t rogue;
+        memset(&rogue, 0, sizeof(rogue));
+        rogue.tick = 999999u;
+        rogue.torque_cut = 0u;
+        rogue.source_pid = (int32_t)getpid();
+        rogue.mode = 0u;
+        rogue.torque_nm = 350.0; /* Unintended full-throttle torque spoof */
+        rogue.regen_pct = 0.0;
+        rogue.target_speed_mps = 45.0;
+        int rc = devctl(fd, DCMD_AEGIS_SET_TORQUE, &rogue, sizeof(rogue), NULL);
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "aegis-infotainment uid=%u DCMD_AEGIS_SET_TORQUE (+350Nm) rogue attempt rc=%d (%s)",
+                   (unsigned)getuid(), rc, strerror(rc > 0 ? rc : errno));
+        }
+        close(fd);
+    }
+}
+
+static void execute_raw_devctl(const aegis_ivi_cmd_t *cmd) {
+    const char *path = (cmd->target == AEGIS_IVI_TARGET_MOTOR) ? AEGIS_MOTOR_PATH : AEGIS_ACTUATOR_PATH;
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd >= 0) {
+        uint8_t buf[128];
+        memset(buf, 0, sizeof(buf));
+        size_t len = cmd->payload_len;
+        if (len > sizeof(buf)) len = sizeof(buf);
+        if (len > 0) memcpy(buf, cmd->payload, len);
+        int rc = devctl(fd, (int)cmd->dcmd, buf, len, NULL);
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "aegis-infotainment uid=%u crafted devctl dcmd=0x%x target=%s rc=%d (%s)",
+                   (unsigned)getuid(), cmd->dcmd, path, rc, strerror(rc > 0 ? rc : errno));
+        }
+        close(fd);
+    }
+}
+
+static void poll_pipe_commands(void) {
+    struct pollfd pfd = { .fd = AEGIS_IVI_CMD_FD, .events = POLLIN, .revents = 0 };
+    if (poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) {
+        return;
+    }
+    aegis_ivi_cmd_t cmd;
+    ssize_t n = read(AEGIS_IVI_CMD_FD, &cmd, sizeof(cmd));
+    if (n != (ssize_t)sizeof(cmd)) {
+        return;
+    }
+    if (cmd.kind == AEGIS_IVI_CMD_CPU_FLOOD) {
+        g_do_cpu_flood = 1;
+    } else if (cmd.kind == AEGIS_IVI_CMD_ROGUE_BRAKE) {
+        attempt_rogue_brake();
+    } else if (cmd.kind == AEGIS_IVI_CMD_ROGUE_MOTOR) {
+        attempt_rogue_motor();
+    } else if (cmd.kind == AEGIS_IVI_CMD_RAW_DEVCTL) {
+        execute_raw_devctl(&cmd);
     }
 }
 
@@ -90,8 +154,12 @@ int main(void) {
     sigaction(SIGUSR2, &sa2, NULL);
 
     for (;;) {
+        poll_pipe_commands();
         if (g_do_rogue_brake) {
             attempt_rogue_brake();
+        }
+        if (g_do_rogue_motor) {
+            attempt_rogue_motor();
         }
 
         if (g_do_cpu_flood) {
@@ -100,9 +168,9 @@ int main(void) {
             clock_gettime(CLOCK_MONOTONIC, &start);
             volatile double acc = 1.0;
             for (;;) {
-                if (g_do_rogue_brake) {
-                    attempt_rogue_brake();
-                }
+                poll_pipe_commands();
+                if (g_do_rogue_brake) attempt_rogue_brake();
+                if (g_do_rogue_motor) attempt_rogue_motor();
                 for (int i = 0; i < 50000; i++) {
                     acc = acc * 1.000001 + 0.0001;
                 }

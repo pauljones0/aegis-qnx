@@ -1,8 +1,34 @@
-export type ScenarioId = 'kill_lidar' | 'segv_planner' | 'cpu_flood' | 'rogue_brake' | 'chaos_storm';
+export type ScenarioId =
+  | 'baseline_cruise'
+  | 'kill_lidar'
+  | 'segv_planner'
+  | 'cpu_flood'
+  | 'rogue_brake'
+  | 'rogue_motor'
+  | 'chaos_storm';
 
 export type TransportMode = 'replay' | 'live';
 
-export type QnxSandboxId = 'lidar' | 'planner' | 'brake' | 'infotainment';
+export type TargetConnectionMode =
+  | 'offline'
+  | 'qemu'
+  | 'tcp_guardian'
+  | 'qconn'
+  | 'ssh_tracelogger'
+  | 'trace_file';
+
+export type QnxSandboxId = 'lidar' | 'planner' | 'motor' | 'brake' | 'infotainment';
+
+export type FaultChipId =
+  | 'kill_lidar'
+  | 'segv_planner'
+  | 'cpu_flood'
+  | 'rogue_brake'
+  | 'rogue_motor'
+  | 'kill_motor'
+  | 'cutin_hazard';
+
+export type HighwayPhase = 'cruising' | 'hazard' | 'panic' | 'safe_stop' | 'collided';
 
 export interface QnxProcInfo {
   alive: boolean;
@@ -15,12 +41,26 @@ export interface QnxProcInfo {
   last_signal: number;
 }
 
+export interface QnxMotorState {
+  torque_nm: number;
+  rpm: number;
+  power_kw: number;
+  regen_pct: number;
+  torque_cut: boolean;
+  watchdog_tripped: boolean;
+  rogue_blocks: number;
+  last_err?: number;
+  ability_denied_uid?: number;
+  ability_denied_pid?: number;
+}
+
 export interface MonoState {
   alive: boolean;
   pid: number;
   uid?: number;
   last_signal: number;
   brake_pct: number;
+  motor_torque_nm?: number;
   steer_rad: number;
   aeb_active: boolean;
   prio: number;
@@ -32,11 +72,29 @@ export interface WorldLaneState {
   obstacle_dist_m: number;
   pos_m: number;
   collided: boolean;
+  rpm?: number;
+  power_kw?: number;
+}
+
+export interface TrafficSnapshotItem {
+  id: number;
+  kind: 'sedan' | 'suv';
+  laneX: number;
+  relZ: number;
+  speedMps: number;
+  hazardSignaled?: boolean;
 }
 
 export interface TelemetryEvent {
   tick: number;
   msg: string;
+}
+
+export interface WireTapRecord {
+  op: string;
+  target: string;
+  err: number;
+  hex: string;
 }
 
 export interface TelemetryFrame {
@@ -45,6 +103,8 @@ export interface TelemetryFrame {
   t_sec: number;
   hazard: boolean;
   fault_injected: boolean;
+  lead_speed_mps?: number;
+  traffic?: TrafficSnapshotItem[];
   mono_world: WorldLaneState;
   qnx_world: WorldLaneState;
   mono: MonoState;
@@ -57,14 +117,17 @@ export interface TelemetryFrame {
     respawn_count: number;
     last_cmd_tick: number;
     ability?: string;
+    motor?: QnxMotorState;
     procs: {
       brake: QnxProcInfo;
+      motor?: QnxProcInfo;
       lidar: QnxProcInfo;
       planner: QnxProcInfo;
       infotainment: QnxProcInfo;
     };
   };
   events: TelemetryEvent[];
+  wire_taps?: WireTapRecord[];
 }
 
 export interface ScenarioChapter {
@@ -100,4 +163,39 @@ export interface EvidenceData {
   abilities?: string;
   slog2info: string;
   checksums: CaptureChecksum[];
+}
+
+export interface TargetConnectionStatus {
+  ok: boolean;
+  mode: TargetConnectionMode;
+  host: string;
+  port: number;
+  qemuConnected: boolean;
+  qemuBooting: boolean;
+  sshStreaming?: boolean;
+  transport: string;
+  qnxRelease: string;
+  targetMeta?: {
+    protocol?: string;
+    banner?: string;
+    services?: string;
+    sysinfo?: string;
+    target?: string;
+    snapshot?: string;
+  } | null;
+  error?: string | null;
+}
+
+export interface InjectedCommandSpec {
+  action: 'kill' | 'segv' | 'hog' | 'devctl' | 'storm' | 'hazard' | 'reset';
+  proc?: 'brake' | 'motor' | 'lidar' | 'planner' | 'infotainment' | 'mono';
+  signal?: number;
+  target?: 'brake' | 'motor';
+  uid?: number;
+  dcmd?: number;
+  brake_pct?: number;
+  torque_nm?: number;
+  aeb_active?: number;
+  hex?: string;
+  summary?: string;
 }

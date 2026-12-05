@@ -4,17 +4,23 @@
 #include <devctl.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/trace.h>
 
 #define AEGIS_LIDAR_PATH              "/dev/aegis/lidar"
+#define AEGIS_MOTOR_PATH              "/dev/aegis/motor"
 #define AEGIS_ACTUATOR_PATH           "/dev/aegis/actuator"
+
 #define AEGIS_ABILITY_BRAKE_WRITE     "aegis/brake_write"
+#define AEGIS_ABILITY_MOTOR_WRITE     "aegis/motor_write"
 #define AEGIS_ABILITY_LIDAR_WRITE     "aegis/lidar_write"
 #define AEGIS_ABILITY_LIDAR_READ      "aegis/lidar_read"
 #define AEGIS_ABILITY_ACTUATOR_STATUS "aegis/actuator_status"
+#define AEGIS_ABILITY_MOTOR_STATUS    "aegis/motor_status"
 
 /* QNX real-time microkernel priority hierarchy (equal base prio 10 for mono vs infotainment) */
 #define PRIO_GUARDIAN     20
 #define PRIO_BRAKE        18
+#define PRIO_MOTOR        17
 #define PRIO_LIDAR        16
 #define PRIO_PLANNER      14
 #define PRIO_INFOTAINMENT 10
@@ -29,36 +35,100 @@
 #define AEGIS_BRAKE_GID        103u
 #define AEGIS_MONO_UID         104u
 #define AEGIS_MONO_GID         104u
+#define AEGIS_MOTOR_UID        105u
+#define AEGIS_MOTOR_GID        105u
 #define AEGIS_INFOTAINMENT_UID 200u
 #define AEGIS_INFOTAINMENT_GID 200u
 
 #define MONO_FAULT_NONE        0u
 #define MONO_FAULT_CPU_FLOOD   1u
 #define MONO_FAULT_ROGUE_BRAKE 2u
+#define MONO_FAULT_ROGUE_MOTOR 4u
+#define MONO_FAULT_RAW_ACT     8u
+
+/* User trace events recorded natively into QNX .kev streams when tracelogger is running */
+#define AEGIS_TRACE_EV_EPERM      10u
+#define AEGIS_TRACE_EV_WATCHDOG   11u
+#define AEGIS_TRACE_EV_TORQUE_CUT 12u
+#define AEGIS_TRACE_EV_CMD_OK     13u
+
+/* Inherited pipe descriptor from guardian -> infotainment for live debugger commands */
+#define AEGIS_IVI_CMD_FD 3
+
+#define AEGIS_IVI_CMD_CPU_FLOOD   1u
+#define AEGIS_IVI_CMD_ROGUE_BRAKE 2u
+#define AEGIS_IVI_CMD_ROGUE_MOTOR 3u
+#define AEGIS_IVI_CMD_RAW_DEVCTL  4u
+
+#define AEGIS_IVI_TARGET_BRAKE 1u
+#define AEGIS_IVI_TARGET_MOTOR 2u
+
+typedef struct {
+    uint32_t kind;
+    uint32_t target;
+    uint32_t dcmd;
+    uint32_t payload_len;
+    uint8_t  payload[128];
+} aegis_ivi_cmd_t;
 
 typedef struct {
     uint32_t tick;
     uint32_t hazard_active;
+    uint32_t track_count;
+    uint32_t target_lane;
     double   ego_speed_mps;
     double   obstacle_dist_m;
     double   obstacle_rel_mps;
     double   lane_offset_m;
+    double   target_speed_mps;
+    double   adj_left_dist_m;
+    double   adj_right_dist_m;
 } aegis_scan_t;
 
 typedef struct {
     aegis_scan_t scan;
     uint32_t     fault_cmd;
-    uint32_t     reserved;
+    uint32_t     has_override;
+    double       override_brake_pct;
+    double       override_torque_nm;
 } aegis_mono_req_t;
 
 typedef struct {
     uint32_t tick;
     uint32_t aeb_active;
     int32_t  source_pid;
-    uint32_t reserved;
+    uint32_t flags; /* bit 0 = torque_cut */
     double   brake_pct;
+    double   motor_torque_nm;
     double   steer_rad;
 } aegis_cmd_t;
+
+typedef struct {
+    uint32_t tick;
+    uint32_t torque_cut;
+    int32_t  source_pid;
+    uint32_t mode; /* 0=cruise/acc, 1=regen, 2=aeb_cut */
+    double   torque_nm;
+    double   regen_pct;
+    double   target_speed_mps;
+} aegis_motor_cmd_t;
+
+typedef struct {
+    uint32_t current_tick;
+    uint32_t last_cmd_tick;
+    uint32_t torque_cut;
+    uint32_t watchdog_tripped;
+    uint32_t rogue_blocks;
+    int32_t  last_err;
+    int32_t  pid;
+    uint32_t ability_denied_uid;
+    int32_t  ability_denied_pid;
+    uint32_t reserved;
+    double   torque_nm;
+    double   rpm;
+    double   power_kw;
+    double   regen_pct;
+} aegis_motor_status_t;
 
 typedef struct {
     uint32_t current_tick;
@@ -71,22 +141,34 @@ typedef struct {
     int32_t  pid;
     uint32_t ability_denied_uid;
     int32_t  ability_denied_pid;
+    uint32_t motor_cut_requested;
+    uint32_t reserved;
     double   brake_pct;
     double   steer_rad;
 } aegis_actuator_status_t;
 
-#define DCMD_AEGIS_SET_SCAN    __DIOT(_DCMD_MISC, 1, aegis_scan_t)
-#define DCMD_AEGIS_GET_SCAN    __DIOF(_DCMD_MISC, 2, aegis_scan_t)
-#define DCMD_AEGIS_SET_CMD     __DIOT(_DCMD_MISC, 3, aegis_cmd_t)
-#define DCMD_AEGIS_GET_STATUS  __DIOTF(_DCMD_MISC, 4, aegis_actuator_status_t)
-#define DCMD_AEGIS_WAIT_SCAN   __DIOTF(_DCMD_MISC, 6, aegis_scan_t)
-#define DCMD_AEGIS_WAIT_STATUS __DIOTF(_DCMD_MISC, 7, aegis_actuator_status_t)
+_Static_assert(sizeof(aegis_scan_t) == 72, "aegis_scan_t size must remain 72B");
+_Static_assert(sizeof(aegis_cmd_t) == 40, "aegis_cmd_t size must remain 40B");
+_Static_assert(sizeof(aegis_motor_cmd_t) == 40, "aegis_motor_cmd_t size must remain 40B");
+_Static_assert(sizeof(aegis_motor_status_t) == 72, "aegis_motor_status_t size must remain 72B");
+_Static_assert(sizeof(aegis_actuator_status_t) == 64, "aegis_actuator_status_t size must remain 64B");
+
+#define DCMD_AEGIS_SET_SCAN         __DIOT(_DCMD_MISC, 1, aegis_scan_t)
+#define DCMD_AEGIS_GET_SCAN         __DIOF(_DCMD_MISC, 2, aegis_scan_t)
+#define DCMD_AEGIS_SET_CMD          __DIOT(_DCMD_MISC, 3, aegis_cmd_t)
+#define DCMD_AEGIS_GET_STATUS       __DIOTF(_DCMD_MISC, 4, aegis_actuator_status_t)
+#define DCMD_AEGIS_WAIT_SCAN        __DIOTF(_DCMD_MISC, 6, aegis_scan_t)
+#define DCMD_AEGIS_WAIT_STATUS      __DIOTF(_DCMD_MISC, 7, aegis_actuator_status_t)
+#define DCMD_AEGIS_SET_TORQUE       __DIOT(_DCMD_MISC, 8, aegis_motor_cmd_t)
+#define DCMD_AEGIS_GET_MOTOR_STATUS __DIOTF(_DCMD_MISC, 9, aegis_motor_status_t)
+#define DCMD_AEGIS_WAIT_MOTOR_STATUS __DIOTF(_DCMD_MISC, 10, aegis_motor_status_t)
+#define DCMD_AEGIS_TORQUE_CUT       __DIOT(_DCMD_MISC, 11, aegis_motor_cmd_t)
 
 static inline int aegis_isfinite(double x) {
     return (x == x) && ((x - x) == 0.0);
 }
 
-/* Shared deterministic lane-keep + TTC AEB control law used identically by both architectures */
+/* Shared deterministic ACC + Electric Motor Torque + TTC AEB control law */
 static inline void aegis_compute_control(const aegis_scan_t *scan, int32_t pid, aegis_cmd_t *cmd) {
     memset(cmd, 0, sizeof(*cmd));
     cmd->tick = scan->tick;
@@ -97,6 +179,8 @@ static inline void aegis_compute_control(const aegis_scan_t *scan, int32_t pid, 
         scan->obstacle_dist_m < 0.0) {
         cmd->brake_pct = 100.0;
         cmd->aeb_active = 1;
+        cmd->motor_torque_nm = 0.0;
+        cmd->flags = 1u;
         return;
     }
 
@@ -107,10 +191,15 @@ static inline void aegis_compute_control(const aegis_scan_t *scan, int32_t pid, 
 
     double brake = 0.0;
     uint32_t aeb = 0;
+    double torque = 0.0;
+    uint32_t flags = 0;
+
     if (scan->hazard_active) {
         double closing = scan->ego_speed_mps - scan->obstacle_rel_mps;
         if (closing < 0.1) closing = 0.1;
         double ttc = scan->obstacle_dist_m / closing;
+        flags = 1u; /* Emergency torque cut */
+        torque = 0.0;
         if (scan->obstacle_dist_m <= 18.0 || ttc <= 1.6) {
             brake = 100.0;
             aeb = 1;
@@ -120,9 +209,25 @@ static inline void aegis_compute_control(const aegis_scan_t *scan, int32_t pid, 
         } else {
             brake = 45.0;
         }
+    } else {
+        double v_ref = (scan->target_speed_mps > 1.0 && aegis_isfinite(scan->target_speed_mps))
+                           ? scan->target_speed_mps
+                           : 25.8;
+        if (scan->obstacle_dist_m < 56.0) {
+            v_ref -= (56.0 - scan->obstacle_dist_m) * 0.14;
+            if (v_ref < 14.0) v_ref = 14.0;
+        }
+        double dv = v_ref - scan->ego_speed_mps;
+        /* Road-load feedforward at ~25.5 m/s (~17.3 N*m) + proportional speed trim */
+        torque = 17.5 + dv * 28.0;
+        if (torque > 180.0) torque = 180.0;
+        if (torque < -140.0) torque = -140.0;
     }
+
     cmd->brake_pct = brake;
     cmd->aeb_active = aeb;
+    cmd->motor_torque_nm = torque;
+    cmd->flags = flags;
 }
 
 #endif /* AEGIS_PROTO_H */

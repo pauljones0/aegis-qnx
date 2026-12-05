@@ -1,14 +1,16 @@
 import { useState } from 'react';
 import { Cpu, Lock, RotateCw, Shield, Skull, X, Zap } from 'lucide-react';
 import { QNX_SANDBOX_SPECS, SCENARIOS, type SandboxDescriptor } from '../data/scenarios';
-import type { QnxSandboxId, ScenarioId, TelemetryEvent, TelemetryFrame } from '../types';
+import type { FaultChipId, QnxSandboxId, ScenarioId, TelemetryEvent, TelemetryFrame } from '../types';
 
 interface KernelXrayOverlayProps {
   open: boolean;
   frame: TelemetryFrame | null;
   scenario: ScenarioId;
   eventsUpToTick: TelemetryEvent[];
+  draggingFault?: FaultChipId | null;
   onTriggerScenario: (id: ScenarioId) => void;
+  onDropFaultOnSandbox?: (fault: FaultChipId, target: QnxSandboxId) => void;
 }
 
 export function KernelXrayOverlay({
@@ -16,7 +18,9 @@ export function KernelXrayOverlay({
   frame,
   scenario,
   eventsUpToTick,
+  draggingFault,
   onTriggerScenario,
+  onDropFaultOnSandbox,
 }: KernelXrayOverlayProps) {
   const [selected, setSelected] = useState<QnxSandboxId | null>(null);
 
@@ -26,8 +30,8 @@ export function KernelXrayOverlay({
   const monoAlive = frame ? frame.mono.alive : true;
   const monoCollided = Boolean(frame?.mono_world.collided);
   const faulted = Boolean(frame?.fault_injected);
-  const watchdog = Boolean(frame?.qnx.watchdog_tripped);
-  const rogueBlocks = frame?.qnx.rogue_blocks ?? 0;
+  const watchdog = Boolean(frame?.qnx.watchdog_tripped || frame?.qnx.motor?.watchdog_tripped);
+  const rogueBlocks = (frame?.qnx.rogue_blocks ?? 0) + (frame?.qnx.motor?.rogue_blocks ?? 0);
 
   const monoFailed = !monoAlive || monoCollided || faulted;
 
@@ -56,31 +60,33 @@ export function KernelXrayOverlay({
               {!monoAlive
                 ? `Killed (sig=${frame?.mono.last_signal ?? 9})`
                 : faulted
-                  ? 'Shared lock / memory compromised'
-                  : 'All 4 tasks share one mutex & heap'}
+                  ? 'Shared lock / drivetrain compromised'
+                  : 'All 5 ECUs share one mutex & heap'}
             </span>
           </div>
           <div className="xray-mono-modules">
-            <span>LiDAR Thread</span>
+            <span>LiDAR</span>
             <span className="fuse-dot">·</span>
-            <span>Planner Thread</span>
+            <span>Planner</span>
             <span className="fuse-dot">·</span>
-            <span>Brake State</span>
+            <span>Motor</span>
             <span className="fuse-dot">·</span>
-            <span>Infotainment</span>
+            <span>Brake</span>
+            <span className="fuse-dot">·</span>
+            <span>IVI</span>
           </div>
         </div>
       </div>
 
-      {/* Right Pane: 4 Isolated Clickable QNX Microkernel Sandboxes */}
+      {/* Right Pane: 5 Isolated Clickable & Droppable QNX Microkernel Sandboxes */}
       <div className="xray-pane right">
         <div className="xray-qnx-wrap">
           <div className="xray-qnx-header">
             <span className="xray-shield-badge">
               <Shield size={12} />
-              {faulted || watchdog || rogueBlocks > 0 ? spec.shieldTag : '4 Isolated Microkernel Sandboxes'}
+              {faulted || watchdog || rogueBlocks > 0 ? spec.shieldTag : '5 Isolated Microkernel Sandboxes'}
             </span>
-            <span className="xray-hint">Click any node for live kernel proof</span>
+            <span className="xray-hint">Click node or drop fault chip here</span>
           </div>
 
           <div className="xray-sandbox-row">
@@ -88,10 +94,14 @@ export function KernelXrayOverlay({
               const p = frame?.qnx.procs[sb.id];
               const isAlive = p ? p.alive : true;
               const isRespawned = (p?.restarts ?? 0) > 0;
+              const motorRogue = sb.id === 'motor' && (frame?.qnx.motor?.rogue_blocks ?? 0) > 0;
+              const motorCut = sb.id === 'motor' && Boolean(frame?.qnx.motor?.torque_cut);
               const isTargetFault =
-                (!isAlive) ||
-                (sb.id === 'brake' && (watchdog || rogueBlocks > 0)) ||
-                (sb.id === 'infotainment' && faulted && (scenario === 'cpu_flood' || scenario === 'rogue_brake')) ||
+                !isAlive ||
+                motorRogue ||
+                motorCut ||
+                (sb.id === 'brake' && (watchdog || (frame?.qnx.rogue_blocks ?? 0) > 0)) ||
+                (sb.id === 'infotainment' && faulted && (scenario === 'cpu_flood' || scenario === 'rogue_brake' || scenario === 'rogue_motor')) ||
                 (isRespawned && (sb.id === 'lidar' || sb.id === 'planner'));
 
               const isSelected = selected === sb.id;
@@ -104,11 +114,23 @@ export function KernelXrayOverlay({
                     !isAlive ? 'down' : isTargetFault ? 'active-shield' : ''
                   }`}
                   onClick={() => setSelected((cur) => (cur === sb.id ? null : sb.id))}
+                  onDragOver={(e) => {
+                    if (draggingFault || e.dataTransfer.types.includes('text/aegis-fault')) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const dropped = (e.dataTransfer.getData('text/aegis-fault') as FaultChipId) || draggingFault;
+                    if (dropped) onDropFaultOnSandbox?.(dropped, sb.id);
+                  }}
                 >
                   <div className="sb-top">
                     <span className="sb-title">{sb.title}</span>
-                    {sb.id === 'brake' || sb.id === 'infotainment' ? <Lock size={10} /> : null}
-                    {isRespawned ? <RotateCw size={10} className="respawn-spin" /> : null}
+                    {sb.id === 'brake' || sb.id === 'motor' || sb.id === 'infotainment' ? (
+                      <Lock size={10} style={{ flexShrink: 0 }} />
+                    ) : null}
+                    {isRespawned ? <RotateCw size={10} className="respawn-spin" style={{ flexShrink: 0 }} /> : null}
                   </div>
                   <div className="sb-meta mono">
                     <span>p{p?.prio ?? sb.defaultPrio}</span>
@@ -117,13 +139,17 @@ export function KernelXrayOverlay({
                   <div className="sb-status">
                     {!isAlive
                       ? 'Respawning…'
-                      : sb.id === 'brake' && rogueBlocks > 0
-                        ? 'Blocked EPERM'
-                        : sb.id === 'brake' && watchdog
-                          ? '35ms AEB Hold'
-                          : isRespawned
-                            ? `Restarted #${p?.restarts}`
-                            : 'Isolated OK'}
+                      : motorRogue
+                        ? 'Motor EPERM'
+                        : motorCut
+                          ? 'Torque Cut'
+                          : sb.id === 'brake' && (frame?.qnx.rogue_blocks ?? 0) > 0
+                            ? 'Blocked EPERM'
+                            : sb.id === 'brake' && watchdog
+                              ? '35ms AEB Hold'
+                              : isRespawned
+                                ? `Restarted #${p?.restarts}`
+                                : 'Isolated OK'}
                   </div>
                 </button>
               );

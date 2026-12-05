@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <sched.h>
 #include <secpol/secpol.h>
 #include <signal.h>
@@ -24,16 +25,40 @@ typedef struct {
 static slog2_buffer_t g_slog = NULL;
 static int g_brake_ability = -1;
 static int g_status_ability = -1;
+static int g_motor_fd = -1;
 
 static uint32_t g_last_cmd_tick = 0;
 static uint32_t g_aeb_active = 0;
 static uint32_t g_watchdog_tripped = 0;
 static uint32_t g_rogue_blocks = 0;
+static uint32_t g_motor_cut_requested = 0;
 static int32_t  g_last_err = EOK;
 static uint32_t g_denied_uid = 0;
 static int32_t  g_denied_pid = 0;
 static double   g_brake_pct = 0.0;
 static double   g_steer_rad = 0.0;
+
+static void send_motor_torque_cut(uint32_t tick) {
+    if (g_motor_fd < 0) {
+        g_motor_fd = open(AEGIS_MOTOR_PATH, O_RDWR | O_CLOEXEC);
+    }
+    if (g_motor_fd >= 0) {
+        aegis_motor_cmd_t cut;
+        memset(&cut, 0, sizeof(cut));
+        cut.tick = tick;
+        cut.torque_cut = 1u;
+        cut.source_pid = (int32_t)getpid();
+        cut.mode = 2u;
+        cut.torque_nm = 0.0;
+        cut.regen_pct = 35.0;
+        if (devctl(g_motor_fd, DCMD_AEGIS_TORQUE_CUT, &cut, sizeof(cut), NULL) != EOK) {
+            close(g_motor_fd);
+            g_motor_fd = -1;
+        } else {
+            g_motor_cut_requested = 1u;
+        }
+    }
+}
 
 static rcvid_t g_wait_rcvid = 0;
 static RESMGR_OCB_T *g_wait_ocb = NULL;
@@ -97,6 +122,7 @@ static void fill_status(const aegis_actuator_status_t *req, aegis_actuator_statu
     resp->pid = (int32_t)getpid();
     resp->ability_denied_uid = g_denied_uid;
     resp->ability_denied_pid = g_denied_pid;
+    resp->motor_cut_requested = g_motor_cut_requested;
     resp->brake_pct = g_brake_pct;
     resp->steer_rad = g_steer_rad;
 }
@@ -135,9 +161,11 @@ static int on_watchdog_pulse(message_context_t *ctp, int code, unsigned flags, v
                    "Watchdog pulse tripped tick=%u last_cmd_tick=%u",
                    g_wait_req.current_tick, g_last_cmd_tick);
         }
+        (void)trace_logi(AEGIS_TRACE_EV_WATCHDOG, g_wait_req.current_tick, g_last_cmd_tick);
         g_watchdog_tripped = 1;
         g_brake_pct = 100.0;
         g_aeb_active = 1;
+        send_motor_torque_cut(g_wait_req.current_tick);
     }
     g_wd_deadline_ns = 0;
     reply_status_waiter();
@@ -236,6 +264,7 @@ static int actuator_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T
                        "EPERM kernel ability '%s' denied for pid=%d uid=%u",
                        AEGIS_ABILITY_BRAKE_WRITE, (int)caller_pid, (unsigned)caller_uid);
             }
+            (void)trace_logi(AEGIS_TRACE_EV_EPERM, (unsigned)caller_uid, (unsigned)caller_pid);
             return EPERM;
         }
 
@@ -250,6 +279,10 @@ static int actuator_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T
         g_aeb_active = cmd.aeb_active;
         g_watchdog_tripped = 0;
         g_last_err = EOK;
+        g_motor_cut_requested = cmd.aeb_active ? 1u : 0u;
+        if (cmd.aeb_active) {
+            send_motor_torque_cut(cmd.tick);
+        }
 
         if (g_wait_rcvid != 0 && cmd.tick >= g_wait_req.current_tick) {
             disarm_watchdog_timer();

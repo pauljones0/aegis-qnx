@@ -1,56 +1,60 @@
-import { useMemo } from 'react';
-import { AlertTriangle, CheckCircle2 } from 'lucide-react';
-import type { EvidenceData } from '../../types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  FileCode2,
+  PlugZap,
+  RefreshCw,
+  Upload,
+} from 'lucide-react';
+import type { EvidenceData, TargetConnectionMode, TargetConnectionStatus } from '../../types';
 
 interface CryptographicProofViewProps {
   evidence: EvidenceData | null;
+  targetStatus: TargetConnectionStatus;
+  traceSourceLabel: string;
+  onConnectTarget: (opts: {
+    mode: TargetConnectionMode;
+    host?: string;
+    port?: number;
+    user?: string;
+  }) => Promise<TargetConnectionStatus>;
+  onPullLiveKev: (seconds?: number) => Promise<number>;
+  onImportTraceFile: (file: File) => Promise<string>;
+  onExportTrace: (kind: 'pcapng' | 'csv' | 'lua' | 'audit' | 'kev') => void;
 }
 
 const QNX_API_MAP = [
   {
-    api: 'procmgr_ability_create / procmgr_ability',
-    purpose: 'Registers 4 custom abilities (aegis/brake_write, lidar_read, lidar_write, actuator_status) & locks per-UID prio subranges',
+    api: 'procmgr_ability_create / procmgr_ability (6 abilities)',
+    purpose: 'Registers aegis/brake_write, motor_write, lidar_read, lidar_write, actuator_status, motor_status & locks UID priority caps',
     location: 'qnx/aegis_guardian.c',
   },
   {
     api: 'iofunc_client_info_able + iofunc_client_info_ext_free',
-    purpose: 'Inspects caller kernel abilities in SET_CMD, WAIT_STATUS, & /dev/aegis/lidar; denies unauthorized callers with EPERM',
-    location: 'qnx/aegis_brake.c & aegis_lidar.c',
+    purpose: 'Inspects caller kernel abilities in SET_CMD, SET_TORQUE, TORQUE_CUT & WAIT_SCAN; rejects UID-200 spoofs with EPERM',
+    location: 'qnx/aegis_brake.c & aegis_motor.c',
   },
   {
     api: 'ChannelCreate(_NTO_CHF_FIXED_PRIORITY) + dispatch_create_channel',
-    purpose: 'Pins safety servers deterministically at priorities 18 (brake) and 16 (lidar), preventing client-driven priority inversion',
-    location: 'qnx/aegis_brake.c & aegis_lidar.c',
+    purpose: 'Pins safety servers deterministically at priorities 18 (brake), 17 (motor), 16 (lidar), and 14 (planner)',
+    location: 'qnx/aegis_*.c',
   },
   {
-    api: '_RESMGR_NOREPLY + MsgReply + unblock/close_ocb',
-    purpose: 'Event-driven blocking IPC (DCMD_AEGIS_WAIT_SCAN / WAIT_STATUS) with zero polling loops',
-    location: 'qnx/aegis_lidar.c & aegis_brake.c',
-  },
-  {
-    api: 'pulse_attach + message_connect + timer_create(CLOCK_MONOTONIC)',
-    purpose: '35ms CLOCK_MONOTONIC kernel pulse timer driving fail-safe Watchdog AEB hold on upstream stall',
-    location: 'qnx/aegis_brake.c',
+    api: 'DCMD_AEGIS_TORQUE_CUT + pulse_attach + CLOCK_MONOTONIC timer',
+    purpose: '35ms kernel pulse watchdogs enforce 100% AEB hold & synchronous motor torque-cut on any upstream fault',
+    location: 'qnx/aegis_brake.c & aegis_motor.c',
   },
   {
     api: 'MsgRegisterEvent(&ev, SYSMGR_COID) + procmgr_event_notify_add',
-    purpose: 'Delivers updateable PROCMGR_EVENT_PROCESS_DEATH kernel pulses with dead PID to trigger Guardian respawn',
+    purpose: 'Delivers updateable PROCMGR_EVENT_PROCESS_DEATH kernel pulses for automatic same-tick server respawn',
     location: 'qnx/aegis_guardian.c',
   },
   {
-    api: 'DCMD_PROC_TIDSTATUS (/proc/<pid>/as)',
-    purpose: 'Queries live Neutrino thread priority and scheduling states (READY/RECEIVE/REPLY/SLEEP/MUTEX)',
-    location: 'qnx/aegis_guardian.c',
-  },
-  {
-    api: 'slog2_register + slog2f',
-    purpose: 'Emits structured kernel-logged safety events verified by guest slog2info',
-    location: 'qnx/aegis_brake.c & aegis_guardian.c',
-  },
-  {
-    api: 'secpol_resmgr_attach',
-    purpose: 'Security-policy-aware resource manager attachment on /dev/aegis/actuator',
-    location: 'qnx/aegis_brake.c',
+    api: 'TraceEvent() + tracelogger .kev -> LINKTYPE_USER0 .pcapng',
+    purpose: 'Parses native QNX 8.0 kernel trace binaries (.kev) & exports Wireshark .pcapng with custom qnx_ipc.lua dissector',
+    location: 'shared/kevParser.mjs & tools/wireshark/qnx_ipc.lua',
   },
 ];
 
@@ -66,6 +70,7 @@ interface ParsedAbilityRow {
   name: string;
   prioCap: string;
   brakeWrite: string;
+  motorWrite: string;
   lidarRead: string;
   pathspace: string;
 }
@@ -99,6 +104,7 @@ function parseAbilityRows(raw: string): ParsedAbilityRow[] {
         name: procMatch[1],
         prioCap: 'unlimited',
         brakeWrite: '—',
+        motorWrite: '—',
         lidarRead: '—',
         pathspace: '—',
       };
@@ -120,6 +126,11 @@ function parseAbilityRows(raw: string): ParsedAbilityRow[] {
       cur.brakeWrite = bwMatch[1];
       continue;
     }
+    const mwMatch = line.match(/^\s*aegis\/motor_write\s+(\S+)/);
+    if (mwMatch) {
+      cur.motorWrite = mwMatch[1];
+      continue;
+    }
     const lrMatch = line.match(/^\s*aegis\/lidar_read\s+(\S+)/);
     if (lrMatch) {
       cur.lidarRead = lrMatch[1];
@@ -129,13 +140,214 @@ function parseAbilityRows(raw: string): ParsedAbilityRow[] {
   return rows;
 }
 
-export function CryptographicProofView({ evidence }: CryptographicProofViewProps) {
+export function CryptographicProofView({
+  evidence,
+  targetStatus,
+  traceSourceLabel,
+  onConnectTarget,
+  onPullLiveKev,
+  onImportTraceFile,
+  onExportTrace,
+}: CryptographicProofViewProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [attachMode, setAttachMode] = useState<TargetConnectionMode>(targetStatus.mode || 'qemu');
+  const [host, setHost] = useState<string>(targetStatus.host || '127.0.0.1');
+  const [port, setPort] = useState<string>(
+    String(
+      attachMode === 'qconn'
+        ? 8000
+        : attachMode === 'ssh_tracelogger'
+          ? 2222
+          : targetStatus.port || 9101,
+    ),
+  );
+  const [user, setUser] = useState<string>('root');
+  const [busyMsg, setBusyMsg] = useState<string>('');
+  const [errMsg, setErrMsg] = useState<string>('');
+  const [dropHover, setDropHover] = useState<boolean>(false);
+
+  useEffect(() => {
+    setAttachMode(targetStatus.mode || 'offline');
+    if (targetStatus.host) setHost(targetStatus.host);
+    if (targetStatus.port) setPort(String(targetStatus.port));
+  }, [targetStatus.mode, targetStatus.host, targetStatus.port]);
+
   const pidinRows = useMemo(() => parsePidinRows(evidence?.pidin ?? ''), [evidence?.pidin]);
   const abilityRows = useMemo(() => parseAbilityRows(evidence?.abilities ?? ''), [evidence?.abilities]);
+
+  const handleModePick = (m: TargetConnectionMode) => {
+    setAttachMode(m);
+    if (m === 'qconn') setPort('8000');
+    else if (m === 'ssh_tracelogger') setPort('2222');
+    else if (m === 'qemu' || m === 'tcp_guardian') setPort('9101');
+  };
+
+  const handleAttach = async () => {
+    setErrMsg('');
+    setBusyMsg(`Attaching (${attachMode})…`);
+    try {
+      const res = await onConnectTarget({
+        mode: attachMode,
+        host,
+        port: Number(port) || 9101,
+        user,
+      });
+      setBusyMsg(`Attached cleanly: ${res.transport}`);
+    } catch (e) {
+      setBusyMsg('');
+      setErrMsg(e instanceof Error ? e.message : 'Attach failed');
+    }
+  };
+
+  const handlePull = async () => {
+    setErrMsg('');
+    setBusyMsg('Recording 2s live tracelogger .kev from QNX target…');
+    try {
+      const count = await onPullLiveKev(2);
+      setBusyMsg(`Loaded ${count.toLocaleString()} live .kev events into Dissector.`);
+    } catch (e) {
+      setBusyMsg('');
+      setErrMsg(e instanceof Error ? e.message : 'Live .kev pull failed');
+    }
+  };
+
+  const handleFiles = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    setErrMsg('');
+    setBusyMsg(`Parsing ${file.name}…`);
+    try {
+      const msg = await onImportTraceFile(file);
+      setBusyMsg(msg);
+    } catch (e) {
+      setBusyMsg('');
+      setErrMsg(e instanceof Error ? e.message : 'Trace file parse error');
+    }
+  };
 
   return (
     <div className="ws-proof-grid">
       <div className="ws-proof-col">
+        {/* Live QNX 8.0 Target Attach & Trace Import/Export */}
+        <div className="evidence-card">
+          <div className="card-head-row">
+            <div className="card-kicker">Attach Live QNX 8.0 Target &amp; Portable Traces (.kev / .pcapng)</div>
+            <span className="mono verified-badge">{targetStatus.mode.toUpperCase()}</span>
+          </div>
+
+          <div className="target-mode-row">
+            {(
+              [
+                ['offline', 'Offline Sandbox'],
+                ['qemu', 'Local QEMU (:9101)'],
+                ['tcp_guardian', 'TCP Guardian'],
+                ['qconn', 'QNX qconn (:8000)'],
+                ['ssh_tracelogger', 'SSH tracelogger'],
+              ] as Array<[TargetConnectionMode, string]>
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                type="button"
+                className={`pill-btn subtle ${attachMode === m ? 'active-pill' : ''}`}
+                onClick={() => handleModePick(m)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {attachMode !== 'offline' && (
+            <div className="target-form-row">
+              <label className="target-input-lbl mono">
+                Host
+                <input type="text" value={host} onChange={(e) => setHost(e.target.value)} />
+              </label>
+              <label className="target-input-lbl mono">
+                Port
+                <input type="number" value={port} onChange={(e) => setPort(e.target.value)} style={{ width: 82 }} />
+              </label>
+              {attachMode === 'ssh_tracelogger' && (
+                <label className="target-input-lbl mono">
+                  User
+                  <input type="text" value={user} onChange={(e) => setUser(e.target.value)} style={{ width: 82 }} />
+                </label>
+              )}
+              <button type="button" className="ws-inject-btn" onClick={() => void handleAttach()}>
+                <PlugZap size={12} />
+                <span>Attach Target</span>
+              </button>
+              {attachMode !== 'qconn' && (
+                <button type="button" className="pill-btn subtle" onClick={() => void handlePull()}>
+                  <RefreshCw size={12} />
+                  <span>Pull 2s .kev</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {attachMode === 'offline' && (
+            <div className="target-form-row">
+              <button type="button" className="pill-btn subtle" onClick={() => void handleAttach()}>
+                Switch to Verified Offline Sandbox
+              </button>
+            </div>
+          )}
+
+          {/* Browser Offline .kev / .pcapng Dropzone */}
+          <div
+            className={`kev-dropzone ${dropHover ? 'hover' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDropHover(true);
+            }}
+            onDragLeave={() => setDropHover(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDropHover(false);
+              void handleFiles(e.dataTransfer.files);
+            }}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload size={14} />
+            <span>
+              Drop any QNX <code>tracelogger</code> <strong>.kev</strong> or Wireshark <strong>.pcapng</strong> here (100% browser-local) · Active:{' '}
+              <strong className="mono">{traceSourceLabel}</strong>
+            </span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".kev,.pcapng,.pcap"
+              style={{ display: 'none' }}
+              onChange={(e) => void handleFiles(e.target.files)}
+            />
+          </div>
+
+          <div className="target-export-row">
+            <button type="button" className="pill-btn subtle" onClick={() => onExportTrace('pcapng')}>
+              <Download size={12} />
+              <span>Export .pcapng (Wireshark)</span>
+            </button>
+            <button type="button" className="pill-btn subtle" onClick={() => onExportTrace('lua')}>
+              <FileCode2 size={12} />
+              <span>Download qnx_ipc.lua</span>
+            </button>
+            <button type="button" className="pill-btn subtle" onClick={() => onExportTrace('kev')}>
+              <Download size={12} />
+              <span>Download Raw .kev</span>
+            </button>
+            <button type="button" className="pill-btn subtle" onClick={() => onExportTrace('audit')}>
+              <Download size={12} />
+              <span>ISO 26262 JSON</span>
+            </button>
+          </div>
+
+          {(busyMsg || errMsg) && (
+            <div className={`mono target-feedback ${errMsg ? 'err-text' : 'ok-text'}`}>
+              {errMsg || busyMsg}
+            </div>
+          )}
+        </div>
+
         <div className="evidence-card compliance-card">
           <div className="card-kicker">
             QNX Non-Commercial License Section <span className="no-upper">4.6(i)</span> Compliance
@@ -148,14 +360,14 @@ export function CryptographicProofView({ evidence }: CryptographicProofViewProps
         </div>
 
         <div className="evidence-card">
-          <div className="card-kicker">SHA-256 Verified QNX 8.0 Trace Captures</div>
+          <div className="card-kicker">SHA-256 Verified QNX 8.0 Captures ({evidence?.checksums.length ?? 0} files)</div>
           {(evidence?.checksums ?? []).map((item) => {
             const isOk = item.verified !== false;
             return (
               <div key={item.file} className="digest-row mono">
                 <span>{item.file}</span>
                 <span className="muted-caption">
-                  {item.sha256.slice(0, 18)}...{item.sha256.slice(-8)}
+                  {item.sha256.slice(0, 16)}…{item.sha256.slice(-8)}
                 </span>
                 <span className={`verified-badge ${isOk ? '' : 'fail'}`}>
                   {isOk ? (
@@ -169,7 +381,9 @@ export function CryptographicProofView({ evidence }: CryptographicProofViewProps
             );
           })}
         </div>
+      </div>
 
+      <div className="ws-proof-col">
         <div className="evidence-card">
           <div className="card-kicker">Real Guest Process Table (pidin -f antWp)</div>
           {pidinRows.length > 0 ? (
@@ -203,15 +417,15 @@ export function CryptographicProofView({ evidence }: CryptographicProofViewProps
 
         {abilityRows.length > 0 && (
           <div className="evidence-card">
-            <div className="card-kicker">Kernel Ability Locks (pidin abilities)</div>
+            <div className="card-kicker">Kernel Ability Locks (pidin abilities · 6 Custom Abilities)</div>
             <table className="proc-table">
               <thead>
                 <tr>
                   <th>Process</th>
                   <th>Prio Cap</th>
                   <th>brake_write</th>
+                  <th>motor_write</th>
                   <th>lidar_read</th>
-                  <th>pathspace</th>
                 </tr>
               </thead>
               <tbody>
@@ -222,10 +436,12 @@ export function CryptographicProofView({ evidence }: CryptographicProofViewProps
                     <td className={`mono ${row.brakeWrite.includes('N') ? 'ok-text' : 'err-text'}`}>
                       {row.brakeWrite}
                     </td>
+                    <td className={`mono ${row.motorWrite.includes('N') ? 'ok-text' : 'err-text'}`}>
+                      {row.motorWrite}
+                    </td>
                     <td className={`mono ${row.lidarRead.includes('N') ? 'ok-text' : 'muted-caption'}`}>
                       {row.lidarRead}
                     </td>
-                    <td className="mono">{row.pathspace}</td>
                   </tr>
                 ))}
               </tbody>
@@ -236,22 +452,20 @@ export function CryptographicProofView({ evidence }: CryptographicProofViewProps
             </details>
           </div>
         )}
-      </div>
 
-      <div className="ws-proof-col">
         <div className="evidence-card">
           <div className="card-kicker">System Logger Audit Tail (slog2info)</div>
           <pre className="evidence-pre">
             {(evidence?.slog2info || 'Loading slog2info tail...')
               .split('\n')
-              .slice(-18)
+              .slice(-14)
               .map((line) => line.replace(/\s{3,}/g, '  '))
               .join('\n')}
           </pre>
         </div>
 
         <div className="evidence-card">
-          <div className="card-kicker">QNX 8.0-Specific Kernel &amp; Security Technologies</div>
+          <div className="card-kicker">QNX 8.0-Specific Kernel &amp; Security APIs</div>
           <div className="api-map-list">
             {QNX_API_MAP.map((row) => (
               <div key={row.api} className="api-map-item">

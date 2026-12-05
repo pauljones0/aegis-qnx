@@ -49,17 +49,15 @@ int main(void) {
 
     int lidar_fd = -1;
     int brake_fd = -1;
+    int motor_fd = -1;
     uint32_t last_tick = 0;
 
     for (;;) {
         maybe_inject_segv();
 
-        if (lidar_fd < 0) {
-            lidar_fd = open(AEGIS_LIDAR_PATH, O_RDWR | O_CLOEXEC);
-        }
-        if (brake_fd < 0) {
-            brake_fd = open(AEGIS_ACTUATOR_PATH, O_RDWR | O_CLOEXEC);
-        }
+        if (lidar_fd < 0) lidar_fd = open(AEGIS_LIDAR_PATH, O_RDWR | O_CLOEXEC);
+        if (brake_fd < 0) brake_fd = open(AEGIS_ACTUATOR_PATH, O_RDWR | O_CLOEXEC);
+        if (motor_fd < 0) motor_fd = open(AEGIS_MOTOR_PATH, O_RDWR | O_CLOEXEC);
 
         if (lidar_fd >= 0 && brake_fd >= 0) {
             /* Blocking QNX Neutrino IPC: blocks in kernel RECEIVE until lidar replies with new scan */
@@ -77,6 +75,26 @@ int main(void) {
             if (scan.tick > last_tick) {
                 aegis_cmd_t cmd;
                 aegis_compute_control(&scan, (int32_t)getpid(), &cmd);
+
+                if (motor_fd >= 0) {
+                    aegis_motor_cmd_t mcmd;
+                    memset(&mcmd, 0, sizeof(mcmd));
+                    mcmd.tick = cmd.tick;
+                    mcmd.source_pid = (int32_t)getpid();
+                    mcmd.torque_cut = (cmd.aeb_active || (cmd.flags & 1u)) ? 1u : 0u;
+                    mcmd.mode = mcmd.torque_cut ? 2u : (cmd.motor_torque_nm < 0.0 ? 1u : 0u);
+                    mcmd.torque_nm = mcmd.torque_cut ? 0.0 : cmd.motor_torque_nm;
+                    mcmd.regen_pct = mcmd.torque_cut
+                                         ? 35.0
+                                         : (mcmd.torque_nm < 0.0 ? (-mcmd.torque_nm / 140.0) * 100.0 : 0.0);
+                    mcmd.target_speed_mps = scan.ego_speed_mps;
+                    int mrc = devctl(motor_fd, DCMD_AEGIS_SET_TORQUE, &mcmd, sizeof(mcmd), NULL);
+                    if (mrc != EOK) {
+                        close(motor_fd);
+                        motor_fd = -1;
+                    }
+                }
+
                 int brc = devctl(brake_fd, DCMD_AEGIS_SET_CMD, &cmd, sizeof(cmd), NULL);
                 if (brc != EOK) {
                     close(brake_fd);

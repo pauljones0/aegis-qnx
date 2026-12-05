@@ -49,7 +49,7 @@ exec "${QEMU_CMD[@]}" "${ACCEL[@]}" -smp 1 -m 512 \
   -serial mon:stdio \
   -chardev socket,id=tele,host=127.0.0.1,port=9101,server=on,wait=off \
   -device isa-serial,chardev=tele \
-  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:9100-:9100 \
+  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:9100-:9100,hostfwd=tcp:127.0.0.1:8000-:8000 \
   -device virtio-net-pci,netdev=n0 \
   -object rng-random,filename=/dev/urandom,id=rng0 \
   -device virtio-rng-pci,rng=rng0

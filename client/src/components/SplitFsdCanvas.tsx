@@ -9,7 +9,7 @@ import {
   type StudioEnvironmentHandle,
   type StudioTheme,
 } from '../scene/studioRenderer';
-import type { TelemetryFrame } from '../types';
+import type { FaultChipId, QnxSandboxId, TelemetryFrame } from '../types';
 
 declare global {
   interface Window {
@@ -21,10 +21,32 @@ interface SplitFsdCanvasProps {
   frame: TelemetryFrame | null;
   cameraPreset: CameraPreset;
   theme: StudioTheme;
+  xrayOpen?: boolean;
   onUserOrbit?: () => void;
+  draggingFault?: FaultChipId | null;
+  onDropFaultOnSubsystem?: (fault: FaultChipId, target: QnxSandboxId | 'highway' | 'mono') => void;
 }
 
-export function SplitFsdCanvas({ frame, cameraPreset, theme, onUserOrbit }: SplitFsdCanvasProps) {
+const DROP_TARGETS: Array<{ id: QnxSandboxId | 'highway' | 'mono'; label: string; hint: string }> = [
+  { id: 'mono', label: 'Monolithic EV (Left)', hint: 'Crash/stall shared address space' },
+  { id: 'highway', label: 'Highway Traffic', hint: 'Trigger SUV cut-in' },
+  { id: 'lidar', label: 'QNX LiDAR Roof', hint: 'SIGKILL (-9) · 1-tick respawn' },
+  { id: 'planner', label: 'QNX Planner ECU', hint: 'SIGSEGV / CPU Flood' },
+  { id: 'brake', label: 'QNX Brake Actuator', hint: 'Spoof EPERM / Watchdog' },
+  { id: 'motor', label: 'QNX EV Motor', hint: 'Unintended Torque EPERM' },
+  { id: 'infotainment', label: 'QNX Infotainment IVI', hint: 'Rogue devctl Sandbox' },
+];
+
+export function SplitFsdCanvas({
+  frame,
+  cameraPreset,
+  theme,
+  xrayOpen,
+  onUserOrbit,
+  draggingFault,
+  onDropFaultOnSubsystem,
+}: SplitFsdCanvasProps) {
+  const [dropHover, setDropHover] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const targetFrameRef = useRef<TelemetryFrame | null>(frame);
@@ -233,6 +255,10 @@ export function SplitFsdCanvas({ frame, cameraPreset, theme, onUserOrbit }: Spli
           respawnCount: 0,
           tick: f?.tick ?? 1,
           hazard: Boolean(f?.hazard),
+          motorTorqueNm: f?.mono.motor_torque_nm ?? 17.5,
+          motorCut: Boolean(f?.mono.aeb_active),
+          traffic: f?.traffic,
+          staticScrub: isStaticPaused,
           inspectTarget,
           inspectView: 'rear-left',
         },
@@ -256,6 +282,10 @@ export function SplitFsdCanvas({ frame, cameraPreset, theme, onUserOrbit }: Spli
           respawnCount: f?.qnx.respawn_count ?? 0,
           tick: f?.tick ?? 1,
           hazard: Boolean(f?.hazard),
+          motorTorqueNm: f?.qnx.motor?.torque_nm ?? 17.5,
+          motorCut: Boolean(f?.qnx.motor?.torque_cut || f?.qnx.watchdog_tripped),
+          traffic: f?.traffic,
+          staticScrub: isStaticPaused,
           inspectTarget,
           inspectView: 'front-right',
         },
@@ -341,7 +371,7 @@ export function SplitFsdCanvas({ frame, cameraPreset, theme, onUserOrbit }: Spli
     const renderLoop = (ts: number) => {
       const f = targetFrameRef.current;
 
-      const sig = `${f?.scenario ?? 'none'}:${f?.tick ?? 0}:${f?.mono_world.pos_m ?? 0}:${f?.qnx_world.pos_m ?? 0}:${f?.qnx.procs.lidar.alive ?? true}:${f?.qnx.watchdog_tripped ?? false}:${f?.qnx.respawn_count ?? 0}:${presetRef.current}:${themeRef.current}:${modelsReady ? 1 : 0}`;
+      const sig = `${f?.scenario ?? 'none'}:${f?.tick ?? 0}:${f?.mono_world.pos_m ?? 0}:${f?.qnx_world.pos_m ?? 0}:${f?.mono.motor_torque_nm ?? 0}:${f?.qnx.motor?.torque_nm ?? 0}:${f?.hazard ?? false}:${f?.qnx.procs.lidar.alive ?? true}:${f?.qnx.watchdog_tripped ?? false}:${f?.qnx.respawn_count ?? 0}:${presetRef.current}:${themeRef.current}:${modelsReady ? 1 : 0}`;
       if (sig !== lastSig) {
         lastSig = sig;
         dirtyFrames = 1;
@@ -398,8 +428,44 @@ export function SplitFsdCanvas({ frame, cameraPreset, theme, onUserOrbit }: Spli
   }
 
   return (
-    <div ref={containerRef} style={{ width: '100%', height: '100%' }}>
+    <div ref={containerRef} style={{ width: '100%', height: '100%', position: 'relative' }}>
       <canvas ref={canvasRef} className="split-canvas" />
+      {draggingFault && !xrayOpen && (
+        <div className="split-drop-zones" role="region" aria-label="3D Subsystem Fault Drop Targets">
+          <div className="split-drop-banner mono">
+            Drop fault onto Monolithic (left), Highway Traffic, or QNX ECU subsystem
+          </div>
+          <div className="split-drop-grid">
+            {DROP_TARGETS.map((dt) => (
+              <div
+                key={dt.id}
+                data-drop-target={dt.id}
+                className={`split-drop-target ${dropHover === dt.id ? 'hover' : ''}`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                  if (dropHover !== dt.id) setDropHover(dt.id);
+                }}
+                onDragLeave={() => {
+                  if (dropHover === dt.id) setDropHover(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const dropped =
+                    (e.dataTransfer.getData('text/aegis-fault') as FaultChipId) || draggingFault;
+                  setDropHover(null);
+                  if (dropped && onDropFaultOnSubsystem) {
+                    onDropFaultOnSubsystem(dropped, dt.id);
+                  }
+                }}
+              >
+                <span className="sdt-title">{dt.label}</span>
+                <span className="sdt-hint mono">{dt.hint}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

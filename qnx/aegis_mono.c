@@ -11,16 +11,18 @@
 #include "aegis_proto.h"
 
 /* Monolithic baseline: same priority (10) as infotainment, sharing one address space & mutex
-   across planning, actuation, and internal infotainment worker threads. */
+   across planning, motor drive, brake actuation, and internal infotainment worker threads. */
 static pthread_mutex_t g_mono_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_worker_cv = PTHREAD_COND_INITIALIZER;
 
 static volatile sig_atomic_t g_inject_segv = 0;
 static volatile uint32_t g_worker_cpu_flood = 0;
-static volatile uint32_t g_worker_rogue_write = 0;
-static volatile uint32_t g_worker_rogue_latched = 0;
+static volatile uint32_t g_worker_rogue_brake = 0;
+static volatile uint32_t g_worker_rogue_motor = 0;
+static volatile uint32_t g_worker_rogue_brake_latched = 0;
+static volatile uint32_t g_worker_rogue_motor_latched = 0;
 
-/* Shared in-process actuator state (zero MMU/IPC boundary inside single process) */
+/* Shared in-process actuator & motor inverter state (zero MMU/IPC boundary) */
 static aegis_cmd_t g_shared_actuator;
 
 static void on_sigusr1(int sig) {
@@ -60,12 +62,13 @@ static void *mono_infotainment_worker(void *arg) {
     (void)arg;
     for (;;) {
         pthread_mutex_lock(&g_mono_lock);
-        while (!g_worker_cpu_flood && !g_worker_rogue_write) {
+        while (!g_worker_cpu_flood && !g_worker_rogue_brake && !g_worker_rogue_motor) {
             pthread_cond_wait(&g_worker_cv, &g_mono_lock);
         }
         uint32_t do_flood = g_worker_cpu_flood;
         g_worker_cpu_flood = 0;
-        uint32_t do_rogue = g_worker_rogue_write;
+        uint32_t do_rogue_brake = g_worker_rogue_brake;
+        uint32_t do_rogue_motor = g_worker_rogue_motor;
 
         if (do_flood) {
             /* Temporal interference: in-process thread holds shared monolith lock during compute burst */
@@ -86,11 +89,19 @@ static void *mono_infotainment_worker(void *arg) {
             (void)acc;
         }
 
-        if (do_rogue) {
-            /* Spatial/privilege interference: shared address space allows worker thread to zero actuator */
-            g_worker_rogue_latched = 1;
+        if (do_rogue_brake) {
+            /* Spatial/privilege interference: shared address space lets worker zero AEB */
+            g_worker_rogue_brake_latched = 1;
             g_shared_actuator.brake_pct = 0.0;
             g_shared_actuator.aeb_active = 0;
+        }
+        if (do_rogue_motor) {
+            /* Spatial/privilege interference: shared address space injects +350 N*m full throttle */
+            g_worker_rogue_motor_latched = 1;
+            g_shared_actuator.motor_torque_nm = 350.0;
+            g_shared_actuator.brake_pct = 0.0;
+            g_shared_actuator.aeb_active = 0;
+            g_shared_actuator.flags = 0;
         }
         pthread_mutex_unlock(&g_mono_lock);
 
@@ -134,10 +145,11 @@ int main(void) {
             *bad_ptr = 0xDEAD; /* Monolithic pointer fault terminates entire process */
         }
 
-        if (req.fault_cmd & (MONO_FAULT_CPU_FLOOD | MONO_FAULT_ROGUE_BRAKE)) {
+        if (req.fault_cmd & (MONO_FAULT_CPU_FLOOD | MONO_FAULT_ROGUE_BRAKE | MONO_FAULT_ROGUE_MOTOR)) {
             pthread_mutex_lock(&g_mono_lock);
             if (req.fault_cmd & MONO_FAULT_CPU_FLOOD) g_worker_cpu_flood = 1;
-            if (req.fault_cmd & MONO_FAULT_ROGUE_BRAKE) g_worker_rogue_write = 1;
+            if (req.fault_cmd & MONO_FAULT_ROGUE_BRAKE) g_worker_rogue_brake = 1;
+            if (req.fault_cmd & MONO_FAULT_ROGUE_MOTOR) g_worker_rogue_motor = 1;
             pthread_cond_signal(&g_worker_cv);
             pthread_mutex_unlock(&g_mono_lock);
             sched_yield();
@@ -147,8 +159,25 @@ int main(void) {
         aegis_compute_control(&req.scan, (int32_t)getpid(), &cmd);
 
         pthread_mutex_lock(&g_mono_lock);
-        if (!g_worker_rogue_latched) {
+        if (req.has_override) {
             g_shared_actuator = cmd;
+            g_shared_actuator.brake_pct = req.override_brake_pct;
+            g_shared_actuator.motor_torque_nm = req.override_torque_nm;
+            if (req.override_brake_pct < 1.0) g_shared_actuator.aeb_active = 0;
+        } else {
+            if (!g_worker_rogue_brake_latched && !g_worker_rogue_motor_latched) {
+                g_shared_actuator = cmd;
+            } else if (g_worker_rogue_motor_latched) {
+                g_shared_actuator.tick = cmd.tick;
+                g_shared_actuator.motor_torque_nm = 350.0;
+                g_shared_actuator.brake_pct = 0.0;
+                g_shared_actuator.aeb_active = 0;
+            } else {
+                g_shared_actuator.tick = cmd.tick;
+                g_shared_actuator.motor_torque_nm = cmd.motor_torque_nm;
+                g_shared_actuator.brake_pct = 0.0;
+                g_shared_actuator.aeb_active = 0;
+            }
         }
         aegis_cmd_t out_cmd = g_shared_actuator;
         pthread_mutex_unlock(&g_mono_lock);
