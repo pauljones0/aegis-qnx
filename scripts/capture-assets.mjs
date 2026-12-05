@@ -283,8 +283,10 @@ async function main() {
       );
     }
 
-    // 2. Multi-viewport QA screenshots (1280x800, 1440x900, 1920x1080)
+    // 2. Multi-viewport QA screenshots (1280x800, 1440x900, 1920x1080) & Studio Close-Ups
     const qaShots = [
+      { name: 'closeup-ego.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&inspect=ego`, w: 1440, h: 900 },
+      { name: 'closeup-suv.png', url: `${baseUrl}/?scenario=chaos_storm&tick=26&paused=1&inspect=suv`, w: 1440, h: 900 },
       { name: '1280x800-chaos-storm.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1`, w: 1280, h: 800 },
       { name: '1280x800-rogue-brake.png', url: `${baseUrl}/?scenario=rogue_brake&tick=75&paused=1`, w: 1280, h: 800 },
       { name: '1280x800-evidence.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&evidence=1`, w: 1280, h: 800 },

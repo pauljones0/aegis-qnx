@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { FsdLaneWorld } from '../scene/fsdScene';
+import { configureStudioRenderer, createStudioEnvironment } from '../scene/studioRenderer';
 import type { TelemetryFrame } from '../types';
 
 interface SplitFsdCanvasProps {
@@ -20,6 +21,12 @@ export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
     const canvas = canvasRef.current;
     if (!container || !canvas) return;
 
+    const searchParams = new URLSearchParams(window.location.search);
+    const inspectParam = searchParams.get('inspect');
+    const inspectTarget =
+      inspectParam === 'ego' || inspectParam === 'suv' ? inspectParam : null;
+    const isStaticPaused = searchParams.get('paused') === '1';
+
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
@@ -33,12 +40,12 @@ export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
       return;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setScissorTest(true);
-    renderer.setClearColor(0x070b10, 1);
+    configureStudioRenderer(renderer);
+    const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    const studioEnv = createStudioEnvironment(renderer);
 
-    const monoWorld = new FsdLaneWorld(false);
-    const qnxWorld = new FsdLaneWorld(true);
+    const monoWorld = new FsdLaneWorld(false, studioEnv.texture, maxAnisotropy);
+    const qnxWorld = new FsdLaneWorld(true, studioEnv.texture, maxAnisotropy);
 
     const smooth = {
       monoSpeed: 26,
@@ -53,10 +60,14 @@ export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
       qnxBrake: 0,
     };
 
+    let dirtyFrames = 1;
+    let lastSig = '';
+
     const resize = () => {
       const w = container.clientWidth || 1280;
       const h = container.clientHeight || 520;
       renderer.setSize(w, h, false);
+      dirtyFrames = 1;
     };
     resize();
 
@@ -67,13 +78,29 @@ export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
     let lastTs = performance.now();
 
     const lerpVal = (cur: number, next: number, alpha: number) =>
-      Math.abs(next - cur) > 15 ? next : cur + (next - cur) * alpha;
+      isStaticPaused || Math.abs(next - cur) > 15 ? next : cur + (next - cur) * alpha;
 
     const renderLoop = (ts: number) => {
       const dtSec = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
       lastTs = ts;
       const nowSec = ts / 1000;
       const f = targetFrameRef.current;
+
+      const sig = f
+        ? `${f.scenario}:${f.tick}:${f.mono_world.pos_m}:${f.qnx_world.pos_m}:${f.qnx.procs.lidar.alive}:${f.qnx.watchdog_tripped}:${f.qnx.respawn_count}`
+        : 'none';
+      if (sig !== lastSig) {
+        lastSig = sig;
+        dirtyFrames = 1;
+      }
+
+      if (isStaticPaused && dirtyFrames <= 0) {
+        rafId = requestAnimationFrame(renderLoop);
+        return;
+      }
+      if (isStaticPaused) {
+        dirtyFrames -= 1;
+      }
 
       const w = container.clientWidth || 1280;
       const h = container.clientHeight || 520;
@@ -111,6 +138,8 @@ export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
           respawnCount: 0,
           tick: f?.tick ?? 1,
           hazard: Boolean(f?.hazard),
+          inspectTarget,
+          inspectView: 'rear-left',
         },
         dtSec,
         nowSec,
@@ -132,19 +161,21 @@ export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
           respawnCount: f?.qnx.respawn_count ?? 0,
           tick: f?.tick ?? 1,
           hazard: Boolean(f?.hazard),
+          inspectTarget,
+          inspectView: 'front-right',
         },
         dtSec,
         nowSec,
       );
 
-      // Left viewport: Monolithic Single-Process
+      // Left viewport: Monolithic Single-Process (or 3/4 rear-left during inspect)
       monoWorld.camera.aspect = Math.max(0.5, halfW / Math.max(1, h));
       monoWorld.camera.updateProjectionMatrix();
       renderer.setViewport(0, 0, halfW, h);
       renderer.setScissor(0, 0, halfW, h);
       renderer.render(monoWorld.scene, monoWorld.camera);
 
-      // Right viewport: QNX 8.0 Microkernel-Isolated
+      // Right viewport: QNX 8.0 Microkernel-Isolated (or 3/4 front-right during inspect)
       qnxWorld.camera.aspect = Math.max(0.5, rightW / Math.max(1, h));
       qnxWorld.camera.updateProjectionMatrix();
       renderer.setViewport(halfW, 0, rightW, h);
@@ -161,6 +192,7 @@ export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
       ro.disconnect();
       monoWorld.dispose();
       qnxWorld.dispose();
+      studioEnv.dispose();
       renderer.dispose();
     };
   }, []);
