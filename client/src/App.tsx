@@ -10,13 +10,18 @@ import {
   Play,
   RotateCcw,
   Shield,
-  SlidersHorizontal,
   Sun,
+  Terminal,
 } from 'lucide-react';
-import { KernelInspectorDrawer } from './components/KernelInspectorDrawer';
 import { KernelXrayOverlay } from './components/KernelXrayOverlay';
 import { SplitFsdCanvas } from './components/SplitFsdCanvas';
 import { ViewportHudOverlay } from './components/ViewportHudOverlay';
+import {
+  QnxKernelTraceWorkbench,
+  type TraceLayoutMode,
+  type TraceViewId,
+} from './components/trace/QnxKernelTraceWorkbench';
+import { dissectQnxTrace, findBestPacketForTick } from './data/qnxDissector';
 import { SCENARIOS, SCENARIO_ORDER } from './data/scenarios';
 import { CAMERA_PRESETS, type CameraPreset } from './scene/fsdScene';
 import type { StudioTheme } from './scene/studioRenderer';
@@ -31,6 +36,7 @@ import type {
 
 const CAMERA_ORDER: CameraPreset[] = ['chase', 'topdown', 'side', 'studio'];
 const SPEED_ORDER: Array<0.25 | 0.5 | 1> = [1, 0.5, 0.25];
+const TRACE_VIEWS: TraceViewId[] = ['packets', 'flow', 'sched', 'proof'];
 
 function parseShaSumsText(text: string): CaptureChecksum[] {
   const list: CaptureChecksum[] = [];
@@ -68,14 +74,22 @@ function getInitialQuery() {
   const tickParam = sp.get('tick');
   const initialTick = tickParam ? Math.max(0, Number(tickParam) || 0) : null;
   const paused = sp.get('paused') === '1';
-  const evidence = sp.get('evidence') === '1';
+  const evidenceFlag = sp.get('evidence') === '1';
+  const traceFlag = sp.get('trace') === '1';
+  const traceOpen = evidenceFlag || traceFlag;
+  const tvParam = sp.get('traceView') as TraceViewId | null;
+  const traceView: TraceViewId = tvParam && TRACE_VIEWS.includes(tvParam) ? tvParam : 'packets';
+  const tlParam = sp.get('traceLayout');
+  const traceLayout: TraceLayoutMode =
+    tlParam === 'full' ? 'full' : tlParam === 'split' ? 'split' : evidenceFlag ? 'full' : 'split';
+  const filter = sp.get('filter') ?? '';
   const xray = sp.get('xray') === '1';
   const camParam = sp.get('camera') as CameraPreset | null;
   const camera: CameraPreset = camParam && CAMERA_ORDER.includes(camParam) ? camParam : 'chase';
   const themeParam = sp.get('theme');
   const theme: StudioTheme = themeParam === 'light' ? 'light' : 'dark';
   const slowmo = sp.get('slowmo') !== '0';
-  return { scenario, initialTick, paused, evidence, xray, camera, theme, slowmo };
+  return { scenario, initialTick, paused, traceOpen, traceView, traceLayout, filter, xray, camera, theme, slowmo };
 }
 
 export function App() {
@@ -91,7 +105,14 @@ export function App() {
   const [cameraMenuOpen, setCameraMenuOpen] = useState<boolean>(false);
   const [xrayOpen, setXrayOpen] = useState<boolean>(initial.xray);
   const [theme, setTheme] = useState<StudioTheme>(initial.theme);
-  const [inspectorOpen, setInspectorOpen] = useState<boolean>(initial.evidence);
+
+  const [traceOpen, setTraceOpen] = useState<boolean>(initial.traceOpen);
+  const [traceLayout, setTraceLayout] = useState<TraceLayoutMode>(initial.traceLayout);
+  const [traceView, setTraceView] = useState<TraceViewId>(initial.traceView);
+  const [filterExpr, setFilterExpr] = useState<string>(initial.filter);
+  const [followPlayhead, setFollowPlayhead] = useState<boolean>(true);
+  const [selectedPacketNo, setSelectedPacketNo] = useState<number | null>(null);
+
   const [evidence, setEvidence] = useState<EvidenceData | null>(null);
   const [qemuConnected, setQemuConnected] = useState<boolean>(false);
   const [liveStatus, setLiveStatus] = useState<string>('');
@@ -100,6 +121,7 @@ export function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const appliedInitialTickRef = useRef<boolean>(false);
   const pendingSeekTickRef = useRef<number | null>(null);
+  const manualPacketSeekFrameRef = useRef<number | null>(null);
   const cameraMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -235,6 +257,28 @@ export function App() {
   const currentTick = currentFrame?.tick ?? 1;
   const inSlowMoWindow = autoSlowMo && mode === 'replay' && currentTick >= 19 && currentTick <= 30;
 
+  // Dissect real QNX packets once frames/evidence load
+  const tracePackets = useMemo(() => dissectQnxTrace(frames, evidence), [frames, evidence]);
+  const traceAlertCount = useMemo(
+    () => tracePackets.filter((p) => p.severity === 'crit' || p.severity === 'warn').length,
+    [tracePackets],
+  );
+
+  // Sync selected Wireshark packet cleanly when playhead moves (unless triggered by direct row click)
+  useEffect(() => {
+    if (tracePackets.length === 0) {
+      setSelectedPacketNo(null);
+      return;
+    }
+    if (manualPacketSeekFrameRef.current === cursor) {
+      manualPacketSeekFrameRef.current = null;
+      return;
+    }
+    if (!followPlayhead && selectedPacketNo !== null) return;
+    const best = findBestPacketForTick(tracePackets, currentTick);
+    if (best) setSelectedPacketNo(best.no);
+  }, [tracePackets, currentTick, cursor, followPlayhead]);
+
   useEffect(() => {
     if (mode !== 'replay' || !playing || frames.length <= 1) return;
     const baseMs = speedMult === 0.25 ? 200 : speedMult === 0.5 ? 100 : 50;
@@ -330,6 +374,7 @@ export function App() {
 
   const triggerScenario = useCallback(
     (nextScenario: ScenarioId, seekToActionTick: boolean) => {
+      setSelectedPacketNo(null);
       if (mode === 'live') {
         setScenario(nextScenario);
         if (liveRunning && wsRef.current?.readyState === WebSocket.OPEN) {
@@ -404,12 +449,12 @@ export function App() {
       } else if (e.key === 'x' || e.key === 'X') {
         setXrayOpen((v) => !v);
       } else if (e.key === 'e' || e.key === 'E' || e.key === 'i' || e.key === 'I') {
-        setInspectorOpen((v) => !v);
+        setTraceOpen((v) => !v);
       } else if (e.key === 't' || e.key === 'T') {
         setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
       } else if (e.key === 'Escape') {
         setCameraMenuOpen(false);
-        setInspectorOpen(false);
+        setTraceOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -430,7 +475,7 @@ export function App() {
   const maxIdx = Math.max(0, frames.length - 1);
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${traceOpen ? `trace-${traceLayout}-open` : ''}`}>
       {/* Minimal Floating Top Header */}
       <header className="top-header">
         <div className="brand-cluster">
@@ -537,13 +582,14 @@ export function App() {
 
           <button
             type="button"
-            className={`pill-btn ${inspectorOpen ? 'active-pill' : ''}`}
-            onClick={() => setInspectorOpen((v) => !v)}
-            aria-pressed={inspectorOpen}
-            title="Open Kernel Inspector & Evidence (E)"
+            className={`pill-btn ${traceOpen ? 'active-pill' : ''}`}
+            onClick={() => setTraceOpen((v) => !v)}
+            aria-pressed={traceOpen}
+            title="Open QNX 8.0 Kernel Trace Debugger (E)"
           >
-            <SlidersHorizontal size={13} />
-            <span>Inspector</span>
+            <Terminal size={13} />
+            <span>Kernel Trace</span>
+            {traceAlertCount > 0 && <span className="trace-btn-badge mono">{traceAlertCount}</span>}
           </button>
         </div>
       </header>
@@ -553,7 +599,7 @@ export function App() {
         <SplitFsdCanvas frame={currentFrame} cameraPreset={cameraPreset} theme={theme} />
         <ViewportHudOverlay frame={currentFrame} scenario={scenario} />
         <KernelXrayOverlay
-          open={xrayOpen}
+          open={xrayOpen && !(traceOpen && traceLayout === 'split')}
           frame={currentFrame}
           scenario={scenario}
           eventsUpToTick={eventsUpToTick}
@@ -660,21 +706,34 @@ export function App() {
         <span className="orbit-hint">Drag 3D to orbit · C camera</span>
       </div>
 
-      {/* Unified Slide-Over Inspector Drawer */}
-      <KernelInspectorDrawer
-        open={inspectorOpen}
+      {/* Wireshark-Grade QNX 8.0 Kernel Trace Workbench (Split Bottom or Full View) */}
+      <QnxKernelTraceWorkbench
+        open={traceOpen}
+        layout={traceLayout}
+        view={traceView}
         evidence={evidence}
         frames={frames}
         frame={currentFrame}
         currentIndex={cursor}
-        eventsUpToTick={eventsUpToTick}
+        packets={tracePackets}
+        selectedPacketNo={selectedPacketNo}
+        followPlayhead={followPlayhead}
+        filterExpr={filterExpr}
+        onLayoutChange={setTraceLayout}
+        onViewChange={setTraceView}
+        onSelectPacket={(pkt) => {
+          manualPacketSeekFrameRef.current = pkt.frameIndex;
+          setSelectedPacketNo(pkt.no);
+        }}
+        onFollowPlayheadChange={setFollowPlayhead}
+        onFilterChange={setFilterExpr}
         onSeek={(idx) => {
           if (mode === 'replay') {
             setPlaying(false);
             setCursor(idx);
           }
         }}
-        onClose={() => setInspectorOpen(false)}
+        onClose={() => setTraceOpen(false)}
       />
     </div>
   );

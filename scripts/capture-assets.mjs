@@ -106,10 +106,11 @@ async function openUrlReady(cdp, url, width, height) {
 
   const parsedUrl = new URL(url);
   const expectedTick = parsedUrl.searchParams.get('tick');
-  const expectEvidence = parsedUrl.searchParams.get('evidence') === '1';
+  const expectEvidence = parsedUrl.searchParams.get('evidence') === '1' || parsedUrl.searchParams.get('trace') === '1';
+  const expectedTraceView = parsedUrl.searchParams.get('traceView') || 'packets';
   const expectXray = parsedUrl.searchParams.get('xray') === '1';
 
-  // Wait until GLB models loaded + split WebGL canvas sized + exact target tick settled
+  // Wait until GLB models loaded + split WebGL canvas sized + exact target tick & trace view settled
   const deadline = Date.now() + 25000;
   let lastState = null;
   while (Date.now() < deadline) {
@@ -125,7 +126,18 @@ async function openUrlReady(cdp, url, width, height) {
         const expected = ${expectedTick ? JSON.stringify(`T${expectedTick}`) : 'null'};
         const tickMatch = expected ? tickText === expected : /T\\d+/.test(tickText);
         const hasScrubber = Boolean(document.querySelector('.floating-scrubber'));
-        const hasEvidence = !${expectEvidence} || Boolean(document.querySelector('.drawer-panel'));
+        const tv = ${JSON.stringify(expectedTraceView)};
+        const hasWorkbench = Boolean(document.querySelector('.trace-workbench'));
+        const hasViewContent =
+          tv === 'flow'
+            ? Boolean(document.querySelector('.ws-flow-svg'))
+            : tv === 'sched'
+              ? Boolean(document.querySelector('.ws-sched-svg'))
+              : tv === 'proof'
+                ? document.querySelectorAll('.digest-row').length >= 5
+                : document.querySelectorAll('.ws-pkt-row').length >= 1 &&
+                  document.querySelectorAll('.ws-hex-row').length >= 1;
+        const hasEvidence = !${expectEvidence} || (hasWorkbench && hasViewContent);
         const hasXray = !${expectXray} || document.querySelectorAll('.xray-sandbox-card').length === 4;
         if (!modelsLoaded || !readyCanvas || !tickMatch || !hasScrubber || !hasEvidence || !hasXray) {
           return {
@@ -142,14 +154,17 @@ async function openUrlReady(cdp, url, width, height) {
         }
         const header = document.querySelector('.top-header');
         const scrubber = document.querySelector('.floating-scrubber');
+        const wbHead = document.querySelector('.trace-wb-head');
         const overflowX = document.documentElement.scrollWidth > window.innerWidth + 1;
         const headerOverflow = header ? header.scrollWidth > header.clientWidth + 2 : false;
         const scrubberOverflow = scrubber ? scrubber.scrollWidth > scrubber.clientWidth + 2 : false;
+        const wbHeadOverflow = wbHead ? wbHead.scrollWidth > wbHead.clientWidth + 2 : false;
         return {
           ok: true,
           overflowX,
           headerOverflow,
           scrubberOverflow,
+          wbHeadOverflow,
           tickText,
           canvases: canvases.map((c) => [c.width, c.height]),
         };
@@ -263,7 +278,7 @@ async function main() {
         await tabCdp.call('Page.enable');
         await tabCdp.call('Runtime.enable');
         const check = await openUrlReady(tabCdp, url, width, height);
-        if (check.overflowX || check.headerOverflow || check.scrubberOverflow) {
+        if (check.overflowX || check.headerOverflow || check.scrubberOverflow || check.wbHeadOverflow) {
           throw new Error(
             `Layout overflow detected at ${width}x${height} on ${url}: ${JSON.stringify(check)}`,
           );
@@ -300,7 +315,7 @@ async function main() {
       },
       {
         file: path.join(ASSETS_DIR, 'hero-evidence.png'),
-        url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&evidence=1`,
+        url: `${baseUrl}/?scenario=chaos_storm&tick=22&paused=1&evidence=1&traceLayout=full&traceView=packets`,
         w: 1440,
         h: 900,
       },
@@ -313,13 +328,18 @@ async function main() {
       );
     }
 
-    // 2. Multi-viewport QA screenshots (1280x800, 1440x900, 1920x1080) & Studio Modes
+    // 2. Multi-viewport QA screenshots (1280x800, 1440x900, 1920x1080) & Studio + Wireshark Modes
     const qaShots = [
       { name: 'closeup-ego.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&inspect=ego`, w: 1440, h: 900 },
       { name: 'closeup-suv.png', url: `${baseUrl}/?scenario=chaos_storm&tick=26&paused=1&inspect=suv`, w: 1440, h: 900 },
       { name: 'tactical-topdown.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&camera=topdown`, w: 1440, h: 900 },
       { name: 'xray-mode.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&xray=1`, w: 1440, h: 900 },
       { name: 'light-studio.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&theme=light`, w: 1440, h: 900 },
+      { name: 'wireshark-split.png', url: `${baseUrl}/?scenario=chaos_storm&tick=22&paused=1&trace=1&traceLayout=split&traceView=packets`, w: 1440, h: 900 },
+      { name: 'wireshark-flow-graph.png', url: `${baseUrl}/?scenario=chaos_storm&tick=26&paused=1&trace=1&traceLayout=full&traceView=flow`, w: 1440, h: 900 },
+      { name: 'wireshark-sched.png', url: `${baseUrl}/?scenario=cpu_flood&tick=45&paused=1&trace=1&traceLayout=full&traceView=sched`, w: 1440, h: 900 },
+      { name: 'wireshark-light.png', url: `${baseUrl}/?scenario=chaos_storm&tick=22&paused=1&trace=1&traceLayout=full&traceView=packets&theme=light`, w: 1440, h: 900 },
+      { name: '1280x800-wireshark.png', url: `${baseUrl}/?scenario=chaos_storm&tick=22&paused=1&trace=1&traceLayout=full&traceView=packets`, w: 1280, h: 800 },
       { name: '1280x800-chaos-storm.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1`, w: 1280, h: 800 },
       { name: '1920x1080-chaos-storm.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1`, w: 1920, h: 1080 },
     ];
