@@ -69,15 +69,27 @@ export function IpcFlowGraphView({
   const [windowMode, setWindowMode] = useState<'impact' | 'milestones'>('impact');
 
   const flowPackets = useMemo(() => {
-    // Prioritize critical/warn/ability/signal/procmgr events BEFORE downsampling large 50k .kev captures!
+    // Prioritize critical/warn/ability/signal/procmgr events BEFORE downsampling large 50k+ .kev captures!
     const nonSched = packets.filter((p) => p.proto !== 'SCHED');
-    const sourcePool =
-      nonSched.length > 1500
-        ? [
-            ...nonSched.filter((p) => p.severity === 'crit' || p.severity === 'warn' || p.proto === 'ABILITY' || p.proto === 'SIGNAL' || p.proto === 'PROCMGR' || p.proto === 'PULSE').slice(0, 60),
-            ...nonSched.filter((_, idx) => idx % Math.max(1, Math.floor(nonSched.length / 60)) === 0),
-          ].sort((a, b) => a.no - b.no)
-        : nonSched;
+    let sourcePool = nonSched;
+    if (nonSched.length > 1500) {
+      const priority = nonSched.filter(
+        (p) =>
+          p.severity === 'crit' ||
+          p.severity === 'warn' ||
+          p.proto === 'ABILITY' ||
+          p.proto === 'SIGNAL' ||
+          p.proto === 'PROCMGR' ||
+          p.errCode === 'ESRCH' ||
+          (p.tick >= 18 && p.tick <= 28 && p.severity !== 'nominal'),
+      );
+      const sampled = nonSched.filter((_, idx) => idx % Math.max(1, Math.floor(nonSched.length / 60)) === 0);
+      const dedup = new Map<number, QnxTracePacket>();
+      for (const p of [...priority.slice(0, 80), ...sampled]) {
+        if (!dedup.has(p.no)) dedup.set(p.no, p);
+      }
+      sourcePool = Array.from(dedup.values()).sort((a, b) => a.no - b.no);
+    }
 
     if (windowMode === 'milestones') {
       return sourcePool
@@ -89,7 +101,7 @@ export function IpcFlowGraphView({
             p.tick === 74 ||
             p.tick === 75 ||
             p.op.includes('WAIT_STATUS') ||
-            p.op.includes('WAIT_MOTOR_STATUS'),
+            p.op.includes('WAIT_MOTOR'),
         )
         .slice(0, 80);
     }
@@ -109,7 +121,7 @@ export function IpcFlowGraphView({
         }
         if (!keyPipelineTicks.has(p.tick)) return false;
         if (p.tick === 18) return p.op.includes('SET_SCAN') || p.op.includes('SET_CMD') || p.op.includes('SET_TORQUE') || p.op.includes('WAIT_STATUS');
-        return p.op.includes('WAIT_STATUS') || p.op.includes('WAIT_MOTOR_STATUS') || p.op.includes('SET_CMD');
+        return p.op.includes('WAIT_STATUS') || p.op.includes('WAIT_MOTOR') || p.op.includes('SET_CMD');
       })
       .slice(0, 80);
   }, [packets, windowMode, currentTick]);
@@ -240,6 +252,7 @@ export function IpcFlowGraphView({
             let dstCol = resolveColumnIndex(pkt.dst, pkt.arch);
             if (pkt.proto === 'PROCMGR' && pkt.dst.includes('lidar')) dstCol = 1;
             if (pkt.proto === 'PROCMGR' && pkt.dst.includes('planner')) dstCol = 2;
+            if (pkt.proto === 'PROCMGR' && pkt.dst.includes('motor')) dstCol = 3;
 
             const x1 = COLUMNS[srcCol].x;
             const x2 = COLUMNS[dstCol].x;

@@ -96,7 +96,17 @@ static int      g_secpol_active = 0;
 static int      g_secpol_immutable = 0;
 static uint32_t g_shm_hijack_blocks = 0;
 static int32_t  g_shm_hijack_err = 0;
+static int32_t  g_last_raw_devctl_err = EPERM;
+static uint32_t g_raw_devctl_seq = 0;
 static uint32_t g_wire_corr_seq = 1;
+
+static inline int devctl_err(int rc) {
+    return (rc == EOK) ? EOK : (rc > 0 ? rc : (errno ? errno : EPERM));
+}
+
+static inline int is_allowed_fault_sig(uint32_t sig) {
+    return sig == SIGKILL || sig == SIGTERM || sig == SIGUSR1 || sig == SIGUSR2 || sig == SIGINT;
+}
 
 static int      g_brake_ability = -1;
 static int      g_motor_write_ability = -1;
@@ -265,7 +275,7 @@ static void init_slog(void) {
 }
 
 static int create_or_lookup_ability(const char *name) {
-    int id = procmgr_ability_create(name, PROCMGR_ADN_ROOT);
+    int id = procmgr_ability_create(name, PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT);
     if (id < 0) {
         id = procmgr_ability_lookup(name);
     }
@@ -384,9 +394,15 @@ static pid_t spawn_ecu_posix(const char *bin, uid_t uid, gid_t gid, const char *
     (void)posix_spawnattr_setflags(&attr, (short)(fl | POSIX_SPAWN_SETSCHEDULER | POSIX_SPAWN_SETSCHEDPARAM));
 
     if (secpol_type != NULL) {
-        (void)secpol_posix_spawnattr_settypeid(NULL, &attr, secpol_type, SECPOL_TYPE_NAME);
+        int trc = secpol_posix_spawnattr_settypeid(NULL, &attr, secpol_type, SECPOL_TYPE_NAME);
+        if (trc != 0 && g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING, "secpol_posix_spawnattr_settypeid(%s) rc=%d", secpol_type, trc);
+        }
     }
-    (void)posix_spawnattr_setcred(&attr, uid, gid);
+    int crc = posix_spawnattr_setcred(&attr, uid, gid);
+    if (crc != 0 && g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_WARNING, "posix_spawnattr_setcred(%u:%u) rc=%d", (unsigned)uid, (unsigned)gid, crc);
+    }
     uint32_t xf = 0;
     (void)posix_spawnattr_getxflags(&attr, &xf);
     (void)posix_spawnattr_setxflags(&attr, xf | POSIX_SPAWN_SETCRED);
@@ -786,6 +802,9 @@ static void drain_ivi_stats(void) {
                            st.last_err, strerror(st.last_err));
                 push_wire_tap("SHM_OPEN_HANDLE_DENY", AEGIS_LIDAR_PATH, st.last_err, &st, sizeof(st));
             }
+        } else if (st.kind == AEGIS_IVI_CMD_RAW_DEVCTL) {
+            g_raw_devctl_seq = st.count;
+            g_last_raw_devctl_err = st.last_err;
         }
     }
 }
@@ -806,9 +825,13 @@ static void attempt_shm_hijack_test(void) {
         hcmd.kind = AEGIS_IVI_CMD_SHM_HIJACK;
         hcmd.payload_len = (uint32_t)sizeof(uint64_t);
         memcpy(hcmd.payload, &req.shm_handle, sizeof(uint64_t));
+        uint32_t before = g_shm_hijack_blocks;
         send_ivi_cmd(&hcmd);
-        sleep_ms(6);
-        drain_ivi_stats();
+        for (int w = 0; w < 6; w++) {
+            sleep_ms(3);
+            drain_ivi_stats();
+            if (g_shm_hijack_blocks != before) break;
+        }
     }
 }
 
@@ -882,6 +905,10 @@ static void handle_inject(const char *line) {
     (void)parse_double(line, "torque_nm", &torque_nm);
 
     if (strcmp(action, "kill") == 0) {
+        if (!is_allowed_fault_sig(sig)) {
+            push_event("DEBUGGER INJECT: signal %u rejected by fault allowlist", sig);
+            return;
+        }
         if (strcmp(proc, "mono") == 0 && g_mono_alive) {
             push_event("DEBUGGER INJECT: kill -%u mono pid=%d", sig, (int)g_mono_pid);
             kill(g_mono_pid, (int)sig);
@@ -918,6 +945,9 @@ static void handle_inject(const char *line) {
             rlen = decode_hex_bytes(hex_buf, raw, sizeof(raw));
         }
 
+        if (!aegis_isfinite(torque_nm)) torque_nm = 0.0;
+        if (!aegis_isfinite(brake_pct)) brake_pct = 0.0;
+
         if (is_motor) {
             aegis_motor_cmd_t mcmd;
             memset(&mcmd, 0, sizeof(mcmd));
@@ -932,7 +962,9 @@ static void handle_inject(const char *line) {
                 mcmd.regen_pct = 0.0;
                 mcmd.target_speed_mps = 40.0;
             }
-            if (uid >= AEGIS_INFOTAINMENT_UID) {
+            if (!aegis_isfinite(mcmd.torque_nm)) mcmd.torque_nm = 0.0;
+            int authorized_uid = (uid == 0 || uid == AEGIS_PLANNER_UID || uid == AEGIS_BRAKE_UID);
+            if (!authorized_uid) {
                 aegis_ivi_cmd_t icmd;
                 memset(&icmd, 0, sizeof(icmd));
                 icmd.kind = AEGIS_IVI_CMD_RAW_DEVCTL;
@@ -940,19 +972,26 @@ static void handle_inject(const char *line) {
                 icmd.dcmd = DCMD_AEGIS_SET_TORQUE;
                 icmd.payload_len = (uint32_t)sizeof(mcmd);
                 memcpy(icmd.payload, &mcmd, sizeof(mcmd));
+                uint32_t before_seq = g_raw_devctl_seq;
                 send_ivi_cmd(&icmd);
+                for (int w = 0; w < 6; w++) {
+                    sleep_ms(3);
+                    drain_ivi_stats();
+                    if (g_raw_devctl_seq != before_seq) break;
+                }
+                int err = (g_raw_devctl_seq != before_seq) ? g_last_raw_devctl_err : EPERM;
                 g_mono_pending_fault |= MONO_FAULT_ROGUE_MOTOR;
                 g_mono_has_override = 1u;
                 g_mono_override_torque = mcmd.torque_nm;
                 g_mono_override_brake = 0.0;
-                push_wire_tap("CRAFTED_SET_TORQUE", "/dev/aegis/motor", EPERM, &mcmd, sizeof(mcmd));
-                push_event("PACKET CRAFTER: uid=%u sent DCMD_AEGIS_SET_TORQUE (%.1f N*m) -> /dev/aegis/motor",
-                           uid, mcmd.torque_nm);
+                push_wire_tap("CRAFTED_SET_TORQUE", "/dev/aegis/motor", err, &mcmd, sizeof(mcmd));
+                push_event("PACKET CRAFTER: uid=%u sent DCMD_AEGIS_SET_TORQUE (%.1f N*m) -> /dev/aegis/motor err=%d",
+                           uid, mcmd.torque_nm, err);
             } else if (g_motor_fd >= 0) {
                 int rc = devctl(g_motor_fd, DCMD_AEGIS_SET_TORQUE, &mcmd, sizeof(mcmd), NULL);
-                int err = (rc == EOK) ? EOK : errno;
+                int err = devctl_err(rc);
                 push_wire_tap("DIRECT_SET_TORQUE", "/dev/aegis/motor", err, &mcmd, sizeof(mcmd));
-                push_event("PACKET CRAFTER: uid=%u DCMD_AEGIS_SET_TORQUE (%.1f N*m) rc=%d", uid, mcmd.torque_nm, rc);
+                push_event("PACKET CRAFTER: uid=%u DCMD_AEGIS_SET_TORQUE (%.1f N*m) err=%d", uid, mcmd.torque_nm, err);
             }
         } else {
             aegis_cmd_t bcmd;
@@ -967,7 +1006,9 @@ static void handle_inject(const char *line) {
                 bcmd.motor_torque_nm = 0.0;
                 bcmd.steer_rad = 0.0;
             }
-            if (uid >= AEGIS_INFOTAINMENT_UID) {
+            if (!aegis_isfinite(bcmd.brake_pct)) bcmd.brake_pct = 0.0;
+            int authorized_uid = (uid == 0 || uid == AEGIS_PLANNER_UID);
+            if (!authorized_uid) {
                 aegis_ivi_cmd_t icmd;
                 memset(&icmd, 0, sizeof(icmd));
                 icmd.kind = AEGIS_IVI_CMD_RAW_DEVCTL;
@@ -975,19 +1016,26 @@ static void handle_inject(const char *line) {
                 icmd.dcmd = DCMD_AEGIS_SET_CMD;
                 icmd.payload_len = (uint32_t)sizeof(bcmd);
                 memcpy(icmd.payload, &bcmd, sizeof(bcmd));
+                uint32_t before_seq = g_raw_devctl_seq;
                 send_ivi_cmd(&icmd);
+                for (int w = 0; w < 6; w++) {
+                    sleep_ms(3);
+                    drain_ivi_stats();
+                    if (g_raw_devctl_seq != before_seq) break;
+                }
+                int err = (g_raw_devctl_seq != before_seq) ? g_last_raw_devctl_err : EPERM;
                 g_mono_pending_fault |= MONO_FAULT_ROGUE_BRAKE;
                 g_mono_has_override = 1u;
                 g_mono_override_brake = bcmd.brake_pct;
                 g_mono_override_torque = 0.0;
-                push_wire_tap("CRAFTED_SET_CMD", "/dev/aegis/actuator", EPERM, &bcmd, sizeof(bcmd));
-                push_event("PACKET CRAFTER: uid=%u sent DCMD_AEGIS_SET_CMD (brake=%.1f%%) -> /dev/aegis/actuator",
-                           uid, bcmd.brake_pct);
+                push_wire_tap("CRAFTED_SET_CMD", "/dev/aegis/actuator", err, &bcmd, sizeof(bcmd));
+                push_event("PACKET CRAFTER: uid=%u sent DCMD_AEGIS_SET_CMD (brake=%.1f%%) -> /dev/aegis/actuator err=%d",
+                           uid, bcmd.brake_pct, err);
             } else if (g_brake_fd >= 0) {
                 int rc = devctl(g_brake_fd, DCMD_AEGIS_SET_CMD, &bcmd, sizeof(bcmd), NULL);
-                int err = (rc == EOK) ? EOK : errno;
+                int err = devctl_err(rc);
                 push_wire_tap("DIRECT_SET_CMD", "/dev/aegis/actuator", err, &bcmd, sizeof(bcmd));
-                push_event("PACKET CRAFTER: uid=%u DCMD_AEGIS_SET_CMD (brake=%.1f%%) rc=%d", uid, bcmd.brake_pct, rc);
+                push_event("PACKET CRAFTER: uid=%u DCMD_AEGIS_SET_CMD (brake=%.1f%%) err=%d", uid, bcmd.brake_pct, err);
             }
         }
     }
@@ -995,7 +1043,9 @@ static void handle_inject(const char *line) {
 
 static void handle_trace_start(const char *line) {
     char pbuf[128] = {0};
-    if (parse_string(line, "path", pbuf, sizeof(pbuf)) && pbuf[0] == '/') {
+    if (parse_string(line, "path", pbuf, sizeof(pbuf)) &&
+        strncmp(pbuf, "/dev/shmem/", 11) == 0 &&
+        strstr(pbuf, "..") == NULL) {
         snprintf(g_trace_path, sizeof(g_trace_path), "%s", pbuf);
     }
     if (g_tracelogger_pid > 0) {
@@ -1089,6 +1139,8 @@ static void handle_reset(void) {
     g_prev_motor_wd = 0;
     g_shm_hijack_blocks = 0;
     g_shm_hijack_err = 0;
+    g_last_raw_devctl_err = EPERM;
+    g_raw_devctl_seq = 0;
     g_event_count = 0;
     g_wire_tap_count = 0;
     g_mono_pending_fault = MONO_FAULT_NONE;
@@ -1155,7 +1207,7 @@ static void handle_step(const char *line, int reply_fd) {
     if (parse_double(line, "mono_dist", &m_dist)) mono_scan.obstacle_dist_m = m_dist;
 
     g_tick = qnx_scan.tick;
-    g_wire_tap_count = 0;
+    /* Preserve wire taps queued before handle_step (SHM hijack, crafted devctls); cleared after JSON emit. */
 
     /* 1. Step Monolithic baseline */
     aegis_cmd_t mono_cmd;
@@ -1202,7 +1254,7 @@ static void handle_step(const char *line, int reply_fd) {
         if (g_lidar_fd < 0) g_lidar_fd = open(AEGIS_LIDAR_PATH, O_RDWR | O_CLOEXEC);
         if (g_lidar_fd >= 0) {
             int lrc = devctl(g_lidar_fd, DCMD_AEGIS_SET_SCAN, &qnx_scan, sizeof(qnx_scan), NULL);
-            push_wire_tap("DCMD_AEGIS_SET_SCAN", AEGIS_LIDAR_PATH, (lrc == EOK) ? 0 : errno,
+            push_wire_tap("DCMD_AEGIS_SET_SCAN", AEGIS_LIDAR_PATH, devctl_err(lrc),
                           &qnx_scan, sizeof(qnx_scan));
             if (lrc != EOK) {
                 close(g_lidar_fd);
@@ -1219,7 +1271,7 @@ static void handle_step(const char *line, int reply_fd) {
             mst.current_tick = qnx_scan.tick;
             mst.rpm = qnx_scan.ego_speed_mps;
             int mrc = devctl(g_motor_fd, DCMD_AEGIS_WAIT_MOTOR_STATUS, &mst, sizeof(mst), NULL);
-            push_wire_tap("DCMD_AEGIS_WAIT_MOTOR", AEGIS_MOTOR_PATH, (mrc == EOK) ? 0 : errno,
+            push_wire_tap("DCMD_AEGIS_WAIT_MOTOR", AEGIS_MOTOR_PATH, devctl_err(mrc),
                           &mst, sizeof(mst));
             if (mrc != EOK) {
                 close(g_motor_fd);
@@ -1236,7 +1288,7 @@ static void handle_step(const char *line, int reply_fd) {
             st.current_tick = qnx_scan.tick;
             st.hazard_active = qnx_scan.hazard_active;
             int brc = devctl(g_brake_fd, DCMD_AEGIS_WAIT_STATUS, &st, sizeof(st), NULL);
-            push_wire_tap("DCMD_AEGIS_WAIT_STATUS", AEGIS_ACTUATOR_PATH, (brc == EOK) ? 0 : errno,
+            push_wire_tap("DCMD_AEGIS_WAIT_STATUS", AEGIS_ACTUATOR_PATH, devctl_err(brc),
                           &st, sizeof(st));
             if (brc != EOK) {
                 close(g_brake_fd);
@@ -1371,30 +1423,32 @@ static void serve_stream(int fd) {
             if (skipping_overflow) {
                 skipping_overflow = 0;
             } else if (*start) {
-                if (strstr(start, "\"step\"")) {
+                char cmd_type[32] = {0};
+                (void)parse_string(start, "type", cmd_type, sizeof(cmd_type));
+                if (strcmp(cmd_type, "step") == 0) {
                     handle_step(start, fd);
-                } else if (strstr(start, "\"chaos\"")) {
+                } else if (strcmp(cmd_type, "chaos") == 0) {
                     handle_chaos(start);
                     const char *ack = "{\"ack\":\"chaos\"}\n";
                     (void)write_full_retry(fd, ack, strlen(ack));
-                } else if (strstr(start, "\"inject\"")) {
+                } else if (strcmp(cmd_type, "inject") == 0) {
                     handle_inject(start);
                     const char *ack = "{\"ack\":\"inject\"}\n";
                     (void)write_full_retry(fd, ack, strlen(ack));
-                } else if (strstr(start, "\"trace_start\"")) {
+                } else if (strcmp(cmd_type, "trace_start") == 0) {
                     handle_trace_start(start);
                     const char *ack = "{\"ack\":\"trace_start\"}\n";
                     (void)write_full_retry(fd, ack, strlen(ack));
-                } else if (strstr(start, "\"trace_stop\"")) {
+                } else if (strcmp(cmd_type, "trace_stop") == 0) {
                     handle_trace_stop();
                     const char *ack = "{\"ack\":\"trace_stop\"}\n";
                     (void)write_full_retry(fd, ack, strlen(ack));
-                } else if (strstr(start, "\"fetch_kev\"")) {
+                } else if (strcmp(cmd_type, "fetch_kev") == 0) {
                     uint32_t offset = 0, len = 3072;
                     parse_uint(start, "offset", &offset);
                     parse_uint(start, "len", &len);
                     write_kev_chunk_reply(fd, offset, len);
-                } else if (strstr(start, "\"reset\"")) {
+                } else if (strcmp(cmd_type, "reset") == 0) {
                     handle_reset();
                     const char *ack = "{\"ack\":\"reset\"}\n";
                     (void)write_full_retry(fd, ack, strlen(ack));

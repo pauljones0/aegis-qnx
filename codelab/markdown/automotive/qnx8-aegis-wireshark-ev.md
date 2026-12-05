@@ -69,9 +69,9 @@ Instead of copying full point clouds over small `devctl()` structs, `qnx/aegis_l
 
 ```c
 /* qnx/aegis_lidar.c */
-shm_handle_t handle = -1;
-if (shm_create_handle(g_shm_fd, target_pid, O_RDONLY, &handle, 0) != 0) {
-  return errno;
+shm_handle_t handle = 0;
+if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &handle, 0) != 0) {
+  return errno ? errno : EACCES;
 }
 ```
 
@@ -105,9 +105,13 @@ node bin/qnxshark.mjs convert captures/chaos_storm.kev /tmp/aegis-chaos.pcapng
 ```
 
 To stream directly into desktop Wireshark:
-1. Symlink or copy `tools/wireshark/qnxshark_extcap.py` into `~/.config/wireshark/extcap/`.
-2. Copy `tools/wireshark/qnx_ipc.lua` into `~/.config/wireshark/plugins/`.
-3. Launch Wireshark and select the **QNX 8.0 Kernel & IPC Trace (`qnxshark`)** capture interface.
+1. Symlink `tools/wireshark/qnxshark_extcap.py` into `~/.config/wireshark/extcap/` (or copy with `AEGIS_QNX_ROOT` set to your repo path):
+   ```bash
+   mkdir -p ~/.config/wireshark/extcap ~/.config/wireshark/plugins
+   ln -sf "$(pwd)/tools/wireshark/qnxshark_extcap.py" ~/.config/wireshark/extcap/qnxshark_extcap.py
+   cp tools/wireshark/qnx_ipc.lua ~/.config/wireshark/plugins/qnx_ipc.lua
+   ```
+2. Launch Wireshark and select the **QNX 8.0 Kernel & IPC Trace (AegisQNX)** capture interface.
 
 ## Launch the 3D Autonomous EV & Wireshark Cockpit
 Duration: 04:00

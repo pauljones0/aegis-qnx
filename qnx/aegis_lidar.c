@@ -189,7 +189,10 @@ static int lidar_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o
         }
         aegis_scan_t incoming;
         memcpy(&incoming, data, sizeof(incoming));
-        if (incoming.tick <= g_scan.tick && g_scan.tick != 0) {
+        if (incoming.tick >= (UINT32_MAX - 1024u) ||
+            (incoming.tick <= g_scan.tick && g_scan.tick != 0) ||
+            !aegis_isfinite(incoming.ego_speed_mps) || incoming.ego_speed_mps < 0.0 ||
+            !aegis_isfinite(incoming.obstacle_dist_m) || incoming.obstacle_dist_m < 0.0) {
             return EINVAL;
         }
         g_scan = incoming;

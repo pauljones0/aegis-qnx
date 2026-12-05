@@ -20,6 +20,7 @@ static volatile sig_atomic_t g_do_rogue_brake = 0;
 static volatile sig_atomic_t g_do_rogue_motor = 0;
 static slog2_buffer_t g_slog = NULL;
 static uint32_t g_shm_hijack_blocks = 0;
+static uint32_t g_raw_devctl_count = 0;
 static int g_sched_policy = SCHED_FIFO;
 
 static void on_sigusr1(int sig) {
@@ -133,6 +134,7 @@ static void attempt_shm_hijack(const aegis_ivi_cmd_t *cmd) {
 static void execute_raw_devctl(const aegis_ivi_cmd_t *cmd) {
     const char *path = (cmd->target == AEGIS_IVI_TARGET_MOTOR) ? AEGIS_MOTOR_PATH : AEGIS_ACTUATOR_PATH;
     int fd = open(path, O_RDWR | O_CLOEXEC);
+    int err = EACCES;
     if (fd >= 0) {
         uint8_t buf[128];
         memset(buf, 0, sizeof(buf));
@@ -140,13 +142,18 @@ static void execute_raw_devctl(const aegis_ivi_cmd_t *cmd) {
         if (len > sizeof(buf)) len = sizeof(buf);
         if (len > 0) memcpy(buf, cmd->payload, len);
         int rc = devctl(fd, (int)cmd->dcmd, buf, len, NULL);
+        err = (rc == EOK) ? EOK : (rc > 0 ? rc : (errno ? errno : EPERM));
         if (g_slog != NULL) {
             slog2f(g_slog, 0, SLOG2_WARNING,
-                   "aegis-infotainment uid=%u crafted devctl dcmd=0x%x target=%s rc=%d (%s)",
-                   (unsigned)getuid(), cmd->dcmd, path, rc, strerror(rc > 0 ? rc : errno));
+                   "aegis-infotainment uid=%u crafted devctl dcmd=0x%x target=%s err=%d (%s)",
+                   (unsigned)getuid(), cmd->dcmd, path, err, strerror(err));
         }
         close(fd);
+    } else {
+        err = errno ? errno : EACCES;
     }
+    g_raw_devctl_count++;
+    send_stat(AEGIS_IVI_CMD_RAW_DEVCTL, g_raw_devctl_count, err);
 }
 
 static void poll_pipe_commands(void) {

@@ -48,6 +48,7 @@ export class FsdOverlays {
   private readonly lidarCloudGeo: THREE.BufferGeometry | null = null;
   private readonly lidarCloudMat: THREE.PointsMaterial | null = null;
   private readonly lidarCloudPoints: THREE.Points | null = null;
+  private hasInitializedLidarCloud = false;
 
   constructor(scene: THREE.Scene, isQnx: boolean) {
     this.isQnx = isQnx;
@@ -507,7 +508,7 @@ export class FsdOverlays {
 
     const colAttr = this.lidarCloudGeo.getAttribute('color') as THREE.BufferAttribute;
     const colArr = colAttr.array as Float32Array;
-    if (!lidarAlive) {
+    if (!lidarAlive && this.hasInitializedLidarCloud) {
       // Freeze point positions on SIGKILL while pulsing crimson-amber alert hue
       this.lidarCloudMat.opacity = 0.45 + 0.35 * Math.abs(Math.sin(nowSec * 6.0));
       for (let i = 0; i < LIDAR_POINT_COUNT; i += 1) {
@@ -519,7 +520,12 @@ export class FsdOverlays {
       return;
     }
 
-    this.lidarCloudMat.opacity = this.theme === 'light' ? 0.92 : 0.86;
+    this.hasInitializedLidarCloud = true;
+    this.lidarCloudMat.opacity = !lidarAlive
+      ? 0.45 + 0.35 * Math.abs(Math.sin(nowSec * 6.0))
+      : this.theme === 'light'
+        ? 0.92
+        : 0.86;
     const posAttr = this.lidarCloudGeo.getAttribute('position') as THREE.BufferAttribute;
     const posArr = posAttr.array as Float32Array;
     const ox = egoX;
@@ -593,7 +599,11 @@ export class FsdOverlays {
         posArr[ptIdx * 3 + 1] = hy;
         posArr[ptIdx * 3 + 2] = hz;
 
-        if (hitKind === 3) {
+        if (!lidarAlive) {
+          colArr[ptIdx * 3 + 0] = 0.94;
+          colArr[ptIdx * 3 + 1] = 0.28;
+          colArr[ptIdx * 3 + 2] = 0.24;
+        } else if (hitKind === 3) {
           if (bestT < 18) {
             colArr[ptIdx * 3 + 0] = 0.98;
             colArr[ptIdx * 3 + 1] = 0.42;

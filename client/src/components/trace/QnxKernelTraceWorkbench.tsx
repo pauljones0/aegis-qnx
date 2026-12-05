@@ -346,6 +346,8 @@ export function QnxKernelTraceWorkbench({
             onOpenInDissector={(pkt) => {
               onSelectPacket(pkt);
               onSeek(pkt.frameIndex);
+              if (filterExpr) onFilterChange('');
+              if (brushedRange) onBrushTickRange?.(null);
               onViewChange('packets');
             }}
             onTriggerNodeFault={(nodeId, dropped) => {
@@ -372,6 +374,8 @@ export function QnxKernelTraceWorkbench({
               if (found) {
                 onSelectPacket(found);
                 onSeek(found.frameIndex);
+                if (filterExpr) onFilterChange('');
+                if (brushedRange) onBrushTickRange?.(null);
               }
               onViewChange('packets');
             }}

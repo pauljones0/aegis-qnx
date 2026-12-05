@@ -294,11 +294,20 @@ export function App() {
       }
     };
 
+    const onBlur = () => {
+      if (pressedKeysRef.current.size > 0) {
+        pressedKeysRef.current.clear();
+        syncDriveFromKeys();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
   }, [frames.length, setPlaying, setCursor, cycleCamera, traceLayout, manualDriveEnabled, setManualDrive]);
 
@@ -317,7 +326,7 @@ export function App() {
       ecu === 'motor'
         ? 'dst contains motor || src contains motor'
         : ecu === 'brake'
-          ? 'dst contains actuator || src contains brake'
+          ? 'dst contains actuator || dst contains brake || src contains brake'
           : ecu === 'lidar'
             ? 'src contains lidar || dst contains lidar'
             : ecu === 'planner'
@@ -425,7 +434,7 @@ export function App() {
             type="button"
             className="scrubber-play-btn"
             onClick={() => {
-              if (!playing && cursor >= maxIdx && scenario !== 'baseline_cruise') setCursor(0);
+              if (!playing && cursor >= maxIdx) setCursor(0);
               setPlaying((p) => !p);
             }}
             aria-label={playing ? 'Pause simulation' : 'Play simulation'}
@@ -705,7 +714,12 @@ export function App() {
             setSelectedPacketNo(pkt.no);
           }}
           onFollowPlayheadChange={setFollowPlayhead}
-          onFilterChange={setFilterExpr}
+          onFilterChange={(expr) => {
+            setFilterExpr(expr);
+            if (!expr || !/^tick >= \d+ && tick <= \d+$/.test(expr)) {
+              setBrushedRange(null);
+            }
+          }}
           onSeek={(idx) => {
             setPlaying(false);
             setCursor(idx);

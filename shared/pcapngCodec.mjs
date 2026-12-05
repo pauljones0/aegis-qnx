@@ -84,6 +84,26 @@ function errCodeToNum(code) {
   return 99;
 }
 
+const SOURCE_TAG_TO_ID = {
+  wire: 1,
+  kev: 2,
+  crafted: 3,
+  derived: 4,
+};
+
+const ID_TO_SOURCE_TAG = {
+  1: 'wire',
+  2: 'kev',
+  3: 'crafted',
+  4: 'derived',
+};
+
+function resolveSourceTag(pkt) {
+  if (pkt.sourceTag && SOURCE_TAG_TO_ID[pkt.sourceTag]) return pkt.sourceTag;
+  if (pkt.kevClass !== undefined && pkt.kevClass !== null) return 'kev';
+  return 'wire';
+}
+
 function inferStructType(pkt) {
   const abi = (pkt.abiLabel ?? '').toLowerCase();
   if (abi.includes('aegis_scan_t')) return 1;
@@ -98,7 +118,7 @@ function inferStructType(pkt) {
   if (op.includes('GET_LIDAR_SHM')) return 8;
   if (op.includes('SET_SCAN') || op.includes('WAIT_SCAN')) return 1;
   if (op.includes('SET_TORQUE') || op.includes('TORQUE_CUT')) return 3;
-  if (op.includes('WAIT_MOTOR_STATUS')) return 4;
+  if (op.includes('WAIT_MOTOR')) return 4;
   if (op.includes('WAIT_STATUS')) return 5;
   if (op.includes('SET_CMD')) return 2;
   return 0;
@@ -137,7 +157,9 @@ function encodeAqnxPacket(pkt, encoder) {
   dv.setUint8(7, SEV_TO_ID[pkt.severity] ?? 0);
   dv.setUint32(8, (pkt.tick ?? 0) >>> 0, true);
   dv.setUint16(12, (pkt.cpu ?? 0) & 0xffff, true);
-  dv.setUint16(14, payload.length > 0 ? 1 : 0, true);
+  const srcId = SOURCE_TAG_TO_ID[resolveSourceTag(pkt)] ?? 1;
+  const flagsVal = (payload.length > 0 ? 1 : 0) | ((srcId & 0x7) << 1);
+  dv.setUint16(14, flagsVal, true);
   dv.setInt32(16, (pkt.srcPid ?? 0) | 0, true);
   dv.setInt32(20, (pkt.dstPid ?? 0) | 0, true);
   dv.setUint32(24, (pkt.srcUid ?? 0) >>> 0, true);
@@ -306,6 +328,8 @@ export function decodePcapng(input) {
         const severity = ID_TO_SEV[pdv.getUint8(7)] ?? 'nominal';
         const tick = pdv.getUint32(8, true);
         const cpu = pdv.getUint16(12, true);
+        const aqFlags = pdv.getUint16(14, true);
+        const srcTag = ID_TO_SOURCE_TAG[(aqFlags >> 1) & 0x7] ?? 'kev';
         const srcPid = pdv.getInt32(16, true);
         const dstPid = pdv.getInt32(20, true);
         const srcUid = pdv.getUint32(24, true);
@@ -362,7 +386,8 @@ export function decodePcapng(input) {
           info,
           rawBytes,
           abiLabel: STRUCT_ID_NAMES[structId] ?? `PCAPNG Import (DLT 147 · ${rawBytes.length}B payload)`,
-          kevClass,
+          sourceTag: srcTag,
+          kevClass: srcTag === 'kev' ? kevClass : undefined,
           kevEvent,
           cpu,
           dcmd,

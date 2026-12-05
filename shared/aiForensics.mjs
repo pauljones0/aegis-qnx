@@ -38,19 +38,49 @@ export function analyzeQnxTrace(packets, meta = {}) {
   for (let i = 0; i < list.length; i += 1) {
     const p = list[i];
     const opStr = String(p.op ?? '');
+    const opUpper = opStr.toUpperCase();
     const infoStr = String(p.info ?? '').toLowerCase();
-    const err = String(p.errCode ?? '');
+    const err = String(p.errCode ?? '').toUpperCase();
+    const srcLower = String(p.src ?? '').toLowerCase();
+    const dstLower = String(p.dst ?? '').toLowerCase();
+    const sigNum = Number(p.sigNum ?? 0);
+
     if (err === 'EPERM') epermPkts.push(p);
-    if (err === 'ESRCH' || opStr.includes('SHM_HIJACK')) shmDenyPkts.push(p);
-    if (p.proto === 'SIGNAL' && (p.sigNum === 9 || p.sigNum === 11 || err.startsWith('SIG'))) signalPkts.push(p);
-    if (p.proto === 'PROCMGR' && (opStr.includes('PROCCREATE') || opStr.includes('PROCESS_DEATH') || opStr.includes('RESPAWN') || infoStr.includes('respawn'))) {
+    if (err === 'ESRCH' || opUpper.includes('SHM_HIJACK') || opUpper.includes('SHM_OPEN_HANDLE_DENY') || opUpper.includes('SHM_DENY')) {
+      shmDenyPkts.push(p);
+    }
+    if (p.proto === 'SIGNAL' && (sigNum === 9 || sigNum === 11 || err === 'SIGKILL' || err === 'SIGSEGV' || p.severity === 'crit')) {
+      signalPkts.push(p);
+    }
+    if (
+      p.proto === 'PROCMGR' &&
+      (opUpper.includes('PROCESS_DEATH') ||
+        opUpper.includes('RESPAWN') ||
+        infoStr.includes('respawn') ||
+        (opUpper.includes('PROCCREATE') &&
+          (Number(p.tick ?? 0) >= 18 || p.severity === 'warn') &&
+          /aegis-(lidar|planner|motor|brake)/.test(`${infoStr} ${srcLower} ${dstLower}`)))
+    ) {
       respawnPkts.push(p);
     }
-    if (opStr.includes('SPORADIC') || (p.proto === 'SCHED' && infoStr.includes('sporadic'))) {
+    if (
+      !opUpper.startsWith('THREAD_NAME') &&
+      (opUpper.includes('SPORADIC') ||
+        infoStr.includes('sporadic') ||
+        (srcLower.includes('infotainment') && Number(p.srcPrio ?? 0) === 2))
+    ) {
       sporadicPkts.push(p);
     }
-    if (p.proto === 'PULSE' || infoStr.includes('watchdog')) watchdogPkts.push(p);
-    if (opStr.includes('TORQUE_CUT') || infoStr.includes('torque_cut')) torqueCutPkts.push(p);
+    if (
+      opUpper.includes('WATCHDOG') ||
+      infoStr.includes('watchdog') ||
+      (p.proto === 'PULSE' &&
+        p.severity !== 'nominal' &&
+        (infoStr.includes('aeb') || infoStr.includes('hold') || infoStr.includes('torque_cut') || dstLower.includes('brake') || dstLower.includes('motor')))
+    ) {
+      watchdogPkts.push(p);
+    }
+    if (opUpper.includes('TORQUE_CUT') || infoStr.includes('torque_cut')) torqueCutPkts.push(p);
     if (p.arch === 'mono' && p.severity === 'crit') monoCritPkts.push(p);
   }
 
@@ -67,7 +97,15 @@ export function analyzeQnxTrace(packets, meta = {}) {
   }
 
   if (epermPkts.length > 0) {
-    const p0 = epermPkts[0];
+    const p0 =
+      epermPkts.find(
+        (x) =>
+          x.srcUid === 200 ||
+          String(x.op ?? '').includes('EPERM') ||
+          String(x.abilityName ?? '').includes('brake_write') ||
+          String(x.abilityName ?? '').includes('motor_write') ||
+          String(x.src ?? '').includes('infotainment'),
+      ) ?? epermPkts[0];
     causalChain.push({
       ...makeSnippet(p0),
       axis: 'Privilege',
@@ -86,7 +124,17 @@ export function analyzeQnxTrace(packets, meta = {}) {
     });
   }
 
-  if (sporadicPkts.length > 0) {
+  const hasActiveContainment =
+    epermPkts.length +
+      shmDenyPkts.length +
+      signalPkts.length +
+      watchdogPkts.length +
+      respawnPkts.length +
+      torqueCutPkts.length +
+      monoCritPkts.length >
+    0;
+
+  if (sporadicPkts.length > 0 && (hasActiveContainment || meta.scenario === 'cpu_flood')) {
     const p0 = sporadicPkts[0];
     causalChain.push({
       ...makeSnippet(p0),
@@ -178,7 +226,7 @@ export function analyzeQnxTrace(packets, meta = {}) {
       id: 'c11-shm',
       title: 'C11 SHM — Scope 180-Ray Point Cloud Handle Exclusively to Planner PID',
       language: 'c',
-      snippet: `shm_handle_t handle = -1;\nif (shm_create_handle(g_shm_fd, planner_pid, O_RDONLY, &handle, 0) != 0) {\n  return errno; /* Kernel rejects any non-target PID shm_open_handle() with ESRCH */\n}`,
+      snippet: `shm_handle_t handle = 0;\nif (shm_create_handle(g_shm_fd, planner_pid, O_RDONLY, &handle, 0) != 0) {\n  return errno ? errno : EACCES; /* Kernel rejects non-target PID shm_open_handle() with ESRCH */\n}`,
     },
     {
       id: 'c11-sporadic',
@@ -200,9 +248,16 @@ export function analyzeQnxTrace(packets, meta = {}) {
     monoCrit: monoCritPkts.length,
   };
 
+  const faultTotal =
+    epermPkts.length +
+    shmDenyPkts.length +
+    signalPkts.length +
+    watchdogPkts.length +
+    respawnPkts.length +
+    (torqueCutPkts.length > 0 && sporadicPkts.length > 0 ? 1 : 0);
   const verdict =
-    epermPkts.length + shmDenyPkts.length + signalPkts.length > 0
-      ? `QNX 8.0 contained all injected faults across ${list.length.toLocaleString()} packets: blocked ${epermPkts.length} EPERM write spoof(s), rejected ${shmDenyPkts.length} SHM hijack(s) (ESRCH), isolated ${signalPkts.length} critical signal(s), and triggered ${watchdogPkts.length} watchdog/recovery event(s).`
+    faultTotal > 0
+      ? `QNX 8.0 contained all injected faults across ${list.length.toLocaleString()} packets: blocked ${epermPkts.length} EPERM write spoof(s), rejected ${shmDenyPkts.length} SHM hijack(s) (ESRCH), isolated ${signalPkts.length} critical signal(s), enforced ${sporadicPkts.length} SCHED_SPORADIC replenishment event(s), and triggered ${watchdogPkts.length + respawnPkts.length} watchdog/recovery event(s).`
       : `Nominal QNX 8.0 microkernel trace across ${list.length.toLocaleString()} packets (${meta.sourceLabel ?? meta.scenario ?? 'active capture'}): zero EPERM denials, zero signal aborts.`;
 
   return {
@@ -235,100 +290,112 @@ export function compileNaturalLanguageToFilter(query, packets = []) {
   }
 
   const lower = q.toLowerCase();
-  const clauses = [];
+  const hasTerm = (alts) => new RegExp(`(?:^|[^a-z0-9])(${alts})(?:$|[^a-z0-9])`, 'i').test(lower);
+  const facetClauses = [];
+  const sourceClauses = [];
+  const eventClauses = [];
   const reasons = [];
 
   const tickRange = lower.match(/ticks?\s*(\d+)\s*(?:to|-|\.\.)\s*(\d+)/);
   if (tickRange) {
-    clauses.push(`(tick >= ${tickRange[1]} && tick <= ${tickRange[2]})`);
+    facetClauses.push(`(tick >= ${tickRange[1]} && tick <= ${tickRange[2]})`);
     reasons.push(`ticks ${tickRange[1]}..${tickRange[2]}`);
   } else {
-    const tickSingle = lower.match(/\b(?:tick|t)\s*#?(\d+)\b/);
+    const tickSingle = lower.match(/(?:^|[^a-z0-9])(?:tick|t)\s*#?(\d+)(?:$|[^a-z0-9])/);
     if (tickSingle) {
-      clauses.push(`tick == ${tickSingle[1]}`);
+      facetClauses.push(`tick == ${tickSingle[1]}`);
       reasons.push(`tick T${tickSingle[1]}`);
     }
   }
 
-  const uidMatch = lower.match(/\buid\s*[=:#]?\s*(\d+)\b/);
+  const uidMatch = lower.match(/(?:^|[^a-z0-9])uid\s*[=:#-]?\s*(\d+)(?:$|[^a-z0-9])/);
   if (uidMatch) {
-    clauses.push(`uid == ${uidMatch[1]}`);
+    facetClauses.push(`uid == ${uidMatch[1]}`);
     reasons.push(`UID ${uidMatch[1]}`);
   }
 
-  const pidMatch = lower.match(/\bpid\s*[=:#]?\s*(\d+)\b/);
+  const pidMatch = lower.match(/(?:^|[^a-z0-9])pid\s*[=:#-]?\s*(\d+)(?:$|[^a-z0-9])/);
   if (pidMatch) {
-    clauses.push(`pid == ${pidMatch[1]}`);
+    facetClauses.push(`pid == ${pidMatch[1]}`);
     reasons.push(`PID ${pidMatch[1]}`);
   }
 
-  if (/\b(eperm|denied|ability|unauthoriz|spoof)\b/.test(lower)) {
-    clauses.push('(err == EPERM || proto == ABILITY)');
+  if (/\bwhy\b.*\b(safe|safely|stop|contain|survive)\b|\b(root\s*cause|summary)\b/.test(lower)) {
+    eventClauses.push('(err == EPERM || err == ESRCH || proto == SIGNAL || proto == PROCMGR || info contains watchdog || op contains TORQUE_CUT)');
+    reasons.push('QNX 8.0 safety containment root-cause events');
+  }
+  if (hasTerm('eperm|denied|ability|unauthori[sz]ed|spoof')) {
+    eventClauses.push('(err == EPERM || proto == ABILITY)');
     reasons.push('ability EPERM denials');
   }
-  if (/\b(shm|shared|hijack|esrch)\b/.test(lower)) {
-    clauses.push('(err == ESRCH || op contains SHM)');
-    reasons.push('SHM handle access/denials');
+  if (hasTerm('shm|shared|hijack|esrch')) {
+    eventClauses.push('(err == ESRCH || op contains SHM_HIJACK || op contains SHM_OPEN_HANDLE)');
+    reasons.push('SHM hijack denials (ESRCH)');
   }
-  if (/\b(watchdog|pulse|35ms|hold)\b/.test(lower)) {
-    clauses.push('proto == PULSE');
+  if (hasTerm('watchdog|watchdogs|pulse|pulses|35ms|hold')) {
+    eventClauses.push('(proto == PULSE || info contains watchdog)');
     reasons.push('35ms watchdog pulses');
   }
-  if (/\b(sporadic|sched|cpu|flood|starv|prio)\b/.test(lower)) {
-    clauses.push('proto == SCHED');
+  if (hasTerm('sched_sporadic|sporadic|sched|cpu_flood|cpu|flood|starv|prio')) {
+    eventClauses.push('(proto == SCHED || op contains SPORADIC || prio == 2)');
     reasons.push('scheduler / SCHED_SPORADIC transitions');
   }
-  if (/\b(sigkill|sigsegv|signal|kill|crash|fault)\b/.test(lower)) {
-    clauses.push('(proto == SIGNAL || proto == PROCMGR)');
+  if (hasTerm('sigkill|sigsegv|signal|signals|kill|crash|fault|faults')) {
+    eventClauses.push('(proto == SIGNAL || proto == PROCMGR)');
     reasons.push('critical signals & procmgr recovery');
   }
-  if (/\b(respawn|recover|procmgr|death)\b/.test(lower)) {
-    clauses.push('proto == PROCMGR');
+  if (hasTerm('respawn|respawns|recover|recovery|procmgr|death')) {
+    eventClauses.push('proto == PROCMGR');
     reasons.push('Guardian process respawns');
   }
-  if (/\b(motor|torque|inverter|accel)\b/.test(lower)) {
-    clauses.push('(dst contains motor || src contains motor)');
+  if (hasTerm('motor|torque|inverter|accel|rogue_motor')) {
+    eventClauses.push('(dst contains motor || src contains motor)');
     reasons.push('motor /dev/aegis/motor IPC');
   }
-  if (/\b(brake|actuator|aeb)\b/.test(lower)) {
-    clauses.push('(dst contains actuator || src contains brake)');
+  if (hasTerm('brake|actuator|aeb|rogue_brake')) {
+    eventClauses.push('(dst contains actuator || dst contains brake || src contains brake)');
     reasons.push('brake /dev/aegis/actuator IPC');
   }
-  if (/\b(lidar|scan|point)\b/.test(lower)) {
-    clauses.push('(dst contains lidar || src contains lidar)');
+  if (hasTerm('lidar|scan|point|kill_lidar')) {
+    eventClauses.push('(dst contains lidar || src contains lidar)');
     reasons.push('LiDAR /dev/aegis/lidar IPC');
   }
-  if (/\b(planner|path)\b/.test(lower)) {
-    clauses.push('(src contains planner || dst contains planner)');
+  if (hasTerm('planner|path|segv_planner')) {
+    eventClauses.push('(src contains planner || dst contains planner)');
     reasons.push('planner ECU IPC');
   }
-  if (/\b(infotainment|ivi|200)\b/.test(lower) && !uidMatch) {
-    clauses.push('uid == 200');
+  if (hasTerm('infotainment|ivi|200') && !uidMatch) {
+    facetClauses.push('uid == 200');
     reasons.push('UID-200 infotainment');
   }
-  if (/\b(mono|monolithic|collid)\b/.test(lower)) {
-    clauses.push('arch == mono');
+  if (hasTerm('mono|monolithic|collid|collision')) {
+    facetClauses.push('arch == mono');
     reasons.push('Monolithic baseline failures');
   }
-  if (/\b(wire|c11)\b/.test(lower)) {
-    clauses.push('source == wire');
+  if (hasTerm('wire|c11')) {
+    sourceClauses.push('source == wire');
     reasons.push('C11 wire-tap packets');
   }
-  if (/\b(\.kev|kev|kernel event)\b/.test(lower)) {
-    clauses.push('source == kev');
+  if (hasTerm('\\.kev|kev|kernel event|kernel events')) {
+    sourceClauses.push('source == kev');
     reasons.push('raw .kev kernel records');
   }
 
+  const combinedGroups = [];
+  if (facetClauses.length > 0) combinedGroups.push(facetClauses.join(' && '));
+  if (sourceClauses.length > 1) combinedGroups.push(`(${sourceClauses.join(' || ')})`);
+  else if (sourceClauses.length === 1) combinedGroups.push(sourceClauses[0]);
+  if (eventClauses.length > 1) {
+    const isNarrow = /\bwith\b/.test(lower) && eventClauses.length === 2 && !eventClauses.some((c) => c.includes('EPERM') && eventClauses.some((d) => d.includes('ESRCH')));
+    combinedGroups.push(`(${eventClauses.join(isNarrow ? ' && ' : ' || ')})`);
+  } else if (eventClauses.length === 1) {
+    combinedGroups.push(eventClauses[0]);
+  }
+
   let candidate = '';
-  if (clauses.length > 0) {
-    const combinator = /\b(and|with|by|during|at|from)\b/.test(lower) || clauses.some((c) => c.startsWith('tick') || c.startsWith('(tick'))
-      ? ' && '
-      : clauses.length <= 2
-        ? ' || '
-        : ' || ';
-    candidate = clauses.join(combinator);
+  if (combinedGroups.length > 0) {
+    candidate = combinedGroups.join(' && ');
   } else {
-    // Safe free-text word extraction guaranteed valid in filter parser
     const safeWord = q.replace(/[^a-zA-Z0-9_/-]+/g, ' ').trim().split(/\s+/)[0] || 'EPERM';
     candidate = `info contains "${safeWord}"`;
     reasons.push(`keyword "${safeWord}"`);
@@ -366,16 +433,19 @@ export function answerDeterministicQuestion(question, packets, meta = {}) {
 
   const lower = String(question ?? '').toLowerCase();
   let answer = report.verdict;
+  let finalCited = cited;
   if (lower.includes('shm') || lower.includes('hijack')) {
+    const denyOnly = matching.filter((p) => String(p.errCode ?? '').toUpperCase() === 'ESRCH' || String(p.op ?? '').toUpperCase().includes('SHM_HIJACK') || String(p.op ?? '').toUpperCase().includes('SHM_OPEN_HANDLE_DENY'));
+    if (denyOnly.length > 0) finalCited = denyOnly.slice(0, 6).map(makeSnippet);
     answer = report.counts.shmDenied > 0
-      ? `SHM isolation verified: aegis-lidar used shm_create_handle() scoped exclusively to aegis-planner's PID, so UID-200 infotainment's shm_open_handle() attempt failed with kernel errno ESRCH (first at ${cited[0]?.citation ?? '#1'}).`
+      ? `SHM isolation verified: aegis-lidar used shm_create_handle() scoped exclusively to aegis-planner's PID, so UID-200 infotainment's shm_open_handle() attempt failed with kernel errno ESRCH (first at ${finalCited[0]?.citation ?? '#1'}).`
       : 'No SHM hijack attempts appear in this capture; run chaos_storm or rogue_motor to observe UID-200 ESRCH denial.';
   } else if (lower.includes('sporadic') || lower.includes('cpu') || lower.includes('flood')) {
     answer = report.counts.sporadic > 0
       ? `QNX 8.0 SCHED_SPORADIC replenishment (8ms/50ms budget) demoted aegis-infotainment (uid=200) from priority 10 down to 2 while fixed-priority ECUs (brake 18f, motor 17f, lidar 16f, planner 14f) ran uninterrupted.`
       : 'Fixed priorities (18 > 17 > 16 > 14) + SCHED_SPORADIC (10->2) govern CPU access.';
   } else if (lower.includes('why') && (lower.includes('safe') || lower.includes('stop'))) {
-    answer = `${report.verdict} Matched ${matching.length} related packet(s) (${cited.map((c) => c.citation).join(', ') || 'none'}).`;
+    answer = `${report.verdict} Matched ${matching.length} related packet(s) (${finalCited.map((c) => c.citation).join(', ') || 'none'}).`;
   }
 
   return {
@@ -384,7 +454,7 @@ export function answerDeterministicQuestion(question, packets, meta = {}) {
     suggestedFilter: nl.filter,
     filterExplanation: nl.explanation,
     matchedCount: matching.length,
-    citedPackets: cited.length > 0 ? cited : report.causalChain.slice(0, 4).map((c) => ({
+    citedPackets: finalCited.length > 0 ? finalCited : report.causalChain.slice(0, 4).map((c) => ({
       packetNo: c.packetNo,
       citation: c.citation,
       tick: c.tick,

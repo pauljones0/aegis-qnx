@@ -246,12 +246,6 @@ static int actuator_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T
     void *data = _DEVCTL_DATA(msg->i);
 
     if (dcmd == DCMD_AEGIS_SET_CMD) {
-        if (!check_devctl_in_bytes(ctp, msg, sizeof(aegis_cmd_t))) {
-            return EINVAL;
-        }
-        aegis_cmd_t cmd;
-        memcpy(&cmd, data, sizeof(cmd));
-
         uid_t caller_uid = (uid_t)-1;
         pid_t caller_pid = -1;
         if (!caller_has_ability(ctp, ocb, g_brake_ability, &caller_uid, &caller_pid)) {
@@ -267,9 +261,16 @@ static int actuator_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T
             (void)trace_logi(AEGIS_TRACE_EV_EPERM, (unsigned)caller_uid, (unsigned)caller_pid);
             return EPERM;
         }
+        if (!check_devctl_in_bytes(ctp, msg, sizeof(aegis_cmd_t))) {
+            return EINVAL;
+        }
+        aegis_cmd_t cmd;
+        memcpy(&cmd, data, sizeof(cmd));
 
         if (!aegis_isfinite(cmd.brake_pct) || cmd.brake_pct < 0.0 || cmd.brake_pct > 100.0 ||
-            !aegis_isfinite(cmd.steer_rad) || (cmd.tick < g_last_cmd_tick && g_last_cmd_tick != 0)) {
+            !aegis_isfinite(cmd.steer_rad) || cmd.steer_rad < -1.0 || cmd.steer_rad > 1.0 ||
+            cmd.tick >= (UINT32_MAX - 1024u) ||
+            (cmd.tick < g_last_cmd_tick && g_last_cmd_tick != 0)) {
             return EINVAL;
         }
 

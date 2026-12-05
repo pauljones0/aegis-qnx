@@ -208,6 +208,7 @@ export function placeRoadHazard(world, { laneX = 0, distM = 42.0, kind = 'cone' 
     laneX: Math.max(-3.8, Math.min(3.8, Number(laneX) || 0)),
     worldZ: (world.qnx?.posM ?? 0) + clampedDist,
     relZ: clampedDist,
+    monoRelZ: clampedDist,
     kind,
   });
   return id;
@@ -251,7 +252,9 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
     cruiseLeadSpeed = world.cutInLeadSpeedMps;
   }
 
-  world.roadHazards = (world.roadHazards ?? []).filter((h) => h.worldZ - world.qnx.posM > -14);
+  world.roadHazards = (world.roadHazards ?? []).filter(
+    (h) => h.worldZ - Math.min(world.qnx.posM, world.mono.posM) > -14,
+  );
 
   const findInLaneRoadHazard = (laneObj) => {
     const lx = laneObj.laneX ?? 0;
@@ -262,22 +265,33 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
         if (d > -2 && (best === null || d < best)) best = d;
       }
     }
+    for (const v of world.vehicles) {
+      if (v.isCutInTarget && world.hazard) continue;
+      if (Math.abs(v.laneX - lx) < 1.35) {
+        const d = v.relZ + (world.qnx.posM - laneObj.posM);
+        if (d > -1.0 && d < 32.0 && (best === null || d < best)) {
+          best = d;
+        }
+      }
+    }
     return best;
   };
 
   let qnxAdjLeft = 95.0;
   let qnxAdjRight = 95.0;
   for (const v of world.vehicles) {
-    if (v.relZ > 0 && v.relZ <= 120) {
-      if (v.laneX < -1.5 && v.relZ < qnxAdjLeft) qnxAdjLeft = round2(v.relZ);
-      if (v.laneX > 1.5 && v.relZ < qnxAdjRight) qnxAdjRight = round2(v.relZ);
+    if (v.relZ > -6 && v.relZ <= 120) {
+      const clearD = Math.max(0, v.relZ);
+      if (v.laneX < -1.5 && clearD < qnxAdjLeft) qnxAdjLeft = round2(clearD);
+      if (v.laneX > 1.5 && clearD < qnxAdjRight) qnxAdjRight = round2(clearD);
     }
   }
   for (const h of world.roadHazards) {
     const hd = h.worldZ - world.qnx.posM;
-    if (hd > 0 && hd <= 120) {
-      if (h.laneX < -1.5 && hd < qnxAdjLeft) qnxAdjLeft = round2(hd);
-      if (h.laneX > 1.5 && hd < qnxAdjRight) qnxAdjRight = round2(hd);
+    if (hd > -4 && hd <= 120) {
+      const clearD = Math.max(0, hd);
+      if (h.laneX < -1.5 && clearD < qnxAdjLeft) qnxAdjLeft = round2(clearD);
+      if (h.laneX > 1.5 && clearD < qnxAdjRight) qnxAdjRight = round2(clearD);
     }
   }
 
@@ -285,11 +299,15 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
   let effectiveMonoAct = { ...monoAct };
 
   const manual = options.manualInput;
+  const motorFunctional = options.qnxMotorAlive !== false && !options.qnxWatchdogTripped;
   if (manual?.active) {
     const steerDelta = (manual.steer ?? 0) * 4.5 * dt;
     const baseTarget = Math.max(-3.8, Math.min(3.8, (world.qnx.targetLaneX ?? 0) + steerDelta));
     effectiveQnxAct.targetLaneX = baseTarget;
-    if (manual.brake > 0) {
+    if (!motorFunctional) {
+      effectiveQnxAct.torqueNm = 0;
+      effectiveQnxAct.brakePct = 100;
+    } else if (manual.brake > 0) {
       effectiveQnxAct.torqueNm = -45;
       effectiveQnxAct.brakePct = Math.max(effectiveQnxAct.brakePct, manual.brake * 100);
     } else if (manual.throttle > 0) {
@@ -300,8 +318,8 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
     const inLaneThreat =
       (world.hazard && Math.abs(world.qnx.laneX ?? 0) < 1.35 && world.qnx.obstacleDistM < 22) ||
       (qnxRoadHazard !== null && qnxRoadHazard < 22);
-    if (inLaneThreat && world.qnx.speedMps > 2.5) {
-      // QNX safety actuator envelope overrides throttle with AEB when imminent
+    if (inLaneThreat) {
+      // QNX safety actuator envelope holds AEB down to 0.0 m/s when obstacle is imminent
       effectiveQnxAct.torqueNm = 0;
       effectiveQnxAct.brakePct = 100;
     }
@@ -334,6 +352,7 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
 
   for (const h of world.roadHazards) {
     h.relZ = round2(h.worldZ - world.qnx.posM);
+    h.monoRelZ = round2(h.worldZ - world.mono.posM);
   }
 
   const qnxVel = world.qnx.speedMps;
@@ -378,5 +397,7 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
     adjLeftDistM: round2(Math.min(adjLeft, qnxAdjLeft)),
     adjRightDistM: round2(Math.min(adjRight, qnxAdjRight)),
     laneOffsetM: round3(world.qnx.laneX ?? Math.sin(world.tick * 0.14) * 0.06),
+    effectiveQnxAct,
+    effectiveMonoAct,
   };
 }

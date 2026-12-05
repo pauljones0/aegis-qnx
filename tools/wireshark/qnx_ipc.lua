@@ -60,10 +60,12 @@ local f_c_rpm       = ProtoField.double("aegis_qnx.c.motor_rpm",   "motor_rpm")
 local f_c_kw        = ProtoField.double("aegis_qnx.c.power_kw",    "inverter_kw")
 local f_c_blocks    = ProtoField.uint32("aegis_qnx.c.rogue_blocks","rogue_blocks",     base.DEC)
 local f_c_denied_u  = ProtoField.uint32("aegis_qnx.c.denied_uid",  "ability_denied_uid",base.DEC)
-local f_c_shm_h     = ProtoField.uint32("aegis_qnx.c.shm_handle",  "shm_handle",       base.HEX)
+local f_c_shm_h     = ProtoField.uint64("aegis_qnx.c.shm_handle",  "shm_handle",       base.HEX)
 local f_c_shm_rays  = ProtoField.uint32("aegis_qnx.c.ray_count",   "ray_count",        base.DEC)
 local f_c_shm_bytes = ProtoField.uint32("aegis_qnx.c.byte_len",    "byte_len",         base.DEC)
-local f_c_shm_tpid  = ProtoField.int32 ("aegis_qnx.c.target_pid",  "target_pid",       base.DEC)
+local f_c_shm_tpid  = ProtoField.int32 ("aegis_qnx.c.authorized_pid","authorized_pid",  base.DEC)
+local f_c_pulse_val = ProtoField.uint32("aegis_qnx.c.pulse_sival", "value.sival_int",  base.DEC)
+local f_c_cycle_lsb = ProtoField.uint32("aegis_qnx.c.cycle_lsb",   "cycle_lsb",        base.HEX)
 
 proto_qnx.fields = {
   f_magic, f_version, f_arch, f_proto, f_severity, f_tick, f_cpu,
@@ -71,7 +73,7 @@ proto_qnx.fields = {
   f_kev_cls, f_kev_ev, f_struct_id, f_src, f_dst, f_op, f_ability, f_status, f_info,
   f_c_tick, f_c_speed, f_c_dist, f_c_rel, f_c_brake, f_c_torque, f_c_steer,
   f_c_rpm, f_c_kw, f_c_blocks, f_c_denied_u,
-  f_c_shm_h, f_c_shm_rays, f_c_shm_bytes, f_c_shm_tpid
+  f_c_shm_h, f_c_shm_rays, f_c_shm_bytes, f_c_shm_tpid, f_c_pulse_val, f_c_cycle_lsb
 }
 
 function proto_qnx.dissector(tvb, pinfo, tree)
@@ -149,15 +151,15 @@ function proto_qnx.dissector(tvb, pinfo, tree)
       ptree:add_le(f_c_brake,    pay(48, 8))
       ptree:add_le(f_c_steer,    pay(56, 8))
     elseif struct_id == 6 and pay_len >= 24 then -- QNX x86_64 struct _pulse (24B LE)
-      ptree:add_le(f_c_tick,   pay(8, 4)):set_text(string.format("value.sival_int: %u", pay(8, 4):le_uint()))
+      ptree:add_le(f_c_pulse_val, pay(8, 4)):set_text(string.format("value.sival_int: %u", pay(8, 4):le_uint()))
     elseif struct_id == 7 and pay_len >= 16 then -- QNX traceevent_t (16B+ LE)
-      ptree:add_le(f_c_tick,   pay(4, 4)):set_text(string.format("cycle_lsb: 0x%08x", pay(4, 4):le_uint()))
-    elseif struct_id == 8 and pay_len >= 24 then -- aegis_lidar_shm_t (24B LE)
-      ptree:add_le(f_c_shm_h,     pay(0, 4))
-      ptree:add_le(f_c_shm_rays,  pay(4, 4))
-      ptree:add_le(f_c_shm_bytes, pay(8, 4))
-      ptree:add_le(f_c_shm_tpid,  pay(12, 4))
-      ptree:add_le(f_c_tick,      pay(16, 4))
+      ptree:add_le(f_c_cycle_lsb, pay(4, 4)):set_text(string.format("cycle_lsb: 0x%08x", pay(4, 4):le_uint()))
+    elseif struct_id == 8 and pay_len >= 24 then -- aegis_lidar_shm_t (24B LE matching qnx/aegis_proto.h)
+      ptree:add_le(f_c_shm_h,     pay(0, 8))
+      ptree:add_le(f_c_tick,      pay(8, 4))
+      ptree:add_le(f_c_shm_rays,  pay(12, 4))
+      ptree:add_le(f_c_shm_tpid,  pay(16, 4))
+      ptree:add_le(f_c_shm_bytes, pay(20, 4))
     end
   end
   return len

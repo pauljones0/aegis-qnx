@@ -146,15 +146,8 @@ export function SchedulerTimelineView({
           viewBox={`0 0 ${schedW} ${schedH}`}
           onMouseLeave={() => {
             setHoverIdx(null);
-            if (dragStartIdx !== null && dragCurIdx !== null && frames.length > 1) {
-              const lo = Math.min(dragStartIdx, dragCurIdx);
-              const hi = Math.max(dragStartIdx, dragCurIdx);
-              if (hi - lo >= 1 && onBrushTickRange) {
-                onBrushTickRange([frames[lo].tick, frames[hi].tick]);
-              }
-              setDragStartIdx(null);
-              setDragCurIdx(null);
-            }
+            setDragStartIdx(null);
+            setDragCurIdx(null);
           }}
           onMouseDown={(e) => {
             if (frames.length <= 1) return;

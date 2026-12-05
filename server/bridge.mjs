@@ -10,6 +10,7 @@ import { parseKev } from '../shared/kevParser.mjs';
 import { decodePcapng, encodePcapng } from '../shared/pcapngCodec.mjs';
 import {
   createHighwayWorld,
+  placeRoadHazard,
   stepHighwayWorld,
   triggerCutInHazard,
 } from '../shared/vehiclePhysics.mjs';
@@ -418,7 +419,7 @@ function sendJson(res, status, payload) {
 async function serveStatic(reqPath, res) {
   const safePath = decodeURIComponent(reqPath.split('?')[0]);
   let filePath = path.join(DIST_DIR, safePath === '/' ? 'index.html' : safePath);
-  if (!filePath.startsWith(DIST_DIR)) {
+  if (!filePath.startsWith(DIST_DIR + path.sep) && filePath !== DIST_DIR) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
@@ -735,16 +736,11 @@ async function main() {
             if (act.kind === 'hazard') {
               triggerCutInHazard(world, act.distM ?? 38.0, act.leadSpeedMps ?? 4.0);
             } else if (act.kind === 'road_hazard') {
-              world.roadHazards = world.roadHazards ?? [];
-              world.roadHazards.push({
-                id: Date.now() + Math.floor(Math.random() * 1000),
+              placeRoadHazard(world, {
                 laneX: act.laneX ?? 0,
-                relZ: act.distM ?? 42,
+                distM: act.distM ?? 42,
                 kind: act.hazardKind ?? 'cone',
               });
-              if (Math.abs(act.laneX ?? 0) < 1.5 && !world.hazard) {
-                triggerCutInHazard(world, act.distM ?? 42.0, 2.0);
-              }
             } else if (act.kind === 'chaos') {
               if (!world.hazard && act.autoHazard !== false) {
                 triggerCutInHazard(world, 38.0, 4.0);
@@ -852,6 +848,7 @@ async function main() {
               id: h.id,
               laneX: round2(h.laneX),
               relZ: round2(h.relZ),
+              monoRelZ: round2(h.monoRelZ ?? h.relZ),
               kind: h.kind,
             })),
             mono_world: {
@@ -912,7 +909,7 @@ async function main() {
           autoFault: msg.autoFault !== false,
         });
       } else if (msg.type === 'chaos' && activeRun) {
-        if (VALID_SCENARIOS.has(msg.fault) || msg.fault === 'kill_motor') {
+        if (VALID_SCENARIOS.has(msg.fault) || msg.fault === 'kill_motor' || msg.fault === 'shm_hijack') {
           activeRun.actionQueue.push({
             kind: 'chaos',
             fault: msg.fault,

@@ -198,8 +198,8 @@ function makeComparisonPredicate(field, op, rhsRaw) {
 
   if (field === 'proto' && op === '==') return (p) => p.proto === rhsUpper;
   if (field === 'proto' && op === '!=') return (p) => p.proto !== rhsUpper;
-  if ((field === 'err' || field === 'status') && op === '==') return (p) => p.errCode === rhsUpper;
-  if ((field === 'err' || field === 'status') && op === '!=') return (p) => p.errCode !== rhsUpper;
+  if ((field === 'err' || field === 'status') && op === '==') return (p) => String(p.errCode ?? '').toUpperCase() === rhsUpper;
+  if ((field === 'err' || field === 'status') && op === '!=') return (p) => String(p.errCode ?? '').toUpperCase() !== rhsUpper;
   if (field === 'arch' && op === '==') return (p) => p.arch === rhsLower;
   if (field === 'source' && op === '==') return (p) => resolvePacketSource(p) === rhsLower;
   if (field === 'source' && op === '!=') return (p) => resolvePacketSource(p) !== rhsLower;

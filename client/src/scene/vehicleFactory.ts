@@ -145,6 +145,7 @@ export async function buildEgoGlbRig(
   const brakePool = new THREE.Mesh(new THREE.PlaneGeometry(1.40, 0.44), brakePoolMat);
   brakePool.rotation.x = -Math.PI / 2;
   brakePool.position.set(0, 0.014, -2.10);
+  brakePool.userData.ignorePick = true;
   group.add(brakePool);
 
   // Visible EV Electric Motor drivetrain perimeter glow (traction/regen/surge)
@@ -159,9 +160,11 @@ export async function buildEgoGlbRig(
   const motorGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.48, 3.05), motorGlowMat);
   motorGlow.rotation.x = -Math.PI / 2;
   motorGlow.position.set(0, 0.036, -0.35);
+  motorGlow.userData.ignorePick = true;
   group.add(motorGlow);
 
   const { mesh: beamMesh, mat: headlightBeamMat } = createHeadlightBeamMesh();
+  beamMesh.userData.ignorePick = true;
   group.add(beamMesh);
 
   let sensorBeaconMat: THREE.MeshStandardMaterial | null = null;
@@ -197,6 +200,7 @@ export async function buildEgoGlbRig(
   );
   shadowMesh.rotation.x = -Math.PI / 2;
   shadowMesh.position.set(0, 0.006, 0.02);
+  shadowMesh.userData.ignorePick = true;
   group.add(shadowMesh);
 
   return {

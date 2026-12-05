@@ -12,8 +12,8 @@ import shutil
 import subprocess
 import sys
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+REPO_ROOT = os.path.realpath(os.environ.get("AEGIS_QNX_ROOT") or os.path.join(SCRIPT_DIR, "..", ".."))
 QNXSHARK_BIN = os.path.join(REPO_ROOT, "bin", "qnxshark.mjs")
 DEFAULT_KEV = os.path.join(REPO_ROOT, "captures", "chaos_storm.kev")
 

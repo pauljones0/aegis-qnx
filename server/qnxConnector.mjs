@@ -482,6 +482,9 @@ export class QnxTargetConnector extends EventEmitter {
 
     if (mode === 'ssh_tracelogger') {
       const port = Number(cfg?.port ?? 22);
+      if (host.startsWith('-') || user.startsWith('-') || !/^[A-Za-z0-9._:-]+$/.test(host) || (user && !/^[A-Za-z0-9._-]+$/.test(user))) {
+        throw new Error('Invalid SSH host or username');
+      }
       const targetSpec = user ? `${user}@${host}` : host;
       // Validate SSH target reachability and collect pidin + uname + tracelogger capability
       const probeOut = await new Promise((resolve, reject) => {
@@ -489,6 +492,7 @@ export class QnxTargetConnector extends EventEmitter {
           '-o', 'BatchMode=yes',
           '-o', 'ConnectTimeout=5',
           '-p', String(port),
+          '--',
           targetSpec,
           'uname -a && pidin -f antWp | head -n 30 && slog2info | tail -n 20',
         ], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -522,6 +526,9 @@ export class QnxTargetConnector extends EventEmitter {
    */
   async pullLiveKev(seconds = 2) {
     if (this.mode === 'ssh_tracelogger') {
+      if (this.host.startsWith('-') || (this.user && this.user.startsWith('-'))) {
+        throw new Error('Invalid SSH host or username');
+      }
       const targetSpec = this.user ? `${this.user}@${this.host}` : this.host;
       const chunks = [];
       const kevBuf = await new Promise((resolve, reject) => {
@@ -530,6 +537,7 @@ export class QnxTargetConnector extends EventEmitter {
           '-o', 'BatchMode=yes',
           '-o', 'ConnectTimeout=5',
           '-p', String(this.port || 22),
+          '--',
           targetSpec,
           cmd,
         ], { stdio: ['ignore', 'pipe', 'pipe'] });

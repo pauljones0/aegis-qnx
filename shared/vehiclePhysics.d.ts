@@ -25,6 +25,7 @@ export interface RoadHazardState {
   laneX: number;
   worldZ: number;
   relZ: number;
+  monoRelZ?: number;
   kind: string;
 }
 
@@ -79,6 +80,8 @@ export function stepHighwayWorld(
   options?: {
     evasiveEnabled?: boolean;
     manualInput?: { active: boolean; throttle: number; brake: number; steer: number };
+    qnxMotorAlive?: boolean;
+    qnxWatchdogTripped?: boolean;
   },
 ): {
   tick: number;
@@ -89,4 +92,6 @@ export function stepHighwayWorld(
   adjLeftDistM: number;
   adjRightDistM: number;
   laneOffsetM: number;
+  effectiveQnxAct: { torqueNm: number; brakePct: number; alive?: boolean; regenPct?: number; targetLaneX?: number };
+  effectiveMonoAct: { torqueNm: number; brakePct: number; alive?: boolean; regenPct?: number; targetLaneX?: number };
 };

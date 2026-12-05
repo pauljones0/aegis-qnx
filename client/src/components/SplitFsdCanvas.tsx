@@ -240,7 +240,7 @@ export function SplitFsdCanvas({
       if (inRightHalf && onPickEcuRef.current) {
         const egoGrp = qnxWorld.getEgoGroup();
         if (egoGrp) {
-          const hits = raycaster.intersectObject(egoGrp, true);
+          const hits = raycaster.intersectObject(egoGrp, true).filter((h) => !h.object.userData?.ignorePick);
           if (hits.length > 0) {
             const localPt = egoGrp.worldToLocal(hits[0].point.clone());
             let picked: QnxSandboxId = 'infotainment';

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
@@ -41,6 +41,10 @@ export function AiForensicsView({
   const [question, setQuestion] = useState('Why did QNX stop safely?');
   const [nlResult, setNlResult] = useState<CopilotAnswerResult | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setNlResult(null);
+  }, [scenario, traceSourceLabel]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [byokOpen, setByokOpen] = useState(false);

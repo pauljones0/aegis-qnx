@@ -109,9 +109,9 @@ pidin abilities
         </div>
         <p>Instead of copying full point clouds over small <code>devctl()</code> structs, <code>qnx/aegis_lidar.c</code> allocates an anonymous <code>SHM_ANON</code> object holding <strong>180 LiDAR rays (<code>1,480 B</code>)</strong> and mints a handle scoped <strong>exclusively</strong> to <code>aegis-planner</code>'s PID:</p>
 <div class="code-wrap"><div class="code-top"><span>c</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>/* qnx/aegis_lidar.c */
-shm_handle_t handle = -1;
-if (shm_create_handle(g_shm_fd, target_pid, O_RDONLY, &amp;handle, 0) != 0) {
-  return errno;
+shm_handle_t handle = 0;
+if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &amp;handle, 0) != 0) {
+  return errno ? errno : EACCES;
 }</code></pre></div>
 <p>When <code>aegis-infotainment</code> (<code>uid=200</code>) calls <code>shm_open_handle(stolen_handle)</code> during a Chaos Storm, QNX rejects the handle open with <strong><code>ESRCH</code> (<code>errno=3</code>)</strong> and records <code>AEGIS_SHM_HIJACK_DENIED</code> into <code>tracelogger</code>.</p>
 <p>Meanwhile, <code>qnx/aegis_infotainment.c</code> configures <code>SCHED_SPORADIC</code> (<code>hi=10 -&gt; lo=2</code>, <code>8 ms / 50 ms</code> replenishment budget). When <code>cpu_flood</code> runs at full CPU load, the QNX Neutrino kernel demotes infotainment to priority <strong>2 (<code>2s</code>)</strong> while safety servers remain pinned on <code>_NTO_CHF_FIXED_PRIORITY</code> channels (<code>18f &gt; 17f &gt; 16f &gt; 14f</code>).</p>
@@ -141,7 +141,9 @@ node bin/qnxshark.mjs diagnose captures/chaos_storm.kev
 # 5. Export RFC PCAPNG (LINKTYPE_USER0 = 147) for desktop Wireshark + qnx_ipc.lua
 node bin/qnxshark.mjs convert captures/chaos_storm.kev /tmp/aegis-chaos.pcapng</code></pre></div>
 <p>To stream directly into desktop Wireshark:</p>
-<ol><li>Symlink or copy <code>tools/wireshark/qnxshark_extcap.py</code> into <code>~/.config/wireshark/extcap/</code>.</li><li>Copy <code>tools/wireshark/qnx_ipc.lua</code> into <code>~/.config/wireshark/plugins/</code>.</li><li>Launch Wireshark and select the <strong>QNX 8.0 Kernel &amp; IPC Trace (<code>qnxshark</code>)</strong> capture interface.</li></ol>
+<ol><li>Symlink <code>tools/wireshark/qnxshark_extcap.py</code> into <code>~/.config/wireshark/extcap/</code> (or copy with <code>AEGIS_QNX_ROOT</code> set to your repo path):</li></ol>
+<p>   ``<code>bash    mkdir -p ~/.config/wireshark/extcap ~/.config/wireshark/plugins    ln -sf &quot;$(pwd)/tools/wireshark/qnxshark_extcap.py&quot; ~/.config/wireshark/extcap/qnxshark_extcap.py    cp tools/wireshark/qnx_ipc.lua ~/.config/wireshark/plugins/qnx_ipc.lua    </code>``</p>
+<ol><li>Launch Wireshark and select the <strong>QNX 8.0 Kernel &amp; IPC Trace (AegisQNX)</strong> capture interface.</li></ol>
       </section>
 
       <section class="step-card" id="step-6" data-step="5">

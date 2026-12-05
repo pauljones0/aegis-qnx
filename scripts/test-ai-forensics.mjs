@@ -66,6 +66,22 @@ async function main() {
   }
   console.log(`[PASS] All ${nlQueries.length} NL-to-filter queries compiled cleanly`);
 
+  const basePkts = loadKev('baseline_cruise');
+  const baseRep = analyzeQnxTrace(basePkts, { scenario: 'baseline_cruise' });
+  assert.equal(baseRep.counts.signals, 0, `baseline_cruise must have 0 critical signals, got ${baseRep.counts.signals}`);
+  assert.equal(baseRep.counts.eperm, 0, `baseline_cruise must have 0 EPERM spoofs, got ${baseRep.counts.eperm}`);
+  assert.equal(baseRep.counts.respawns, 0, `baseline_cruise must have 0 respawns, got ${baseRep.counts.respawns}`);
+  assert.equal(baseRep.counts.watchdogs, 0, `baseline_cruise must have 0 watchdog trips, got ${baseRep.counts.watchdogs}`);
+  assert.ok(baseRep.verdict.startsWith('Nominal QNX 8.0'), `Expected Nominal verdict on baseline_cruise, got: ${baseRep.verdict}`);
+  console.log('[PASS] baseline_cruise false-positive regression guard: 0 critical faults, Nominal verdict');
+
+  const directWhy = compileNaturalLanguageToFilter('Why did QNX stop safely?', chaosPkts);
+  assert.ok(directWhy.matchedCount > 0, `"Why did QNX stop safely?" must match packets, got ${directWhy.filter}`);
+  const directSporadic = compileNaturalLanguageToFilter('Show SCHED_SPORADIC and 35ms watchdogs', chaosPkts);
+  assert.ok(directSporadic.filter.includes('SCHED') && directSporadic.matchedCount > 0, `Underscore + OR regression: ${directSporadic.filter}`);
+  const directSources = compileNaturalLanguageToFilter('Show wire taps and .kev events at tick 22', chaosPkts);
+  assert.ok(directSources.filter.includes('source == wire || source == kev') && directSources.matchedCount > 0, `Disjoint source OR regression: ${directSources.filter}`);
+
   const qa = await askByokCopilot({
     question: 'Explain SHM hijack block',
     packets: chaosPkts,
@@ -73,6 +89,7 @@ async function main() {
   });
   assert.equal(qa.provider, 'offline-deterministic');
   assert.ok(qa.citedPackets.length >= 1);
+  assert.equal(qa.citedPackets[0].errCode, 'ESRCH', `SHM hijack Q&A must cite ESRCH denial, got ${JSON.stringify(qa.citedPackets[0])}`);
   assert.equal(compileDisplayFilter(qa.suggestedFilter).valid, true);
   console.log(`[PASS] Offline Copilot Q&A + packet citations (${qa.citedPackets.map((c) => c.citation).join(', ')})`);
 

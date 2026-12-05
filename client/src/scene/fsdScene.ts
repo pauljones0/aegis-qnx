@@ -373,7 +373,8 @@ export class FsdLaneWorld {
         grp.visible = false;
         continue;
       }
-      const hzZ = 4.94 + hz.relZ * 0.72;
+      const relZVal = this.isQnx ? hz.relZ : (hz.monoRelZ ?? hz.relZ);
+      const hzZ = 4.94 + relZVal * 0.72;
       grp.visible = true;
       grp.position.set(hz.laneX, 0, hzZ);
       lidarObs.push({ x: hz.laneX, z: hzZ, hw: 0.62, hl: 0.62, h: 1.1 });

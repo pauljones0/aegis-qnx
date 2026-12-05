@@ -85,6 +85,7 @@ def main() -> int:
                 "aegis_lidar_t",
                 "aegis_planner_t",
                 "aegis_ivi_t",
+                "aegis_mono_t",
             ):
                 assert expected_type in antw, f"Missing {expected_type} in pidin -f antw_:\n{antw}"
 

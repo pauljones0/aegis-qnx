@@ -83,11 +83,13 @@ function testLuaDissectorWithHarness() {
   console.log('[PASS] luac -p tools/wireshark/qnx_ipc.lua zero syntax errors');
 
   // 2. Build real AQNX binary packets covering structs 1..8 and decode them via lua harness
-  const sampleBuf = (len, u32Pairs = []) => {
+  const sampleBuf = (len, pairs = []) => {
     const u8 = new Uint8Array(len);
     const dv = new DataView(u8.buffer);
-    for (const [off, val, isDouble] of u32Pairs) {
-      if (isDouble) dv.setFloat64(off, val, true);
+    for (const [off, val, kind] of pairs) {
+      if (kind === true || kind === 'f64') dv.setFloat64(off, val, true);
+      else if (kind === 'u64') dv.setBigUint64(off, BigInt(val), true);
+      else if (kind === 'i32') dv.setInt32(off, val | 0, true);
       else dv.setUint32(off, val >>> 0, true);
     }
     return u8;
@@ -95,25 +97,34 @@ function testLuaDissectorWithHarness() {
 
   const pkts = [
     {
-      arch: 'qnx', proto: 'RESMGR', severity: 'warn', tick: 21, src: 'aegis-planner', dst: '/dev/aegis/lidar',
+      arch: 'qnx', proto: 'RESMGR', severity: 'warn', tick: 21, sourceTag: 'wire', src: 'aegis-planner', dst: '/dev/aegis/lidar',
       op: 'DCMD_AEGIS_WAIT_SCAN', abilityName: 'aegis/lidar_read', errCode: 'EOK', info: 'Scan 72B',
       rawBytes: sampleBuf(72, [[0, 21], [16, 25.5, true], [24, 38.0, true], [32, -21.5, true]]), abiLabel: 'aegis_scan_t',
     },
     {
-      arch: 'qnx', proto: 'ABILITY', severity: 'crit', tick: 22, src: 'aegis-infotainment', srcUid: 200, dst: '/dev/aegis/motor',
+      arch: 'qnx', proto: 'ABILITY', severity: 'crit', tick: 22, sourceTag: 'crafted', src: 'aegis-infotainment', srcUid: 200, dst: '/dev/aegis/motor',
       op: 'DCMD_AEGIS_SET_TORQUE', abilityName: 'aegis/motor_write', errCode: 'EPERM', info: 'Denied +350Nm',
       rawBytes: sampleBuf(40, [[0, 22], [16, 350.0, true]]), abiLabel: 'aegis_motor_cmd_t',
     },
     {
-      arch: 'qnx', proto: 'RESMGR', severity: 'nominal', tick: 23, src: 'aegis-planner', dst: '/dev/aegis/lidar',
+      arch: 'qnx', proto: 'RESMGR', severity: 'nominal', tick: 23, sourceTag: 'wire', src: 'aegis-planner', dst: '/dev/aegis/lidar',
       op: 'DCMD_AEGIS_GET_LIDAR_SHM', abilityName: 'aegis/lidar_read', errCode: 'EOK', info: 'SHM 180 rays',
-      rawBytes: sampleBuf(24, [[0, 0x0a], [4, 180], [8, 1480], [12, 552982], [16, 23]]), abiLabel: 'aegis_lidar_shm_t',
+      rawBytes: sampleBuf(24, [[0, 0x10000000an, 'u64'], [8, 23], [12, 180], [16, 552982, 'i32'], [20, 1480]]), abiLabel: 'aegis_lidar_shm_t',
     },
   ];
 
   const pcapBytes = encodePcapng(pkts, { app: 'LuaHarness' });
   const decoded = decodePcapng(pcapBytes);
   assert.equal(decoded.packets.length, pkts.length);
+  assert.equal(decoded.packets[0].sourceTag, 'wire');
+  assert.equal(decoded.packets[1].sourceTag, 'crafted');
+  assert.equal(decoded.packets[2].abiLabel, 'aegis_lidar_shm_t (24B LE)');
+  const shmDv = new DataView(decoded.packets[2].rawBytes.buffer, decoded.packets[2].rawBytes.byteOffset, decoded.packets[2].rawBytes.byteLength);
+  assert.equal(shmDv.getBigUint64(0, true), 0x10000000an);
+  assert.equal(shmDv.getUint32(8, true), 23);
+  assert.equal(shmDv.getUint32(12, true), 180);
+  assert.equal(shmDv.getInt32(16, true), 552982);
+  assert.equal(shmDv.getUint32(20, true), 1480);
 
   // Re-extract raw AQNX EPB payloads directly from PCAPNG blocks for genuine wire-level Lua test
   const aqnxPayloads = [];
@@ -140,7 +151,7 @@ function Proto(name, desc)
   return { name = name, desc = desc, fields = {} }
 end
 ProtoField = {}
-for _, k in ipairs({"string", "uint8", "uint16", "uint32", "int32", "double"}) do
+for _, k in ipairs({"string", "uint8", "uint16", "uint32", "int32", "uint64", "double"}) do
   ProtoField[k] = function(abbr, name, base_mode, vs)
     return { abbr = abbr, name = name, type = k }
   end

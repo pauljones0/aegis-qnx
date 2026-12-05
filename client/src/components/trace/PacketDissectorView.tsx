@@ -138,8 +138,9 @@ export function PacketDissectorView({
 
   const streamPackets = useMemo(() => {
     if (!streamCenterPkt) return [];
-    const epA = streamCenterPkt.src.toLowerCase().replace(/\s*\(.*?\)/g, '');
-    const epB = streamCenterPkt.dst.toLowerCase().replace(/\s*\(.*?\)/g, '');
+    const epA = streamCenterPkt.src.toLowerCase().replace(/\s*\(.*?\)/g, '').trim();
+    const epB = streamCenterPkt.dst.toLowerCase().replace(/\s*\(.*?\)/g, '').trim();
+    if (!epA || !epB) return [streamCenterPkt];
     return packets.filter((p) => {
       const sa = p.src.toLowerCase();
       const sb = p.dst.toLowerCase();
@@ -149,13 +150,15 @@ export function PacketDissectorView({
 
   const diffRows = useMemo(() => {
     if (!diffBasePkt || !diffTargetPkt) return [];
+    const normLayer = (title: string, id: string) =>
+      `${id}:${title.replace(/\s*\(Frame #\d+\)/gi, '').replace(/\s*\[Verified Guest Wire Tap\]/gi, '')}`;
     const aFields = new Map<string, string>();
     for (const l of diffBasePkt.layers) {
-      for (const f of l.fields) aFields.set(`${l.title}:${f.name}`, f.value);
+      for (const f of l.fields) aFields.set(`${normLayer(l.title, l.id)}:${f.name}`, f.value);
     }
     const bFields = new Map<string, string>();
     for (const l of diffTargetPkt.layers) {
-      for (const f of l.fields) bFields.set(`${l.title}:${f.name}`, f.value);
+      for (const f of l.fields) bFields.set(`${normLayer(l.title, l.id)}:${f.name}`, f.value);
     }
     const keys = Array.from(new Set([...aFields.keys(), ...bFields.keys()]));
     return keys.map((k) => {
@@ -197,15 +200,16 @@ export function PacketDissectorView({
     if (selectedPacketNo !== null) {
       const idx = sortedPackets.findIndex((p) => p.no === selectedPacketNo);
       if (idx >= 0) return idx;
+      if (packets.some((p) => p.no === selectedPacketNo)) return -1;
     }
     return 0;
-  }, [sortedPackets, selectedPacketNo]);
+  }, [sortedPackets, selectedPacketNo, packets]);
 
   const selectedPacket = useMemo(() => {
     if (selectedIndex >= 0 && sortedPackets[selectedIndex]) return sortedPackets[selectedIndex];
-    if (sortedPackets.length === 0) return null;
     if (selectedPacketNo !== null) {
-      return packets.find((p) => p.no === selectedPacketNo) ?? sortedPackets[0] ?? null;
+      const exact = packets.find((p) => p.no === selectedPacketNo);
+      if (exact) return exact;
     }
     return sortedPackets[0] ?? null;
   }, [sortedPackets, selectedIndex, packets, selectedPacketNo]);
@@ -268,19 +272,44 @@ export function PacketDissectorView({
     setScrollTop(el.scrollTop);
   }, [liveTail, sortedPackets.length]);
 
-  // Reset inspection state when packet changes OR packet stream switches
+  // Reset inspection state ONLY when selected packet number changes (prevents 85ms tick loop collapse)
+  const selectedPktRef = useRef<QnxTracePacket | null>(null);
+  selectedPktRef.current = selectedPacket;
   useEffect(() => {
-    if (!selectedPacket) {
+    const pkt = selectedPktRef.current;
+    if (!pkt) {
       setActiveSlice(null);
       return;
     }
     const initLayers: Record<string, boolean> = {};
-    for (const layer of selectedPacket.layers) {
+    for (const layer of pkt.layers) {
       initLayers[layer.id] = layer.defaultOpen ?? true;
     }
     setExpandedLayers(initLayers);
-    setActiveSlice(selectedPacket.defaultSlice ?? null);
-  }, [selectedPacket?.no, packets]);
+    setActiveSlice(pkt.defaultSlice ?? null);
+  }, [selectedPacket?.no]);
+
+  // Clear Diff state if the trace shrinks/replaces packets cleanly
+  useEffect(() => {
+    if (diffBasePkt && !packets.some((p) => p.no === diffBasePkt.no)) {
+      setDiffBasePkt(null);
+      setDiffTargetPkt(null);
+    }
+  }, [packets, diffBasePkt]);
+
+  // Close open Packet Diff or Follow IPC Stream modal cleanly on Escape before workbench resize
+  useEffect(() => {
+    if (!diffTargetPkt && !streamCenterPkt) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopImmediatePropagation();
+        if (diffTargetPkt) setDiffTargetPkt(null);
+        if (streamCenterPkt) setStreamCenterPkt(null);
+      }
+    };
+    window.addEventListener('keydown', onEsc, true);
+    return () => window.removeEventListener('keydown', onEsc, true);
+  }, [diffTargetPkt, streamCenterPkt]);
 
   // Sync Crafter 40B hex from struct parameters
   const rebuildCraftHex = (
@@ -601,17 +630,31 @@ export function PacketDissectorView({
         </button>
 
         {diffBasePkt && (
-          <button
-            type="button"
-            className="pill-btn subtle active-pill"
-            onClick={() => {
-              if (selectedPacket) setDiffTargetPkt(selectedPacket);
-            }}
-            title={`Compare Diff Base #${diffBasePkt.no} against currently selected packet #${selectedPacket?.no ?? '?'}`}
-          >
-            <GitCompare size={12} />
-            <span>Diff #{diffBasePkt.no} vs #{selectedPacket?.no ?? '?'}</span>
-          </button>
+          <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="pill-btn subtle active-pill"
+              onClick={() => {
+                if (selectedPacket) setDiffTargetPkt(selectedPacket);
+              }}
+              title={`Compare Diff Base #${diffBasePkt.no} against currently selected packet #${selectedPacket?.no ?? '?'}`}
+            >
+              <GitCompare size={12} />
+              <span>Diff #{diffBasePkt.no} vs #{selectedPacket?.no ?? '?'}</span>
+            </button>
+            <button
+              type="button"
+              className="pill-btn subtle"
+              onClick={() => {
+                setDiffBasePkt(null);
+                setDiffTargetPkt(null);
+              }}
+              title="Clear Diff Base (A)"
+              aria-label="Clear Diff Base"
+            >
+              <X size={11} />
+            </button>
+          </div>
         )}
 
         {sortCol && (
@@ -907,7 +950,11 @@ export function PacketDissectorView({
                     <span>Inject into Kernel</span>
                   </button>
                   {craftError && <span className="mono err-text ws-craft-reply">{craftError}</span>}
-                  {!craftError && craftStatus && <span className="mono ok-text ws-craft-reply">{craftStatus}</span>}
+                  {!craftError && craftStatus && (
+                    <span className={`mono ws-craft-reply ${/\b(EPERM|EINVAL|ESRCH|Blocked|Denied|Error)\b/i.test(craftStatus) ? 'err-text' : 'ok-text'}`}>
+                      {craftStatus}
+                    </span>
+                  )}
                 </div>
               </div>
             ) : (
@@ -1253,6 +1300,9 @@ export function PacketDissectorView({
                     type="button"
                     className={`ws-stream-item ${isOutbound ? 'out' : 'in'} sev-${p.severity}`}
                     onClick={() => {
+                      if (filterExpr && !filteredPackets.some((fp) => fp.no === p.no)) {
+                        onFilterChange('');
+                      }
                       onSelectPacket(p);
                       setStreamCenterPkt(null);
                     }}

@@ -93,6 +93,7 @@ export interface RoadHazardSnapshotItem {
   id: number;
   laneX: number;
   relZ: number;
+  monoRelZ?: number;
   kind: string;
 }
 

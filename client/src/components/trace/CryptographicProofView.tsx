@@ -300,7 +300,7 @@ export function CryptographicProofView({
           {attachMode === 'offline' && (
             <div className="target-form-row">
               <button type="button" className="pill-btn subtle" onClick={() => void handleAttach()}>
-                Switch to Verified Offline Sandbox
+                Interactive Sandbox (Calibrated)
               </button>
             </div>
           )}

@@ -242,9 +242,7 @@ export function resolveOfflineCaptureScenario(faults: FaultChipId[]): ScenarioId
 }
 
 export function useHighwaySession(opts: HighwaySessionOptions = {}) {
-  const initialDirectScenario = Boolean(
-    opts.initialScenario && opts.initialScenario !== 'baseline_cruise',
-  );
+  const initialDirectScenario = Boolean(opts.initialScenario);
 
   const [scenario, setScenario] = useState<ScenarioId>(
     initialDirectScenario ? opts.initialScenario! : 'baseline_cruise',
@@ -294,6 +292,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const scenarioCacheRef = useRef<Map<ScenarioId, TelemetryFrame[]>>(new Map());
   const kevCacheRef = useRef<Map<ScenarioId, QnxTracePacket[]>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
+  const autoConnectedLiveRef = useRef<boolean>(false);
+  const startLiveWsRef = useRef<() => void>(() => {});
   const faultPlaybackRef = useRef<{ active: boolean; baseTick: number }>({
     active: initialDirectScenario ? true : false,
     baseTick: 0,
@@ -343,11 +343,20 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       if (res.ok) {
         const data = (await res.json()) as TargetConnectionStatus;
         setTargetStatus(data);
+        if (
+          (data.mode === 'qemu' || data.mode === 'tcp_guardian') &&
+          !wsRef.current &&
+          !initialDirectScenario &&
+          !autoConnectedLiveRef.current
+        ) {
+          autoConnectedLiveRef.current = true;
+          startLiveWsRef.current();
+        }
       }
     } catch {
       // Static mode without Node bridge
     }
-  }, []);
+  }, [initialDirectScenario]);
 
   useEffect(() => {
     void refreshTargetStatus();
@@ -478,15 +487,23 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         sb.lastCmdTick = world.tick + 1;
       }
 
-      const activeRoadHazards = (world.roadHazards ?? []).some(
+      const qnxRoadThreats = (world.roadHazards ?? []).some(
         (h) => Math.abs(h.laneX - (world.qnx.laneX ?? 0)) < 1.35 && h.relZ > 0 && h.relZ < 55,
       );
-      const anyThreat = world.hazard || activeRoadHazards;
+      const qnxCutInThreat = world.hazard && Math.abs(world.qnx.laneX ?? 0) < 1.35;
+      const qnxThreat = qnxCutInThreat || qnxRoadThreats;
+
+      const monoRoadThreats = (world.roadHazards ?? []).some((h) => {
+        const mz = h.monoRelZ ?? h.worldZ - world.mono.posM;
+        return Math.abs(h.laneX - (world.mono.laneX ?? 0)) < 1.35 && mz > 0 && mz < 55;
+      });
+      const monoCutInThreat = world.hazard && Math.abs(world.mono.laneX ?? 0) < 1.35;
+      const monoThreat = monoCutInThreat || monoRoadThreats;
 
       // QNX planner control law (or Packet Crafter authorized EOK override)
-      let qnxBrake = anyThreat ? 96 : 0;
-      let qnxTq = anyThreat ? 0 : Math.max(-40, Math.min(90, 17.5 + (25.6 - world.qnx.speedMps) * 24));
-      let aebActive = anyThreat || watchdogTripped;
+      let qnxBrake = qnxThreat ? 96 : 0;
+      let qnxTq = qnxThreat ? 0 : Math.max(-40, Math.min(90, 17.5 + (25.6 - world.qnx.speedMps) * 24));
+      let aebActive = qnxThreat || watchdogTripped;
 
       if (watchdogTripped) {
         qnxBrake = 100;
@@ -503,8 +520,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
 
       // Monolithic shared-heap behavior (collapses on injected faults or spoof overrides)
-      let monoBrk = anyThreat ? 96 : 0;
-      let monoTq = anyThreat ? 0 : Math.max(-40, Math.min(90, 17.5 + (25.6 - world.mono.speedMps) * 24));
+      let monoBrk = monoThreat ? 96 : 0;
+      let monoTq = monoThreat ? 0 : Math.max(-40, Math.min(90, 17.5 + (25.6 - world.mono.speedMps) * 24));
       if (!sb.monoAlive || sb.monoStalled) {
         monoBrk = 0;
         monoTq = 0;
@@ -521,8 +538,13 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         {
           evasiveEnabled: evasiveRef.current,
           manualInput: manualDriveRef.current,
+          qnxMotorAlive: motorAlive,
+          qnxWatchdogTripped: watchdogTripped,
         },
       );
+      const effQnxBrake = info.effectiveQnxAct?.brakePct ?? qnxBrake;
+      const effQnxTq = motorAlive ? (info.effectiveQnxAct?.torqueNm ?? qnxTq) : 0;
+      const effAebActive = aebActive || effQnxBrake >= 85;
 
       if (world.hazardTick === info.tick) {
         eventsThisTick.push({ tick: info.tick, msg: 'CUT-IN HAZARD: SUV merged 38m ahead at 4.0 m/s' });
@@ -535,7 +557,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       if (lidarAlive) {
         const scanSer = serializeAegisScan({
           tick: info.tick,
-          hazardActive: world.hazard || activeRoadHazards ? 1 : 0,
+          hazardActive: world.hazard || qnxRoadThreats ? 1 : 0,
           trackCount: info.trackCount,
           targetLane: Math.round((world.qnx.targetLaneX ?? 0) / 3.8),
           egoSpeedMps: world.qnx.speedMps,
@@ -557,14 +579,14 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       if (plannerAlive && motorAlive) {
         const mcmdSer = serializeAegisMotorCmd({
           tick: info.tick,
-          torqueCut: aebActive ? 1 : 0,
+          torqueCut: effAebActive ? 1 : 0,
           sourcePid: sb.plannerPid,
-          torqueNm: aebActive ? 0 : qnxTq,
-          regenPct: qnxTq < 0 ? 35 : 0,
-          targetSpeedMps: aebActive ? 0 : 25.6,
+          torqueNm: effAebActive ? 0 : effQnxTq,
+          regenPct: effQnxTq < 0 ? 35 : 0,
+          targetSpeedMps: effAebActive ? 0 : 25.6,
         });
         wireTaps.push({
-          op: aebActive ? 'DCMD_AEGIS_TORQUE_CUT' : 'DCMD_AEGIS_SET_TORQUE',
+          op: effAebActive ? 'DCMD_AEGIS_TORQUE_CUT' : 'DCMD_AEGIS_SET_TORQUE',
           target: '/dev/aegis/motor',
           err: 0,
           corr_id: corrBase + 2,
@@ -575,10 +597,10 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       if (plannerAlive) {
         const bcmdSer = serializeAegisCmd({
           tick: info.tick,
-          aebActive: aebActive ? 1 : 0,
+          aebActive: effAebActive ? 1 : 0,
           sourcePid: sb.plannerPid,
-          brakePct: qnxBrake,
-          motorTorqueNm: aebActive ? 0 : qnxTq,
+          brakePct: effQnxBrake,
+          motorTorqueNm: effAebActive ? 0 : effQnxTq,
           steerRad: qnxSteer,
         });
         wireTaps.push({
@@ -595,7 +617,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         scenario: faultActive ? resolveOfflineCaptureScenario(Array.from(sb.activeFaults)) : 'baseline_cruise',
         tick: info.tick,
         t_sec: info.tSec,
-        hazard: world.hazard || activeRoadHazards,
+        hazard: world.hazard || qnxRoadThreats || monoRoadThreats,
         fault_injected: faultActive,
         lead_speed_mps: info.leadSpeedMps,
         traffic: world.vehicles.map((v) => ({
@@ -610,6 +632,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           id: h.id,
           laneX: h.laneX,
           relZ: h.relZ,
+          monoRelZ: h.monoRelZ ?? h.relZ,
           kind: h.kind,
         })),
         mono_world: {
@@ -639,14 +662,14 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           brake_pct: monoBrk,
           motor_torque_nm: monoTq,
           steer_rad: 0,
-          aeb_active: anyThreat && sb.monoAlive && !sb.monoStalled && sb.monoBrakeOverride === null,
+          aeb_active: monoThreat && sb.monoAlive && !sb.monoStalled && sb.monoBrakeOverride === null,
           prio: 10,
           state: !sb.monoAlive ? 'DEAD' : sb.monoStalled ? 'STALLED' : world.mono.collided ? 'COLLIDED' : 'READY',
         },
         qnx: {
-          brake_pct: qnxBrake,
+          brake_pct: effQnxBrake,
           steer_rad: qnxSteer,
-          aeb_active: aebActive,
+          aeb_active: effAebActive,
           watchdog_tripped: watchdogTripped,
           rogue_blocks: sb.brakeBlocks,
           respawn_count: sb.lidarRestarts + sb.plannerRestarts + sb.motorRestarts,
@@ -659,11 +682,11 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           shm_hijack_blocks: sb.shmBlocks,
           shm_hijack_err: sb.shmBlocks > 0 ? 3 : 0,
           motor: {
-            torque_nm: aebActive || !motorAlive ? 0 : qnxTq,
+            torque_nm: effAebActive || !motorAlive ? 0 : effQnxTq,
             rpm: world.qnx.rpm,
             power_kw: world.qnx.powerKw,
-            regen_pct: qnxTq < 0 ? Math.min(100, Math.abs(qnxTq) * 0.4) : 0,
-            torque_cut: aebActive || !motorAlive,
+            regen_pct: effQnxTq < 0 ? Math.min(100, Math.abs(effQnxTq) * 0.4) : 0,
+            torque_cut: effAebActive || !motorAlive,
             watchdog_tripped: watchdogTripped,
             rogue_blocks: sb.motorBlocks,
             last_err: sb.motorBlocks > 0 ? 1 : 0,
@@ -741,7 +764,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         setPhase('collided');
       } else if (faultActive) {
         setPhase('panic');
-      } else if (anyThreat) {
+      } else if (qnxThreat || monoThreat) {
         setPhase('hazard');
       }
 
@@ -801,9 +824,11 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
     };
     ws.onerror = () => {
-      setStatusBanner('WebSocket unavailable — reverted to Verified Sandbox');
+      setSessionMode('interactive_sandbox');
+      setStatusBanner('WebSocket unavailable — Interactive Sandbox (Calibrated)');
     };
   }, []);
+  startLiveWsRef.current = startLiveWs;
 
   useEffect(() => {
     return () => {
@@ -844,12 +869,20 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
             setExternalPackets(null);
             setKevOverlayPackets(pkts);
             setTraceSource('fused');
-            setTraceSourceLabel(`Fused C11 + .kev (${pkts.length.toLocaleString()} raw kernel events)`);
+            setTraceSourceLabel(
+              sessionMode === 'interactive_sandbox'
+                ? `Fused: Live Sandbox Wire + Static SHA-256 (${targetSc}.kev)`
+                : `Fused C11 + .kev (${pkts.length.toLocaleString()} raw kernel events)`,
+            );
           } else {
             setKevOverlayPackets(null);
             setExternalPackets(pkts);
             setTraceSource('raw_kev');
-            setTraceSourceLabel(`Raw QNX 8.0 .kev (${pkts.length.toLocaleString()} events)`);
+            setTraceSourceLabel(
+              sessionMode === 'interactive_sandbox'
+                ? `Static SHA-256 .kev (${targetSc}.kev · ${pkts.length.toLocaleString()} events)`
+                : `Raw QNX 8.0 .kev (${pkts.length.toLocaleString()} events)`,
+            );
           }
           return pkts.length;
         }
@@ -858,7 +891,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
       return 0;
     },
-    [fetchKevPacketsForScenario],
+    [fetchKevPacketsForScenario, sessionMode],
   );
 
   useEffect(() => {
@@ -882,8 +915,13 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     if (traceSource === 'fused' && kevOverlayPackets && kevOverlayPackets.length > 0) {
       return fuseKernelAndWireTraces(dissectedIpcPackets, kevOverlayPackets);
     }
-    return externalPackets ?? dissectedIpcPackets;
-  }, [traceSource, kevOverlayPackets, externalPackets, dissectedIpcPackets]);
+    if (externalPackets) {
+      if (craftedPackets.length === 0) return externalPackets;
+      const merged = [...externalPackets, ...craftedPackets].sort((a, b) => a.tick - b.tick || (a.tUs ?? 0) - (b.tUs ?? 0));
+      return merged.map((p, idx) => ({ ...p, no: idx + 1 }));
+    }
+    return dissectedIpcPackets;
+  }, [traceSource, kevOverlayPackets, externalPackets, dissectedIpcPackets, craftedPackets]);
 
   const applyFaultsToSandbox = useCallback((faults: FaultChipId[]) => {
     const sb = sandboxRef.current;
@@ -1133,6 +1171,12 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         const dv = bytes.length >= 40 ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : null;
         const parsedVal = dv ? dv.getFloat64(16, true) : tgt === 'motor' ? (spec.torque_nm ?? 0) : (spec.brake_pct ?? 0);
         const parsedAeb = dv ? dv.getUint32(4, true) : (spec.aeb_active ?? 0);
+        const valueValid =
+          Number.isFinite(parsedVal) &&
+          (tgt === 'motor' ? parsedVal >= -250 && parsedVal <= 400 : parsedVal >= 0 && parsedVal <= 100);
+        if (!valueValid) {
+          return `Executed EINVAL: invalid or out-of-range ${tgt} payload value (${String(parsedVal)}; motor [-250..400], brake [0..100])`;
+        }
 
         if (authorized) {
           if (tgt === 'motor') {
@@ -1199,7 +1243,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         setPlaying(true);
         setStatusBanner(craftedPkt.info);
         return authorized
-          ? `Executed EOK (Authorized): uid=${uid} holds aegis/${tgt}_write — appended packet & drove EV (${parsedVal.toFixed(1)})`
+          ? `Executed EOK (Authorized): uid=${uid} holds aegis/${tgt}_write — appended packet & ${tgt === 'motor' && parsedAeb ? 'held 0.0 N*m (torque cut)' : `drove EV (${parsedVal.toFixed(1)})`}`
           : `Executed EPERM (Blocked on QNX, Spoofed Mono): uid=${uid} lacks aegis/${tgt}_write — appended rejected packet`;
       }
 
@@ -1319,6 +1363,16 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       if (cfg.mode === 'trace_file') {
         return targetStatus;
       }
+      if (IS_STATIC_PAGES) {
+        if (cfg.mode === 'offline') {
+          const st: TargetConnectionStatus = { ...targetStatus, mode: 'offline', error: null };
+          setTargetStatus(st);
+          setSessionMode('interactive_sandbox');
+          setStatusBanner('Interactive Sandbox · Calibrated from QNX 8.0 Captures');
+          return st;
+        }
+        throw new Error('Static GitHub Pages build — run "npm run live" locally to attach a live QNX 8.0 target.');
+      }
       setStatusBanner(`Connecting to ${cfg.mode} (${cfg.host ?? '127.0.0.1'})…`);
       const res = await fetch('/api/target/connect', {
         method: 'POST',
@@ -1331,20 +1385,26 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
       setTargetStatus(data);
       if (data.mode === 'qemu' || data.mode === 'tcp_guardian') {
+        autoConnectedLiveRef.current = true;
         startLiveWs();
       } else if (data.mode === 'offline') {
+        autoConnectedLiveRef.current = false;
         wsRef.current?.close();
         setSessionMode('interactive_sandbox');
         setStatusBanner('Interactive Sandbox · Calibrated from QNX 8.0 Captures');
       } else {
-        setStatusBanner(`Attached to ${data.mode} @ ${data.host}:${data.port}`);
+        setSessionMode('live_qnx');
+        setStatusBanner(`Live QNX 8.0 Target (${data.mode}) @ ${data.host}:${data.port}`);
       }
       return data;
     },
-    [startLiveWs],
+    [startLiveWs, targetStatus],
   );
 
   const pullLiveKev = useCallback(async (seconds = 2) => {
+    if (IS_STATIC_PAGES) {
+      throw new Error('Static GitHub Pages build — run "npm run live" locally or drop a local .kev file.');
+    }
     setTraceLoading(true);
     try {
       const res = await fetch('/api/target/pull-kev', {

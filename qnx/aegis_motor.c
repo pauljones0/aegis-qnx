@@ -223,12 +223,6 @@ static int motor_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o
     void *data = _DEVCTL_DATA(msg->i);
 
     if (dcmd == DCMD_AEGIS_SET_TORQUE || dcmd == DCMD_AEGIS_TORQUE_CUT) {
-        if (!check_devctl_in_bytes(ctp, msg, sizeof(aegis_motor_cmd_t))) {
-            return EINVAL;
-        }
-        aegis_motor_cmd_t cmd;
-        memcpy(&cmd, data, sizeof(cmd));
-
         uid_t caller_uid = (uid_t)-1;
         pid_t caller_pid = -1;
         if (!caller_has_ability(ctp, ocb, g_motor_write_ability, &caller_uid, &caller_pid)) {
@@ -238,15 +232,21 @@ static int motor_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o
             g_last_err = EPERM;
             if (g_slog != NULL) {
                 slog2f(g_slog, 0, SLOG2_WARNING,
-                       "EPERM kernel ability '%s' denied for pid=%d uid=%u (cmd_torque=%.1f)",
-                       AEGIS_ABILITY_MOTOR_WRITE, (int)caller_pid, (unsigned)caller_uid, cmd.torque_nm);
+                       "EPERM kernel ability '%s' denied for pid=%d uid=%u",
+                       AEGIS_ABILITY_MOTOR_WRITE, (int)caller_pid, (unsigned)caller_uid);
             }
             (void)trace_logi(AEGIS_TRACE_EV_EPERM, (unsigned)caller_uid, (unsigned)caller_pid);
             return EPERM;
         }
+        if (!check_devctl_in_bytes(ctp, msg, sizeof(aegis_motor_cmd_t))) {
+            return EINVAL;
+        }
+        aegis_motor_cmd_t cmd;
+        memcpy(&cmd, data, sizeof(cmd));
 
         if (!aegis_isfinite(cmd.torque_nm) || cmd.torque_nm < -250.0 || cmd.torque_nm > 400.0 ||
-            !aegis_isfinite(cmd.regen_pct) || cmd.regen_pct < 0.0 || cmd.regen_pct > 100.0) {
+            !aegis_isfinite(cmd.regen_pct) || cmd.regen_pct < 0.0 || cmd.regen_pct > 100.0 ||
+            cmd.tick >= (UINT32_MAX - 1024u)) {
             return EINVAL;
         }
 
@@ -315,7 +315,6 @@ static int motor_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o
             return _RESMGR_NOREPLY;
         }
 
-        g_wait_req = req;
         aegis_motor_status_t resp;
         fill_status(&resp);
         memset(&msg->o, 0, sizeof(msg->o));
