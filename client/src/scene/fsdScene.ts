@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { TrafficSnapshotItem } from '../types';
+import type { RoadHazardSnapshotItem, TrafficSnapshotItem } from '../types';
 import type { StudioTheme } from './studioRenderer';
 import { createContactShadowTexture } from './studioRenderer';
 import {
@@ -11,7 +11,7 @@ import {
   type HazardVehicleRig,
 } from './vehicleFactory';
 import { HighwayWorld } from './highwayWorld';
-import { FsdOverlays } from './fsdOverlays';
+import { FsdOverlays, type LidarObstacleBox } from './fsdOverlays';
 
 export type CameraPreset = 'chase' | 'topdown' | 'side' | 'studio';
 
@@ -20,12 +20,14 @@ export interface LaneVisualState {
   speedMps: number;
   obstacleDistM: number;
   posM: number;
+  laneX?: number;
   steerRad: number;
   brakePct: number;
   aebActive: boolean;
   collided: boolean;
   alive: boolean;
   lidarAlive: boolean;
+  lidarCloudVisible?: boolean;
   watchdogTripped: boolean;
   respawnCount: number;
   tick: number;
@@ -33,6 +35,7 @@ export interface LaneVisualState {
   motorTorqueNm?: number;
   motorCut?: boolean;
   traffic?: TrafficSnapshotItem[];
+  roadHazards?: RoadHazardSnapshotItem[];
   staticScrub?: boolean;
   inspectTarget?: 'ego' | 'suv' | null;
   inspectView?: 'rear-left' | 'front-right';
@@ -60,6 +63,7 @@ export class FsdLaneWorld {
 
   private ego: EgoVehicleRig | null = null;
   private hazardSuv: HazardVehicleRig | null = null;
+  private readonly roadHazardPool: THREE.Group[] = [];
   private readonly ambientTraffic: Array<{
     rig: AmbientVehicleRig;
     laneX: number;
@@ -130,6 +134,31 @@ export class FsdLaneWorld {
     });
 
     this.applyThemeToVehicles();
+
+    // Pre-allocate 8 compact orange reflective road-hazard cones/barriers
+    const coneGeo = new THREE.ConeGeometry(0.38, 0.92, 12);
+    const baseGeo = new THREE.BoxGeometry(0.84, 0.08, 0.84);
+    const ringGeo = new THREE.CylinderGeometry(0.22, 0.27, 0.22, 12);
+    const coneMat = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0x9a3412, emissiveIntensity: 0.45, roughness: 0.35 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0xffffff, emissiveIntensity: 0.35, roughness: 0.25 });
+    const baseMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 });
+    for (let i = 0; i < 8; i += 1) {
+      const grp = new THREE.Group();
+      const b = new THREE.Mesh(baseGeo, baseMat);
+      b.position.y = 0.04;
+      const c = new THREE.Mesh(coneGeo, coneMat);
+      c.position.y = 0.50;
+      const s = new THREE.Mesh(ringGeo, stripeMat);
+      s.position.y = 0.56;
+      grp.add(b, c, s);
+      grp.visible = false;
+      this.scene.add(grp);
+      this.roadHazardPool.push(grp);
+    }
+  }
+
+  getEgoGroup(): THREE.Group | null {
+    return this.ego?.group ?? null;
   }
 
   setEnvironmentMap(tex: THREE.Texture): void {
@@ -215,6 +244,7 @@ export class FsdLaneWorld {
     this.prevRespawns = state.respawnCount;
     this.prevTick = state.tick;
 
+    const egoX = state.laneX ?? 0;
     const tq = state.motorTorqueNm ?? 0;
     const egoPitch =
       state.brakePct > 8
@@ -224,8 +254,8 @@ export class FsdLaneWorld {
           : 0;
     if (this.ego) {
       this.ego.group.visible = true;
-      this.ego.group.position.set(0, 0, 0);
-      this.ego.group.rotation.set(egoPitch, state.steerRad * 0.35, -state.steerRad * 0.12);
+      this.ego.group.position.set(egoX, 0, 0);
+      this.ego.group.rotation.set(egoPitch, state.steerRad * 0.85, -state.steerRad * 0.14);
 
       const braking = state.brakePct > 5;
       const brakeFrac = Math.min(1, state.brakePct / 100);
@@ -320,6 +350,35 @@ export class FsdLaneWorld {
       this.hazardSuv.perceptionSkirtMat.uniforms.uOpacity.value = state.collided ? 0.50 : state.hazard ? 0.34 : 0.18;
     }
 
+    const lidarObs: LidarObstacleBox[] = [];
+    if (this.hazardSuv && this.hazardSuv.group.visible) {
+      lidarObs.push({ x: hazardX, z: hazardZ, hw: 1.08, hl: 2.35, h: 1.85 });
+    }
+    for (const ac of this.ambientTraffic) {
+      if (ac.rig.group.visible) {
+        lidarObs.push({
+          x: ac.rig.group.position.x,
+          z: ac.rig.group.position.z,
+          hw: 1.0,
+          hl: 2.3,
+          h: 1.65,
+        });
+      }
+    }
+    const hazardsList = state.roadHazards ?? [];
+    for (let i = 0; i < this.roadHazardPool.length; i += 1) {
+      const grp = this.roadHazardPool[i];
+      const hz = hazardsList[i];
+      if (!hz) {
+        grp.visible = false;
+        continue;
+      }
+      const hzZ = 4.94 + hz.relZ * 0.72;
+      grp.visible = true;
+      grp.position.set(hz.laneX, 0, hzZ);
+      lidarObs.push({ x: hz.laneX, z: hzZ, hw: 0.62, hl: 0.62, h: 1.1 });
+    }
+
     this.overlays.updateCorridor(
       state.steerRad,
       state.obstacleDistM,
@@ -329,10 +388,18 @@ export class FsdLaneWorld {
       state.watchdogTripped,
       state.posM,
       state.hazard,
+      egoX,
     );
     this.overlays.updateCutInRibbon(state.tick, hazardZ, nowSec);
     this.overlays.updateCrashRipple(state.collided, nowSec);
     this.overlays.updatePerceptionRipples(state.lidarAlive, hazardX, hazardZ, nowSec, this.respawnFlash);
+    this.overlays.updateLidarPointCloud(
+      this.isQnx && state.lidarCloudVisible !== false && !inspect,
+      state.lidarAlive,
+      egoX,
+      lidarObs,
+      nowSec,
+    );
   }
 
   private updateInspectEgo(view: 'rear-left' | 'front-right', nowSec: number): void {

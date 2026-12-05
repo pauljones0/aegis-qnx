@@ -47,10 +47,12 @@ interface QnxKernelTraceWorkbenchProps {
   stagedFaults: FaultChipId[];
   draggingFault: FaultChipId | null;
   targetStatus: TargetConnectionStatus;
-  traceSource: 'live_ipc' | 'raw_kev' | 'uploaded_trace';
+  traceSource: 'fused' | 'live_ipc' | 'raw_kev' | 'uploaded_trace';
   traceSourceLabel: string;
   traceLoading: boolean;
+  brushedRange?: [number, number] | null;
   onStartSplitterDrag?: (clientY: number) => void;
+  onBrushTickRange?: (range: [number, number] | null) => void;
   onLayoutChange: (layout: TraceLayoutMode) => void;
   onViewChange: (view: TraceViewId) => void;
   onSelectPacket: (pkt: QnxTracePacket) => void;
@@ -63,7 +65,7 @@ interface QnxKernelTraceWorkbenchProps {
   onClearStage: () => void;
   onTriggerFaults: (faults: FaultChipId[], labelOverride?: string) => Promise<void>;
   onInjectCommand: (spec: InjectedCommandSpec) => Promise<string>;
-  onSwitchTraceSource: (kind: 'live_ipc' | 'raw_kev') => Promise<void>;
+  onSwitchTraceSource: (kind: 'fused' | 'live_ipc' | 'raw_kev') => Promise<void>;
   onConnectTarget: (opts: {
     mode: TargetConnectionMode;
     host?: string;
@@ -94,7 +96,9 @@ export function QnxKernelTraceWorkbench({
   traceSource,
   traceSourceLabel,
   traceLoading,
+  brushedRange,
   onStartSplitterDrag,
+  onBrushTickRange,
   onLayoutChange,
   onViewChange,
   onSelectPacket,
@@ -342,7 +346,9 @@ export function QnxKernelTraceWorkbench({
             frames={frames}
             frame={frame}
             currentIndex={currentIndex}
+            brushedRange={brushedRange}
             onSeek={onSeek}
+            onBrushTickRange={onBrushTickRange}
           />
         ) : (
           <CryptographicProofView

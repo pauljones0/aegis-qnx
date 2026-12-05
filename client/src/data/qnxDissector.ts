@@ -64,6 +64,8 @@ export interface QnxTracePacket {
   kevEvent?: number;
   cpu?: number;
   dcmd?: number;
+  sourceTag?: 'wire' | 'kev' | 'crafted' | 'derived';
+  corrId?: number;
   editableKind?: 'brake_cmd' | 'motor_cmd';
   editableValues?: {
     target: 'brake' | 'motor';
@@ -173,6 +175,182 @@ function findMatchingSlogLines(index: EvidenceIndex, pids: number[], keywords: s
 }
 
 // Exact x86-64 little-endian 8-byte aligned serializers matching qnx/aegis_proto.h
+
+// Decodes raw C11 wire bytes (x86-64 LE qnx/aegis_proto.h) into clickable field slices
+export function decodeWireTapPayload(
+  op: string,
+  bytes: Uint8Array,
+): { abiLabel: string; fields: StructFieldSlice[]; defaultSlice: { offset: number; length: number; name: string }; dcmd?: number } {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const up = op.toUpperCase();
+
+  if (up.includes('GET_LIDAR_SHM') && bytes.length >= 24) {
+    const handle = dv.getUint32(0, true);
+    const rayCount = dv.getUint32(4, true);
+    const byteLen = dv.getUint32(8, true);
+    const targetPid = dv.getInt32(12, true);
+    const tick = dv.getUint32(16, true);
+    const flags = dv.getUint32(20, true);
+    return {
+      abiLabel: 'C11 ABI Wire (aegis_lidar_shm_t · 24B LE)',
+      dcmd: 0x400408,
+      defaultSlice: { offset: 0, length: 4, name: 'shm_handle' },
+      fields: [
+        { name: 'handle', cType: 'shm_handle_t', value: `0x${handle.toString(16)}`, offset: 0, length: 4 },
+        { name: 'ray_count', cType: 'uint32_t', value: `${rayCount} rays`, offset: 4, length: 4 },
+        { name: 'byte_len', cType: 'uint32_t', value: `${byteLen} B`, offset: 8, length: 4 },
+        { name: 'target_pid', cType: 'pid_t', value: String(targetPid), offset: 12, length: 4 },
+        { name: 'tick', cType: 'uint32_t', value: String(tick), offset: 16, length: 4 },
+        { name: 'flags', cType: 'uint32_t', value: `0x${flags.toString(16)}`, offset: 20, length: 4 },
+      ],
+    };
+  }
+
+  if ((up.includes('SET_SCAN') || up.includes('WAIT_SCAN')) && bytes.length >= 72) {
+    const tick = dv.getUint32(0, true);
+    const hazard = dv.getUint32(4, true);
+    const trackCount = dv.getUint32(8, true);
+    const targetLane = dv.getInt32(12, true);
+    const egoSpeed = dv.getFloat64(16, true);
+    const obsDist = dv.getFloat64(24, true);
+    const obsRel = dv.getFloat64(32, true);
+    const laneOff = dv.getFloat64(40, true);
+    const tgtSpeed = dv.getFloat64(48, true);
+    const adjL = dv.getFloat64(56, true);
+    const adjR = dv.getFloat64(64, true);
+    return {
+      abiLabel: 'C11 ABI Wire (aegis_scan_t · 72B LE)',
+      dcmd: 0x400401,
+      defaultSlice: { offset: 24, length: 8, name: 'obstacle_dist_m' },
+      fields: [
+        { name: 'tick', cType: 'uint32_t', value: String(tick), offset: 0, length: 4 },
+        { name: 'hazard_active', cType: 'uint32_t', value: `${hazard} (${hazard ? 'HAZARD' : 'CLEAR'})`, offset: 4, length: 4 },
+        { name: 'track_count', cType: 'uint32_t', value: `${trackCount} objects`, offset: 8, length: 4 },
+        { name: 'target_lane', cType: 'int32_t', value: String(targetLane), offset: 12, length: 4 },
+        { name: 'ego_speed_mps', cType: 'double', value: `${egoSpeed.toFixed(3)} m/s`, offset: 16, length: 8 },
+        { name: 'obstacle_dist_m', cType: 'double', value: `${obsDist.toFixed(3)} m`, offset: 24, length: 8 },
+        { name: 'obstacle_rel_mps', cType: 'double', value: `${obsRel.toFixed(3)} m/s`, offset: 32, length: 8 },
+        { name: 'lane_offset_m', cType: 'double', value: `${laneOff.toFixed(4)} m`, offset: 40, length: 8 },
+        { name: 'target_speed_mps', cType: 'double', value: `${tgtSpeed.toFixed(2)} m/s`, offset: 48, length: 8 },
+        { name: 'adj_left_dist_m', cType: 'double', value: `${adjL.toFixed(2)} m`, offset: 56, length: 8 },
+        { name: 'adj_right_dist_m', cType: 'double', value: `${adjR.toFixed(2)} m`, offset: 64, length: 8 },
+      ],
+    };
+  }
+
+  if ((up.includes('SET_TORQUE') || up.includes('TORQUE_CUT')) && bytes.length >= 40) {
+    const tick = dv.getUint32(0, true);
+    const torqueCut = dv.getUint32(4, true);
+    const sourcePid = dv.getInt32(8, true);
+    const mode = dv.getUint32(12, true);
+    const torqueNm = dv.getFloat64(16, true);
+    const regenPct = dv.getFloat64(24, true);
+    const tgtSpeed = dv.getFloat64(32, true);
+    return {
+      abiLabel: 'C11 ABI Wire (aegis_motor_cmd_t · 40B LE)',
+      dcmd: torqueCut ? 0x400406 : 0x400405,
+      defaultSlice: { offset: 16, length: 8, name: 'torque_nm' },
+      fields: [
+        { name: 'tick', cType: 'uint32_t', value: String(tick), offset: 0, length: 4 },
+        { name: 'torque_cut', cType: 'uint32_t', value: `${torqueCut} (${torqueCut ? 'CUT' : 'ALLOW'})`, offset: 4, length: 4 },
+        { name: 'source_pid', cType: 'int32_t', value: String(sourcePid), offset: 8, length: 4 },
+        { name: 'mode', cType: 'uint32_t', value: mode === 2 ? '2 (AEB_CUT)' : mode === 1 ? '1 (REGEN)' : '0 (TRACTION)', offset: 12, length: 4 },
+        { name: 'torque_nm', cType: 'double', value: `${torqueNm.toFixed(1)} N*m`, offset: 16, length: 8 },
+        { name: 'regen_pct', cType: 'double', value: `${regenPct.toFixed(1)}%`, offset: 24, length: 8 },
+        { name: 'target_speed_mps', cType: 'double', value: `${tgtSpeed.toFixed(2)} m/s`, offset: 32, length: 8 },
+      ],
+    };
+  }
+
+  if (up.includes('SET_CMD') && bytes.length >= 40) {
+    const tick = dv.getUint32(0, true);
+    const aebActive = dv.getUint32(4, true);
+    const sourcePid = dv.getInt32(8, true);
+    const flags = dv.getUint32(12, true);
+    const brakePct = dv.getFloat64(16, true);
+    const torqueNm = dv.getFloat64(24, true);
+    const steerRad = dv.getFloat64(32, true);
+    return {
+      abiLabel: 'C11 ABI Wire (aegis_cmd_t · 40B LE)',
+      dcmd: 0x400403,
+      defaultSlice: { offset: 16, length: 8, name: 'brake_pct' },
+      fields: [
+        { name: 'tick', cType: 'uint32_t', value: String(tick), offset: 0, length: 4 },
+        { name: 'aeb_active', cType: 'uint32_t', value: `${aebActive} (${aebActive ? 'ARMED' : 'OFF'})`, offset: 4, length: 4 },
+        { name: 'source_pid', cType: 'int32_t', value: String(sourcePid), offset: 8, length: 4 },
+        { name: 'flags', cType: 'uint32_t', value: `0x${flags.toString(16).padStart(8, '0')}`, offset: 12, length: 4 },
+        { name: 'brake_pct', cType: 'double', value: `${brakePct.toFixed(1)}%`, offset: 16, length: 8 },
+        { name: 'motor_torque_nm', cType: 'double', value: `${torqueNm.toFixed(1)} N*m`, offset: 24, length: 8 },
+        { name: 'steer_rad', cType: 'double', value: `${steerRad.toFixed(4)} rad`, offset: 32, length: 8 },
+      ],
+    };
+  }
+
+  if (up.includes('WAIT_MOTOR_STATUS') && bytes.length >= 72) {
+    const curTick = dv.getUint32(0, true);
+    const lastCmd = dv.getUint32(4, true);
+    const cut = dv.getUint32(8, true);
+    const wd = dv.getUint32(12, true);
+    const blocks = dv.getUint32(16, true);
+    const lastErr = dv.getInt32(20, true);
+    const pid = dv.getInt32(24, true);
+    const deniedUid = dv.getUint32(28, true);
+    const torqueNm = dv.getFloat64(40, true);
+    const rpm = dv.getFloat64(48, true);
+    const kw = dv.getFloat64(56, true);
+    const regen = dv.getFloat64(64, true);
+    return {
+      abiLabel: 'C11 ABI Wire (aegis_motor_status_t · 72B LE)',
+      dcmd: 0x400407,
+      defaultSlice: { offset: 40, length: 8, name: 'torque_nm' },
+      fields: [
+        { name: 'current_tick', cType: 'uint32_t', value: String(curTick), offset: 0, length: 4 },
+        { name: 'last_cmd_tick', cType: 'uint32_t', value: String(lastCmd), offset: 4, length: 4 },
+        { name: 'torque_cut', cType: 'uint32_t', value: String(cut), offset: 8, length: 4 },
+        { name: 'watchdog_tripped', cType: 'uint32_t', value: String(wd), offset: 12, length: 4 },
+        { name: 'rogue_blocks', cType: 'uint32_t', value: String(blocks), offset: 16, length: 4 },
+        { name: 'last_err', cType: 'int32_t', value: lastErr === 1 ? '1 (EPERM)' : String(lastErr), offset: 20, length: 4 },
+        { name: 'pid / denied_uid', cType: 'int32_t / uid_t', value: `pid=${pid} denied_uid=${deniedUid}`, offset: 24, length: 8 },
+        { name: 'torque_nm', cType: 'double', value: `${torqueNm.toFixed(1)} N*m`, offset: 40, length: 8 },
+        { name: 'rpm', cType: 'double', value: `${rpm.toFixed(0)} RPM`, offset: 48, length: 8 },
+        { name: 'power_kw', cType: 'double', value: `${kw.toFixed(2)} kW`, offset: 56, length: 8 },
+        { name: 'regen_pct', cType: 'double', value: `${regen.toFixed(1)}%`, offset: 64, length: 8 },
+      ],
+    };
+  }
+
+  if (up.includes('WAIT_STATUS') && bytes.length >= 64) {
+    const curTick = dv.getUint32(0, true);
+    const lastCmd = dv.getUint32(8, true);
+    const aeb = dv.getUint32(12, true);
+    const wd = dv.getUint32(16, true);
+    const blocks = dv.getUint32(20, true);
+    const lastErr = dv.getInt32(24, true);
+    const brakePct = dv.getFloat64(48, true);
+    const steerRad = dv.getFloat64(56, true);
+    return {
+      abiLabel: 'C11 ABI Wire (aegis_actuator_status_t · 64B LE)',
+      dcmd: 0x400404,
+      defaultSlice: { offset: 48, length: 8, name: 'brake_pct' },
+      fields: [
+        { name: 'current_tick', cType: 'uint32_t', value: String(curTick), offset: 0, length: 4 },
+        { name: 'last_cmd_tick', cType: 'uint32_t', value: String(lastCmd), offset: 8, length: 4 },
+        { name: 'aeb_active', cType: 'uint32_t', value: `${aeb}`, offset: 12, length: 4 },
+        { name: 'watchdog_tripped', cType: 'uint32_t', value: `${wd}`, offset: 16, length: 4 },
+        { name: 'rogue_blocks', cType: 'uint32_t', value: String(blocks), offset: 20, length: 4 },
+        { name: 'last_err', cType: 'int32_t', value: lastErr === 1 ? '1 (EPERM)' : String(lastErr), offset: 24, length: 4 },
+        { name: 'brake_pct', cType: 'double', value: `${brakePct.toFixed(1)}%`, offset: 48, length: 8 },
+        { name: 'steer_rad', cType: 'double', value: `${steerRad.toFixed(4)} rad`, offset: 56, length: 8 },
+      ],
+    };
+  }
+
+  return {
+    abiLabel: `Live Kernel Wire Tap (${bytes.length}B LE)`,
+    defaultSlice: { offset: 0, length: Math.min(8, bytes.length), name: 'wire_header' },
+    fields: [{ name: 'hex', cType: 'uint8_t[]', value: bytesToHexString(bytes.subarray(0, 32)), offset: 0, length: Math.min(16, bytes.length) }],
+  };
+}
 
 // aegis_scan_t (72 bytes)
 export function serializeAegisScan(params: {
@@ -500,7 +678,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
     const tUs = packets.length === 0 ? rawUs : Math.max(prevUs + 4, rawUs);
     const deltaUs = packets.length === 0 ? 0 : tUs - prevUs;
     prevUs = tUs;
-    packets.push({ no: seq++, tUs, deltaUs, ...partial });
+    packets.push({ sourceTag: 'derived', no: seq++, tUs, deltaUs, ...partial });
   };
 
   const makeFrameMetaLayer = (frame: TelemetryFrame, abiDesc: string): DissectionLayer => ({
@@ -692,6 +870,42 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
             ],
           });
         }
+        continue;
+      }
+
+      if (msg.startsWith('KERNEL SHM DENY')) {
+        const rec = serializeUtf8Record(msg);
+        pushPkt({
+          frameIndex: i,
+          tick: f.tick,
+          tSec: f.t_sec,
+          tUs: baseUs + 52,
+          arch: 'qnx',
+          proto: 'SEC',
+          severity: 'crit',
+          sourceTag: 'derived',
+          src: 'aegis-infotainment',
+          srcPid: infotainment.pid,
+          srcUid: infotainment.uid ?? 200,
+          srcPrio: infotainment.prio,
+          dst: 'procnto-8.0 (shm_open_handle)',
+          dstPid: 1,
+          op: 'AEGIS_SHM_HIJACK_DENIED',
+          errCode: 'ESRCH',
+          sigNum: 0,
+          abilityName: 'shm_open_handle',
+          abilityMask: 'PID_SCOPED',
+          len: rec.bytes.length,
+          info: msg,
+          rawBytes: rec.bytes,
+          abiLabel: 'QNX 8.0 SHM Object Access Denial (errno=3 ESRCH)',
+          defaultSlice: { offset: 0, length: rec.bytes.length, name: 'event_record' },
+          layers: [
+            makeFrameMetaLayer(f, 'Zero-Copy SHM Handle Security Boundary'),
+            buildCredentialLayer(index, 'aegis-infotainment', infotainment.pid, infotainment.uid ?? 200, infotainment.prio, infotainment.real_prio, infotainment.state, 'shm_open_handle'),
+            { id: 'payload', title: 'Kernel Rejection Detail', defaultOpen: true, fields: rec.fields },
+          ],
+        });
         continue;
       }
 
@@ -1086,16 +1300,19 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       });
     }
 
-    // 3. Scheduler transitions (including aegis-motor!)
+    // 3. Scheduler transitions (including aegis-motor & SCHED_SPORADIC 10 -> 2 demotion)
     if (prev) {
       const procKeys = ['brake', 'motor', 'lidar', 'planner', 'infotainment'] as const;
       for (const key of procKeys) {
         const curP = f.qnx.procs[key];
         const prevP = prev.qnx.procs[key];
         if (!curP || !prevP) continue;
-        if (curP.state !== prevP.state) {
+        if (curP.state !== prevP.state || curP.prio !== prevP.prio) {
           const binName = `aegis-${key}`;
-          const rec = serializeUtf8Record(`DCMD_PROC_TIDSTATUS ${binName} pid=${curP.pid} ${prevP.state}->${curP.state} prio=${curP.prio}`);
+          const isSporadicDrop = curP.prio !== prevP.prio;
+          const rec = serializeUtf8Record(
+            `DCMD_PROC_TIDSTATUS ${binName} pid=${curP.pid} ${prevP.state}->${curP.state} prio=${prevP.prio}->${curP.prio} policy=${curP.sched_policy ?? 'FIFO'}`,
+          );
           pushPkt({
             frameIndex: i,
             tick: f.tick,
@@ -1103,20 +1320,22 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
             tUs: baseUs + 190,
             arch: 'qnx',
             proto: 'SCHED',
-            severity: 'nominal',
+            severity: isSporadicDrop ? 'allow' : 'nominal',
             src: 'aegis-guardian',
             srcPid: guardianPid,
             srcUid: 0,
             srcPrio: 20,
             dst: `/proc/${curP.pid}/as`,
             dstPid: curP.pid,
-            op: `DCMD_PROC_TIDSTATUS (${curP.state})`,
+            op: isSporadicDrop ? `SCHED_SPORADIC (${prevP.prio}->${curP.prio}s)` : `DCMD_PROC_TIDSTATUS (${curP.state})`,
             errCode: 'EOK',
             sigNum: curP.last_signal,
-            abilityName: 'Fixed-Priority Scheduler',
-            abilityMask: `p${curP.prio}`,
+            abilityName: curP.sched_policy === 'SPORADIC' ? 'SCHED_SPORADIC (8ms/50ms)' : 'Fixed-Priority Scheduler',
+            abilityMask: `p${curP.prio}${curP.sched_policy === 'SPORADIC' ? 's' : 'f'}`,
             len: rec.bytes.length,
-            info: `${binName} (u${curP.uid ?? 100}, p${curP.prio}) transitioned ${prevP.state} -> ${curP.state}`,
+            info: isSporadicDrop
+              ? `${binName} (u${curP.uid ?? 200}) budget exhausted -> SCHED_SPORADIC prio ${prevP.prio} -> ${curP.prio} (${curP.secpol_type ?? 'aegis_ivi_t'})`
+              : `${binName} (u${curP.uid ?? 100}, p${curP.prio}) transitioned ${prevP.state} -> ${curP.state}`,
             rawBytes: rec.bytes,
             abiLabel: 'DCMD_PROC_TIDSTATUS Audit',
             defaultSlice: { offset: 0, length: rec.bytes.length, name: 'event_record' },
@@ -1130,59 +1349,71 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       }
     }
 
-    // 4. Live QNX wire_taps if guardian emitted raw wire captures on this tick
+    // 4. Real QNX C11 wire_taps captured directly inside QEMU resmgr / devctl path
+    const capturedWireOps = new Set<string>();
+    let tapIdx = 0;
     for (const tap of f.wire_taps ?? []) {
       const raw = hexStringToBytes(tap.hex);
-      const isErr = tap.err === 1;
+      const isErr = tap.err !== 0;
+      capturedWireOps.add(tap.op.toUpperCase());
+      const decoded = decodeWireTapPayload(tap.op, raw);
+      const isCrafted = tap.op.includes('CRAFTED');
+      const isRoguedev = isErr || isCrafted;
+      const errLabel = tap.err === 1 ? 'EPERM' : tap.err === 3 ? 'ESRCH' : tap.err === 0 ? 'EOK' : `ERR_${tap.err}`;
       pushPkt({
         frameIndex: i,
         tick: f.tick,
         tSec: f.t_sec,
-        tUs: baseUs + 220,
+        tUs: baseUs + 220 + tapIdx * 24,
         arch: 'qnx',
-        proto: isErr ? 'ABILITY' : 'RESMGR',
-        severity: isErr ? 'crit' : 'nominal',
-        src: tap.op.includes('CRAFTED') ? 'aegis-infotainment' : 'aegis-guardian',
-        srcPid: tap.op.includes('CRAFTED') ? infotainment.pid : guardianPid,
-        srcUid: tap.op.includes('CRAFTED') ? (infotainment.uid ?? 200) : 0,
-        srcPrio: tap.op.includes('CRAFTED') ? infotainment.prio : 20,
+        proto: tap.err === 3 ? 'SEC' : isErr ? 'ABILITY' : 'RESMGR',
+        severity: isErr ? 'crit' : tap.op.includes('TORQUE_CUT') || (tap.op.includes('SET_CMD') && f.qnx.aeb_active) ? 'allow' : 'nominal',
+        sourceTag: isCrafted ? 'crafted' : 'wire',
+        corrId: tap.corr_id,
+        src: isRoguedev ? 'aegis-infotainment' : tap.op.includes('SET_SCAN') || tap.op.includes('WAIT_') ? (tap.op.includes('WAIT_MOTOR') ? '/dev/aegis/motor' : tap.op.includes('WAIT_STATUS') ? '/dev/aegis/actuator' : 'aegis-guardian') : 'aegis-planner',
+        srcPid: isRoguedev ? infotainment.pid : tap.op.includes('WAIT_MOTOR') ? motor.pid : tap.op.includes('WAIT_STATUS') ? brake.pid : tap.op.includes('SET_SCAN') ? guardianPid : planner.pid,
+        srcUid: isRoguedev ? (infotainment.uid ?? 200) : tap.op.includes('SET_SCAN') ? 0 : (planner.uid ?? 102),
+        srcPrio: isRoguedev ? infotainment.prio : tap.op.includes('SET_SCAN') ? 20 : planner.prio,
         dst: tap.target,
-        dstPid: tap.target.includes('motor') ? motor.pid : tap.target.includes('lidar') ? lidar.pid : brake.pid,
+        dstPid: tap.target.includes('motor') ? motor.pid : tap.target.includes('lidar') ? lidar.pid : tap.target.includes('guardian') ? guardianPid : brake.pid,
         op: tap.op,
-        errCode: tap.err === 1 ? 'EPERM' : tap.err === 0 ? 'EOK' : `ERR_${tap.err}`,
+        dcmd: decoded.dcmd,
+        errCode: errLabel,
         sigNum: 0,
-        abilityName: tap.target.includes('motor') ? 'aegis/motor_write' : 'aegis/brake_write',
-        abilityMask: isErr ? 'DENIED' : 'WIRE_TAP',
+        abilityName: tap.target.includes('motor') ? 'aegis/motor_write' : tap.target.includes('lidar') ? 'aegis/lidar_read' : 'aegis/brake_write',
+        abilityMask: isErr ? 'DENIED' : tap.corr_id ? `CORR#${tap.corr_id}` : 'WIRE_TAP',
         len: raw.length,
-        info: `Kernel tap ${tap.op} -> ${tap.target} err=${tap.err === 1 ? 'EPERM' : 'EOK'} (${raw.length}B)`,
+        info: `[WIRE${tap.corr_id ? ` corr=${tap.corr_id}` : ''}] ${tap.op} -> ${tap.target} (${errLabel}, ${raw.length}B)`,
         rawBytes: raw,
-        abiLabel: `Live Kernel Wire Tap (${raw.length}B LE)`,
+        abiLabel: decoded.abiLabel,
         editableKind:
           tap.op.includes('SET_TORQUE') || tap.op.includes('TORQUE_CUT')
             ? 'motor_cmd'
             : tap.op.includes('SET_CMD')
               ? 'brake_cmd'
               : undefined,
-        defaultSlice: { offset: 0, length: Math.min(8, raw.length), name: 'wire_header' },
+        defaultSlice: decoded.defaultSlice,
         layers: [
+          { id: 'struct', title: `${decoded.abiLabel} [Verified Guest Wire Tap]`, badge: `${raw.length} B`, defaultOpen: true, fields: decoded.fields },
           makeFrameMetaLayer(f, 'Real QNX IPC Wire Tap'),
-          { id: 'tap', title: `Captured Bytes (${raw.length}B)`, defaultOpen: true, fields: [{ name: 'hex', cType: 'uint8_t[]', value: tap.hex.slice(0, 64), offset: 0, length: Math.min(16, raw.length) }] },
         ],
       });
+      tapIdx += 1;
     }
 
-    // 5. Normal Pipeline IPC Frames (LiDAR -> Planner -> Motor + Brake)
+    // 5. Derived fallback frames (only when raw wire_taps wasn't captured for that op on this tick)
     const scan = serializeAegisScan({
       tick: f.tick,
       hazardActive: f.hazard ? 1 : 0,
       egoSpeedMps: f.qnx_world.speed_mps,
       obstacleDistM: f.qnx_world.obstacle_dist_m,
       obstacleRelMps: obsRel,
-      laneOffsetM: 0.0,
+      laneOffsetM: f.qnx_world.lane_x ?? 0.0,
+      targetLane: f.qnx_world.target_lane ?? 0,
       targetSpeedMps: 25.8,
     });
 
-    if (lidar.alive) {
+    if (lidar.alive && !capturedWireOps.has('DCMD_AEGIS_SET_SCAN')) {
       pushPkt({
         frameIndex: i,
         tick: f.tick,
@@ -1216,7 +1447,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       });
     }
 
-    if (planner.alive && motor.alive) {
+    if (planner.alive && motor.alive && !capturedWireOps.has('DCMD_AEGIS_SET_TORQUE') && !capturedWireOps.has('DCMD_AEGIS_TORQUE_CUT')) {
       const mcmd = serializeAegisMotorCmd({
         tick: f.tick,
         torqueCut: motorState.torque_cut ? 1 : 0,
@@ -1264,7 +1495,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       });
     }
 
-    if (planner.alive && brake.alive && f.qnx.last_cmd_tick >= f.tick) {
+    if (planner.alive && brake.alive && f.qnx.last_cmd_tick >= f.tick && !capturedWireOps.has('DCMD_AEGIS_SET_CMD')) {
       const cmd = serializeAegisCmd({
         tick: f.tick,
         aebActive: f.qnx.aeb_active ? 1 : 0,
@@ -1320,7 +1551,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       f.qnx.rogue_blocks !== prev?.qnx.rogue_blocks ||
       motorState.rogue_blocks !== prev?.qnx.motor?.rogue_blocks;
 
-    if (motor.alive && emitStatus) {
+    if (motor.alive && emitStatus && !capturedWireOps.has('DCMD_AEGIS_WAIT_MOTOR_STATUS')) {
       const mstat = serializeMotorStatus({
         currentTick: f.tick,
         lastCmdTick: f.qnx.last_cmd_tick,
@@ -1368,7 +1599,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       });
     }
 
-    if (brake.alive && emitStatus) {
+    if (brake.alive && emitStatus && !capturedWireOps.has('DCMD_AEGIS_WAIT_STATUS')) {
       const status = serializeActuatorStatus({
         currentTick: f.tick,
         hazardActive: f.hazard ? 1 : 0,
@@ -1424,6 +1655,105 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
   }
 
   return packets;
+}
+
+/**
+ * Fuse C11 resmgr wire-tap packets with high-signal QNX 8.0 `.kev` kernel events
+ * on one unified microsecond timeline (`source == wire` interleaved with `source == kev`).
+ */
+export function fuseKernelAndWireTraces(
+  wirePackets: QnxTracePacket[],
+  kevPackets: QnxTracePacket[],
+): QnxTracePacket[] {
+  if (kevPackets.length === 0) return wirePackets;
+  const maxWireTick = wirePackets.reduce((m, p) => Math.max(m, p.tick), 75);
+  const minWireTick = wirePackets.reduce((m, p) => Math.min(m, p.tick), maxWireTick);
+  const wireStartUs = wirePackets[0]?.tUs ?? 0;
+  const wireEndUs = wirePackets[wirePackets.length - 1]?.tUs ?? Math.max(1000, maxWireTick * 50000);
+  const wireSpanUs = Math.max(1000, wireEndUs - wireStartUs);
+  const kevMaxUs = kevPackets[kevPackets.length - 1]?.tUs ?? Math.max(1, kevPackets.length * 10);
+  const kevSpanUs = Math.max(1, kevMaxUs - (kevPackets[0]?.tUs ?? 0));
+
+  const highSignalKev: QnxTracePacket[] = [];
+  const tickToFrameIdx = new Map<number, number>();
+  for (const wp of wirePackets) {
+    if (!tickToFrameIdx.has(wp.tick)) tickToFrameIdx.set(wp.tick, wp.frameIndex);
+  }
+  const maxWireFrameIdx = wirePackets.reduce((m, w) => Math.max(m, w.frameIndex), 0);
+  const nominalBudget = 2400;
+  let nominalSeen = 0;
+  const nominalStep = Math.max(1, Math.floor(kevPackets.length / nominalBudget));
+
+  for (let i = 0; i < kevPackets.length; i += 1) {
+    const kp = kevPackets[i];
+    const isCritical =
+      kp.severity === 'crit' ||
+      kp.severity === 'warn' ||
+      kp.severity === 'allow' ||
+      kp.proto === 'SEC' ||
+      kp.proto === 'ABILITY' ||
+      kp.proto === 'SIGNAL' ||
+      kp.proto === 'PROCMGR' ||
+      kp.proto === 'USER' ||
+      kp.proto === 'SCHED' ||
+      kp.errCode !== 'EOK';
+
+    if (!isCritical) {
+      nominalSeen += 1;
+      if (nominalSeen % nominalStep !== 0) continue;
+    }
+
+    let corrId = kp.corrId;
+    if (kp.op === 'AEGIS_WIRE_TAP_CORR' && kp.rawBytes.length >= 16) {
+      const dv = new DataView(kp.rawBytes.buffer, kp.rawBytes.byteOffset, kp.rawBytes.byteLength);
+      corrId = dv.getUint32(12, true);
+    }
+
+    const relKevRatio = ((kp.tUs ?? 0) - (kevPackets[0]?.tUs ?? 0)) / kevSpanUs;
+    const mappedUs = Math.round(wireStartUs + relKevRatio * wireSpanUs);
+    const mappedTick =
+      kp.op === 'AEGIS_WIRE_TAP_CORR' && kp.rawBytes.length >= 12
+        ? new DataView(kp.rawBytes.buffer, kp.rawBytes.byteOffset, kp.rawBytes.byteLength).getUint32(8, true) || kp.tick
+        : Math.max(minWireTick, Math.min(maxWireTick, Math.round(minWireTick + relKevRatio * Math.max(1, maxWireTick - minWireTick))));
+
+    const frameIndex =
+      tickToFrameIdx.get(mappedTick) ??
+      Math.max(0, Math.min(maxWireFrameIdx, Math.round(relKevRatio * maxWireFrameIdx)));
+    highSignalKev.push({
+      ...kp,
+      tick: mappedTick,
+      frameIndex,
+      tUs: mappedUs,
+      tSec: Number((mappedUs / 1_000_000).toFixed(6)),
+      sourceTag: 'kev',
+      corrId,
+    });
+  }
+
+  const normalizedWire = wirePackets.map((w) => ({
+    ...w,
+    sourceTag: w.sourceTag ?? 'wire',
+  }));
+
+  const merged = [...normalizedWire, ...highSignalKev].sort((a, b) => {
+    if (a.tick !== b.tick) return a.tick - b.tick;
+    const ua = a.tUs ?? a.tSec * 1_000_000;
+    const ub = b.tUs ?? b.tSec * 1_000_000;
+    if (ua !== ub) return ua - ub;
+    return (a.sourceTag === 'wire' ? 0 : 1) - (b.sourceTag === 'wire' ? 0 : 1);
+  });
+
+  let prevUs = merged[0]?.tUs ?? 0;
+  return merged.map((pkt, idx) => {
+    const tUs = pkt.tUs ?? Math.round(pkt.tSec * 1_000_000);
+    const deltaUs = idx === 0 ? 0 : Math.max(0, tUs - prevUs);
+    prevUs = tUs;
+    return {
+      ...pkt,
+      no: idx + 1,
+      deltaUs,
+    };
+  });
 }
 
 const SEVERITY_RANK: Record<TraceSeverity, number> = {

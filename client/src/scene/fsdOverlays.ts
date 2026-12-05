@@ -2,6 +2,17 @@ import * as THREE from 'three';
 
 const CORRIDOR_SEGMENTS = 38;
 const CUTIN_SEGMENTS = 24;
+const LIDAR_RAYS = 180;
+const LIDAR_RINGS = 3;
+const LIDAR_POINT_COUNT = LIDAR_RAYS * LIDAR_RINGS;
+
+export interface LidarObstacleBox {
+  x: number;
+  z: number;
+  hw: number;
+  hl: number;
+  h: number;
+}
 
 /**
  * Refined FSD perception overlays:
@@ -34,6 +45,9 @@ export class FsdOverlays {
   private readonly scanPlaneMat: THREE.ShaderMaterial | null = null;
   private readonly targetArcMesh: THREE.Mesh | null = null;
   private readonly targetArcMat: THREE.ShaderMaterial | null = null;
+  private readonly lidarCloudGeo: THREE.BufferGeometry | null = null;
+  private readonly lidarCloudMat: THREE.PointsMaterial | null = null;
+  private readonly lidarCloudPoints: THREE.Points | null = null;
 
   constructor(scene: THREE.Scene, isQnx: boolean) {
     this.isQnx = isQnx;
@@ -307,6 +321,24 @@ export class FsdOverlays {
       this.targetArcMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 0.36), this.targetArcMat);
       this.targetArcMesh.position.set(0, 0.96, 10.0);
       scene.add(this.targetArcMesh);
+
+      // 6. 180-ray x 3-ring Zero-Copy SHM LiDAR Point Cloud (single draw call)
+      this.lidarCloudGeo = new THREE.BufferGeometry();
+      const cloudPos = new Float32Array(LIDAR_POINT_COUNT * 3);
+      const cloudCol = new Float32Array(LIDAR_POINT_COUNT * 3);
+      this.lidarCloudGeo.setAttribute('position', new THREE.BufferAttribute(cloudPos, 3));
+      this.lidarCloudGeo.setAttribute('color', new THREE.BufferAttribute(cloudCol, 3));
+      this.lidarCloudMat = new THREE.PointsMaterial({
+        size: 0.21,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.88,
+        sizeAttenuation: true,
+        depthWrite: false,
+      });
+      this.lidarCloudPoints = new THREE.Points(this.lidarCloudGeo, this.lidarCloudMat);
+      this.lidarCloudPoints.frustumCulled = false;
+      scene.add(this.lidarCloudPoints);
     }
   }
 
@@ -337,6 +369,7 @@ export class FsdOverlays {
     watchdogTripped: boolean,
     posM: number,
     hazard: boolean,
+    egoLaneX = 0,
   ): void {
     const lengthZ = Math.max(0.45, Math.min(24.5, distM * 0.72 - 0.16));
     // Smoothly taper ribbon slightly narrower ahead (0.90m at bumper -> 0.76m near target)
@@ -347,7 +380,7 @@ export class FsdOverlays {
     for (let i = 0; i <= CORRIDOR_SEGMENTS; i += 1) {
       const t = i / CORRIDOR_SEGMENTS;
       const z = 2.38 + t * lengthZ;
-      const cx = Math.sin(steerRad * 1.6) * (t * t) * 4.6;
+      const cx = egoLaneX + Math.sin(steerRad * 1.6) * (t * t) * 4.6;
       const widthHalf = baseHalfW * (1.0 - t * 0.15);
       const vIdx = i * 6;
       arr[vIdx + 0] = cx - widthHalf;
@@ -388,11 +421,11 @@ export class FsdOverlays {
       const stopColorHex = watchdogTripped
         ? (isLight ? 0xd97706 : 0xf59e0b)
         : (isLight ? 0x0d9488 : 0x14b8a6);
-      this.safeBarMesh.position.z = stopZ;
+      this.safeBarMesh.position.set(egoLaneX, 0.028, stopZ);
       this.safeBarMat.color.setHex(stopColorHex);
       this.safeBarMat.opacity = 0.90;
 
-      this.safeWallMesh.position.z = stopZ;
+      this.safeWallMesh.position.set(egoLaneX, 0.25, stopZ);
       this.safeWallMat.uniforms.uColor.value.setHex(stopColorHex);
       this.safeWallMat.uniforms.uOpacity.value = watchdogTripped ? 0.50 : 0.42;
     } else {
@@ -461,6 +494,131 @@ export class FsdOverlays {
     this.targetArcMat.uniforms.uOpacity.value = flash ? 0.85 : (isLight ? 0.68 : 0.45);
   }
 
+  updateLidarPointCloud(
+    visible: boolean,
+    lidarAlive: boolean,
+    egoX: number,
+    obstacles: LidarObstacleBox[],
+    nowSec: number,
+  ): void {
+    if (!this.lidarCloudGeo || !this.lidarCloudMat || !this.lidarCloudPoints) return;
+    this.lidarCloudPoints.visible = visible;
+    if (!visible) return;
+
+    const colAttr = this.lidarCloudGeo.getAttribute('color') as THREE.BufferAttribute;
+    const colArr = colAttr.array as Float32Array;
+    if (!lidarAlive) {
+      // Freeze point positions on SIGKILL while pulsing crimson-amber alert hue
+      this.lidarCloudMat.opacity = 0.45 + 0.35 * Math.abs(Math.sin(nowSec * 6.0));
+      for (let i = 0; i < LIDAR_POINT_COUNT; i += 1) {
+        colArr[i * 3 + 0] = 0.94;
+        colArr[i * 3 + 1] = 0.28;
+        colArr[i * 3 + 2] = 0.24;
+      }
+      colAttr.needsUpdate = true;
+      return;
+    }
+
+    this.lidarCloudMat.opacity = this.theme === 'light' ? 0.92 : 0.86;
+    const posAttr = this.lidarCloudGeo.getAttribute('position') as THREE.BufferAttribute;
+    const posArr = posAttr.array as Float32Array;
+    const ox = egoX;
+    const oy = 1.56;
+    const oz = 0.32;
+    const maxRange = 64.0;
+    const ringSlopes = [-0.025, -0.055, -0.095];
+    const sweepSpin = nowSec * 1.4;
+
+    let ptIdx = 0;
+    for (let ring = 0; ring < LIDAR_RINGS; ring += 1) {
+      const dySlope = ringSlopes[ring];
+      for (let r = 0; r < LIDAR_RAYS; r += 1) {
+        const theta = ((r / LIDAR_RAYS) * Math.PI * 2 + sweepSpin) % (Math.PI * 2);
+        const dx = Math.sin(theta);
+        const dz = Math.cos(theta);
+
+        let bestT = maxRange;
+        let hitKind = 0; // 0=sky/far, 1=ground, 2=rail, 3=vehicle/hazard
+
+        // Ground intersection y = 0.04
+        if (dySlope < -0.001) {
+          const tg = (0.04 - oy) / dySlope;
+          if (tg > 2.0 && tg < bestT) {
+            bestT = tg;
+            hitKind = 1;
+          }
+        }
+
+        // Guardrail intersections |x| = 7.4
+        if (Math.abs(dx) > 0.05) {
+          const rx = dx > 0 ? 7.4 : -7.4;
+          const tr = (rx - ox) / dx;
+          const hy = oy + tr * dySlope;
+          if (tr > 2.0 && tr < bestT && hy >= 0.04 && hy <= 1.6) {
+            bestT = tr;
+            hitKind = 2;
+          }
+        }
+
+        // Dynamic AABB vehicle & road hazard intersections
+        for (let k = 0; k < obstacles.length; k += 1) {
+          const ob = obstacles[k];
+          const minX = ob.x - ob.hw;
+          const maxX = ob.x + ob.hw;
+          const minZ = ob.z - ob.hl;
+          const maxZ = ob.z + ob.hl;
+
+          const invDx = Math.abs(dx) > 1e-5 ? 1 / dx : 1e5;
+          const invDz = Math.abs(dz) > 1e-5 ? 1 / dz : 1e5;
+          const tx1 = (minX - ox) * invDx;
+          const tx2 = (maxX - ox) * invDx;
+          const tz1 = (minZ - oz) * invDz;
+          const tz2 = (maxZ - oz) * invDz;
+
+          const tNear = Math.max(Math.min(tx1, tx2), Math.min(tz1, tz2));
+          const tFar = Math.min(Math.max(tx1, tx2), Math.max(tz1, tz2));
+          if (tFar >= tNear && tNear > 1.8 && tNear < bestT) {
+            const hy = oy + tNear * dySlope;
+            if (hy >= 0.0 && hy <= ob.h) {
+              bestT = tNear;
+              hitKind = 3;
+            }
+          }
+        }
+
+        const hx = ox + dx * bestT;
+        const hy = Math.max(0.05, oy + dySlope * bestT);
+        const hz = oz + dz * bestT;
+        posArr[ptIdx * 3 + 0] = hx;
+        posArr[ptIdx * 3 + 1] = hy;
+        posArr[ptIdx * 3 + 2] = hz;
+
+        if (hitKind === 3) {
+          if (bestT < 18) {
+            colArr[ptIdx * 3 + 0] = 0.98;
+            colArr[ptIdx * 3 + 1] = 0.42;
+            colArr[ptIdx * 3 + 2] = 0.16;
+          } else {
+            colArr[ptIdx * 3 + 0] = 0.22;
+            colArr[ptIdx * 3 + 1] = 0.95;
+            colArr[ptIdx * 3 + 2] = 0.85;
+          }
+        } else if (hitKind === 2) {
+          colArr[ptIdx * 3 + 0] = 0.28;
+          colArr[ptIdx * 3 + 1] = 0.65;
+          colArr[ptIdx * 3 + 2] = 0.94;
+        } else {
+          colArr[ptIdx * 3 + 0] = 0.08;
+          colArr[ptIdx * 3 + 1] = 0.62;
+          colArr[ptIdx * 3 + 2] = 0.56;
+        }
+        ptIdx += 1;
+      }
+    }
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+  }
+
   dispose(): void {
     this.corridorGeo.dispose();
     this.corridorMat.dispose();
@@ -470,5 +628,7 @@ export class FsdOverlays {
     this.crashRippleMat.dispose();
     this.scanPlaneMat?.dispose();
     this.targetArcMat?.dispose();
+    this.lidarCloudGeo?.dispose();
+    this.lidarCloudMat?.dispose();
   }
 }

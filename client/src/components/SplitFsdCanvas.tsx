@@ -22,9 +22,13 @@ interface SplitFsdCanvasProps {
   cameraPreset: CameraPreset;
   theme: StudioTheme;
   xrayOpen?: boolean;
+  lidarCloudVisible?: boolean;
+  dropHazardMode?: boolean;
   onUserOrbit?: () => void;
   draggingFault?: FaultChipId | null;
   onDropFaultOnSubsystem?: (fault: FaultChipId, target: QnxSandboxId | 'highway' | 'mono') => void;
+  onPickEcu?: (ecu: QnxSandboxId) => void;
+  onPlaceRoadHazard?: (laneX: number, distM: number) => void;
 }
 
 const DROP_TARGETS: Array<{ id: QnxSandboxId | 'highway' | 'mono'; label: string; hint: string }> = [
@@ -42,9 +46,13 @@ export function SplitFsdCanvas({
   cameraPreset,
   theme,
   xrayOpen,
+  lidarCloudVisible = true,
+  dropHazardMode = false,
   onUserOrbit,
   draggingFault,
   onDropFaultOnSubsystem,
+  onPickEcu,
+  onPlaceRoadHazard,
 }: SplitFsdCanvasProps) {
   const [dropHover, setDropHover] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -52,7 +60,11 @@ export function SplitFsdCanvas({
   const targetFrameRef = useRef<TelemetryFrame | null>(frame);
   const presetRef = useRef<CameraPreset>(cameraPreset);
   const themeRef = useRef<StudioTheme>(theme);
+  const lidarVisibleRef = useRef<boolean>(lidarCloudVisible);
+  const dropHazardRef = useRef<boolean>(dropHazardMode);
   const onUserOrbitRef = useRef(onUserOrbit);
+  const onPickEcuRef = useRef(onPickEcu);
+  const onPlaceRoadHazardRef = useRef(onPlaceRoadHazard);
 
   const applyPresetFnRef = useRef<((preset: CameraPreset, immediate?: boolean) => void) | null>(null);
   const applyThemeFnRef = useRef<((t: StudioTheme) => void) | null>(null);
@@ -62,7 +74,11 @@ export function SplitFsdCanvas({
   targetFrameRef.current = frame;
   presetRef.current = cameraPreset;
   themeRef.current = theme;
+  lidarVisibleRef.current = lidarCloudVisible;
+  dropHazardRef.current = dropHazardMode;
   onUserOrbitRef.current = onUserOrbit;
+  onPickEcuRef.current = onPickEcu;
+  onPlaceRoadHazardRef.current = onPlaceRoadHazard;
 
   useEffect(() => {
     triggerStaticRenderRef.current?.();
@@ -181,6 +197,66 @@ export function SplitFsdCanvas({
     };
     canvas.addEventListener('dblclick', handleDblClick);
 
+    const raycaster = new THREE.Raycaster();
+    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const groundHitVec = new THREE.Vector3();
+    let downX = 0;
+    let downY = 0;
+    const handlePointerDown = (e: PointerEvent) => {
+      downX = e.clientX;
+      downY = e.clientY;
+    };
+    const handlePointerUp = (e: PointerEvent) => {
+      if (inspectTarget !== null || e.button !== 0) return;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const relX = (e.clientX - rect.left) / rect.width;
+      const relY = (e.clientY - rect.top) / rect.height;
+      const inRightHalf = relX >= 0.5;
+      const subU = inRightHalf ? (relX - 0.5) * 2.0 : relX * 2.0;
+      const ndc = new THREE.Vector2(subU * 2 - 1, -(relY * 2 - 1));
+      const activeCam = inRightHalf ? qnxWorld.camera : monoWorld.camera;
+      raycaster.setFromCamera(ndc, activeCam);
+
+      if (e.shiftKey || dropHazardRef.current) {
+        if (raycaster.ray.intersectPlane(groundPlane, groundHitVec)) {
+          const lanes = [-3.8, 0, 3.8];
+          let snappedX = 0;
+          let minD = 999;
+          for (const lx of lanes) {
+            const d = Math.abs(groundHitVec.x - lx);
+            if (d < minD) {
+              minD = d;
+              snappedX = lx;
+            }
+          }
+          const distM = Math.max(15, Math.min(85, (groundHitVec.z - 4.94) / 0.72));
+          onPlaceRoadHazardRef.current?.(snappedX, distM);
+        }
+        return;
+      }
+
+      if (inRightHalf && onPickEcuRef.current) {
+        const egoGrp = qnxWorld.getEgoGroup();
+        if (egoGrp) {
+          const hits = raycaster.intersectObject(egoGrp, true);
+          if (hits.length > 0) {
+            const localPt = egoGrp.worldToLocal(hits[0].point.clone());
+            let picked: QnxSandboxId = 'infotainment';
+            if (localPt.y > 1.25) picked = 'lidar';
+            else if (localPt.z > 0.75) picked = 'motor';
+            else if (localPt.y < 0.55 || Math.abs(localPt.x) > 0.74) picked = 'brake';
+            else if (localPt.z < -0.65) picked = 'planner';
+            onPickEcuRef.current(picked);
+            return;
+          }
+        }
+      }
+    };
+    canvas.addEventListener('pointerdown', handlePointerDown);
+    canvas.addEventListener('pointerup', handlePointerUp);
+
     let activeTheme: StudioTheme = themeRef.current;
     applyThemeFnRef.current = (nextTheme: StudioTheme) => {
       if (nextTheme === activeTheme) return;
@@ -201,11 +277,13 @@ export function SplitFsdCanvas({
       monoSpeed: 26,
       monoDist: 85,
       monoPos: 0,
+      monoLaneX: 0,
       monoSteer: 0,
       monoBrake: 0,
       qnxSpeed: 26,
       qnxDist: 85,
       qnxPos: 0,
+      qnxLaneX: 0,
       qnxSteer: 0,
       qnxBrake: 0,
     };
@@ -229,12 +307,14 @@ export function SplitFsdCanvas({
         smooth.monoSpeed = lerpVal(smooth.monoSpeed, f.mono_world.speed_mps, alpha);
         smooth.monoDist = lerpVal(smooth.monoDist, f.mono_world.obstacle_dist_m, alpha);
         smooth.monoPos = lerpVal(smooth.monoPos, f.mono_world.pos_m, alpha);
+        smooth.monoLaneX = lerpVal(smooth.monoLaneX, f.mono_world.lane_x ?? 0, alpha);
         smooth.monoSteer = lerpVal(smooth.monoSteer, f.mono.steer_rad, alpha);
         smooth.monoBrake = lerpVal(smooth.monoBrake, f.mono.brake_pct, alpha);
 
         smooth.qnxSpeed = lerpVal(smooth.qnxSpeed, f.qnx_world.speed_mps, alpha);
         smooth.qnxDist = lerpVal(smooth.qnxDist, f.qnx_world.obstacle_dist_m, alpha);
         smooth.qnxPos = lerpVal(smooth.qnxPos, f.qnx_world.pos_m, alpha);
+        smooth.qnxLaneX = lerpVal(smooth.qnxLaneX, f.qnx_world.lane_x ?? 0, alpha);
         smooth.qnxSteer = lerpVal(smooth.qnxSteer, f.qnx.steer_rad, alpha);
         smooth.qnxBrake = lerpVal(smooth.qnxBrake, f.qnx.brake_pct, alpha);
       }
@@ -245,12 +325,14 @@ export function SplitFsdCanvas({
           speedMps: smooth.monoSpeed,
           obstacleDistM: smooth.monoDist,
           posM: smooth.monoPos,
+          laneX: smooth.monoLaneX,
           steerRad: smooth.monoSteer,
           brakePct: smooth.monoBrake,
           aebActive: Boolean(f?.mono.aeb_active),
           collided: Boolean(f?.mono_world.collided),
           alive: f ? f.mono.alive : true,
           lidarAlive: false,
+          lidarCloudVisible: false,
           watchdogTripped: false,
           respawnCount: 0,
           tick: f?.tick ?? 1,
@@ -258,6 +340,7 @@ export function SplitFsdCanvas({
           motorTorqueNm: f?.mono.motor_torque_nm ?? 17.5,
           motorCut: Boolean(f?.mono.aeb_active),
           traffic: f?.traffic,
+          roadHazards: f?.road_hazards,
           staticScrub: isStaticPaused,
           inspectTarget,
           inspectView: 'rear-left',
@@ -272,12 +355,14 @@ export function SplitFsdCanvas({
           speedMps: smooth.qnxSpeed,
           obstacleDistM: smooth.qnxDist,
           posM: smooth.qnxPos,
+          laneX: smooth.qnxLaneX,
           steerRad: smooth.qnxSteer,
           brakePct: smooth.qnxBrake,
           aebActive: Boolean(f?.qnx.aeb_active),
           collided: Boolean(f?.qnx_world.collided),
           alive: true,
           lidarAlive: f ? f.qnx.procs.lidar.alive : true,
+          lidarCloudVisible: lidarVisibleRef.current,
           watchdogTripped: Boolean(f?.qnx.watchdog_tripped),
           respawnCount: f?.qnx.respawn_count ?? 0,
           tick: f?.tick ?? 1,
@@ -285,6 +370,7 @@ export function SplitFsdCanvas({
           motorTorqueNm: f?.qnx.motor?.torque_nm ?? 17.5,
           motorCut: Boolean(f?.qnx.motor?.torque_cut || f?.qnx.watchdog_tripped),
           traffic: f?.traffic,
+          roadHazards: f?.road_hazards,
           staticScrub: isStaticPaused,
           inspectTarget,
           inspectView: 'front-right',
@@ -371,7 +457,7 @@ export function SplitFsdCanvas({
     const renderLoop = (ts: number) => {
       const f = targetFrameRef.current;
 
-      const sig = `${f?.scenario ?? 'none'}:${f?.tick ?? 0}:${f?.mono_world.pos_m ?? 0}:${f?.qnx_world.pos_m ?? 0}:${f?.mono.motor_torque_nm ?? 0}:${f?.qnx.motor?.torque_nm ?? 0}:${f?.hazard ?? false}:${f?.qnx.procs.lidar.alive ?? true}:${f?.qnx.watchdog_tripped ?? false}:${f?.qnx.respawn_count ?? 0}:${presetRef.current}:${themeRef.current}:${modelsReady ? 1 : 0}`;
+      const sig = `${f?.scenario ?? 'none'}:${f?.tick ?? 0}:${f?.mono_world.pos_m ?? 0}:${f?.qnx_world.pos_m ?? 0}:${f?.qnx_world.lane_x ?? 0}:${f?.road_hazards?.length ?? 0}:${lidarVisibleRef.current ? 1 : 0}:${f?.mono.motor_torque_nm ?? 0}:${f?.qnx.motor?.torque_nm ?? 0}:${f?.hazard ?? false}:${f?.qnx.procs.lidar.alive ?? true}:${f?.qnx.watchdog_tripped ?? false}:${f?.qnx.respawn_count ?? 0}:${presetRef.current}:${themeRef.current}:${modelsReady ? 1 : 0}`;
       if (sig !== lastSig) {
         lastSig = sig;
         dirtyFrames = 1;
@@ -400,6 +486,8 @@ export function SplitFsdCanvas({
       controls.removeEventListener('start', onControlStart);
       controls.removeEventListener('change', onControlChange);
       canvas.removeEventListener('dblclick', handleDblClick);
+      canvas.removeEventListener('pointerdown', handlePointerDown);
+      canvas.removeEventListener('pointerup', handlePointerUp);
       controls.dispose();
       composer.dispose();
       monoWorld.dispose();
@@ -429,7 +517,7 @@ export function SplitFsdCanvas({
 
   return (
     <div ref={containerRef} style={{ width: '100%', height: '100%', position: 'relative' }}>
-      <canvas ref={canvasRef} className="split-canvas" />
+      <canvas ref={canvasRef} className={`split-canvas ${dropHazardMode ? 'drop-hazard-cursor' : ''}`} />
       {draggingFault && !xrayOpen && (
         <div className="split-drop-zones" role="region" aria-label="3D Subsystem Fault Drop Targets">
           <div className="split-drop-banner mono">

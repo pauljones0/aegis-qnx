@@ -3,7 +3,10 @@ import {
   ArrowDownUp,
   ChevronDown,
   ChevronRight,
+  Copy,
   Crosshair,
+  GitCompare,
+  MessageSquare,
   Search,
   Send,
   Wrench,
@@ -17,7 +20,12 @@ import {
   type QnxTracePacket,
   type StructFieldSlice,
 } from '../../data/qnxDissector';
-import { compileDisplayFilter, QUICK_FILTERS } from '../../data/qnxFilter';
+import {
+  compileDisplayFilter,
+  getFilterCompletions,
+  QUICK_FILTERS,
+  type FilterCompletionItem,
+} from '../../data/qnxFilter';
 import type { FaultChipId, InjectedCommandSpec } from '../../types';
 
 interface PacketDissectorViewProps {
@@ -89,6 +97,16 @@ export function PacketDissectorView({
   // Right-click context menu state
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; pkt: QnxTracePacket } | null>(null);
 
+  // Display filter autocomplete state
+  const [acOpen, setAcOpen] = useState(false);
+  const [acIdx, setAcIdx] = useState(0);
+
+  // Wireshark Packet Diff & Follow IPC Stream modals
+  const [diffBasePkt, setDiffBasePkt] = useState<QnxTracePacket | null>(null);
+  const [diffTargetPkt, setDiffTargetPkt] = useState<QnxTracePacket | null>(null);
+  const [streamCenterPkt, setStreamCenterPkt] = useState<QnxTracePacket | null>(null);
+  const [streamCopied, setStreamCopied] = useState(false);
+
   // Inline Packet Crafter state (full 40B struct fidelity)
   const [crafterOpen, setCrafterOpen] = useState(false);
   const [craftTarget, setCraftTarget] = useState<'motor' | 'brake'>('motor');
@@ -103,6 +121,49 @@ export function PacketDissectorView({
   const [craftError, setCraftError] = useState<string>('');
 
   const compiled = useMemo(() => compileDisplayFilter(filterExpr), [filterExpr]);
+  const completions = useMemo(
+    () => (acOpen ? getFilterCompletions(filterExpr, packets, 8) : []),
+    [acOpen, filterExpr, packets],
+  );
+  useEffect(() => {
+    setAcIdx(0);
+  }, [filterExpr]);
+
+  const applyCompletion = (item: FilterCompletionItem) => {
+    const next = filterExpr.slice(0, item.replaceStart) + item.insertText + filterExpr.slice(item.replaceEnd);
+    onFilterChange(next);
+    setAcOpen(true);
+    requestAnimationFrame(() => filterInputRef.current?.focus());
+  };
+
+  const streamPackets = useMemo(() => {
+    if (!streamCenterPkt) return [];
+    const epA = streamCenterPkt.src.toLowerCase().replace(/\s*\(.*?\)/g, '');
+    const epB = streamCenterPkt.dst.toLowerCase().replace(/\s*\(.*?\)/g, '');
+    return packets.filter((p) => {
+      const sa = p.src.toLowerCase();
+      const sb = p.dst.toLowerCase();
+      return (sa.includes(epA) && sb.includes(epB)) || (sa.includes(epB) && sb.includes(epA));
+    });
+  }, [streamCenterPkt, packets]);
+
+  const diffRows = useMemo(() => {
+    if (!diffBasePkt || !diffTargetPkt) return [];
+    const aFields = new Map<string, string>();
+    for (const l of diffBasePkt.layers) {
+      for (const f of l.fields) aFields.set(`${l.title}:${f.name}`, f.value);
+    }
+    const bFields = new Map<string, string>();
+    for (const l of diffTargetPkt.layers) {
+      for (const f of l.fields) bFields.set(`${l.title}:${f.name}`, f.value);
+    }
+    const keys = Array.from(new Set([...aFields.keys(), ...bFields.keys()]));
+    return keys.map((k) => {
+      const va = aFields.get(k) ?? '—';
+      const vb = bFields.get(k) ?? '—';
+      return { key: k, a: va, b: vb, changed: va !== vb };
+    });
+  }, [diffBasePkt, diffTargetPkt]);
   const filteredPackets = useMemo(
     () => (compiled.valid ? packets.filter(compiled.predicate) : packets),
     [packets, compiled],
@@ -447,11 +508,56 @@ export function PacketDissectorView({
             type="text"
             className="ws-filter-input mono"
             value={filterExpr}
-            onChange={(e) => onFilterChange(e.target.value)}
+            onClick={() => setAcOpen(true)}
+            onFocus={() => setAcOpen(true)}
+            onBlur={() => setTimeout(() => setAcOpen(false), 140)}
+            onChange={(e) => {
+              onFilterChange(e.target.value);
+              setAcOpen(true);
+            }}
+            onKeyDown={(e) => {
+              if (!acOpen || completions.length === 0) return;
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setAcIdx((i) => (i + 1) % completions.length);
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setAcIdx((i) => (i - 1 + completions.length) % completions.length);
+              } else if (e.key === 'Tab' || (e.key === 'Enter' && completions[acIdx])) {
+                const chosen = completions[acIdx];
+                if (chosen) {
+                  e.preventDefault();
+                  applyCompletion(chosen);
+                }
+              } else if (e.key === 'Escape') {
+                setAcOpen(false);
+              }
+            }}
             placeholder="Display filter (Ctrl+F)… err == EPERM || proto == PULSE || (uid == 200 && tick >= 20)"
             aria-label="QNX display filter"
             spellCheck={false}
           />
+          {acOpen && completions.length > 0 && (
+            <div className="ws-ac-dropdown" role="listbox" aria-label="Display filter completions">
+              {completions.map((item, idx) => (
+                <button
+                  key={`${item.kind}-${item.label}`}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === acIdx}
+                  className={`ws-ac-item ${idx === acIdx ? 'active' : ''}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyCompletion(item);
+                  }}
+                >
+                  <span className={`ws-ac-kind k-${item.kind} mono`}>{item.kind}</span>
+                  <span className="ws-ac-lbl mono">{item.label}</span>
+                  <span className="ws-ac-det muted-caption">{item.detail}</span>
+                </button>
+              ))}
+            </div>
+          )}
           {filterExpr && (
             <button
               type="button"
@@ -493,6 +599,20 @@ export function PacketDissectorView({
         >
           <span>Live Tail</span>
         </button>
+
+        {diffBasePkt && (
+          <button
+            type="button"
+            className="pill-btn subtle active-pill"
+            onClick={() => {
+              if (selectedPacket) setDiffTargetPkt(selectedPacket);
+            }}
+            title={`Compare Diff Base #${diffBasePkt.no} against currently selected packet #${selectedPacket?.no ?? '?'}`}
+          >
+            <GitCompare size={12} />
+            <span>Diff #{diffBasePkt.no} vs #{selectedPacket?.no ?? '?'}</span>
+          </button>
+        )}
 
         {sortCol && (
           <button
@@ -626,9 +746,14 @@ export function PacketDissectorView({
                         <td className="mono col-dst" title={pkt.dst}>{pkt.dst}</td>
                         <td className="col-proto">
                           <span className={`ws-proto-badge p-${pkt.proto.toLowerCase()}`}>{pkt.proto}</span>
+                          {pkt.sourceTag && pkt.sourceTag !== 'derived' && (
+                            <span className={`ws-src-tag t-${pkt.sourceTag} mono`}>
+                              {pkt.sourceTag === 'wire' ? 'WIRE' : pkt.sourceTag === 'kev' ? 'KEV' : 'CRAFT'}
+                            </span>
+                          )}
                         </td>
                         <td className="mono col-op" title={pkt.op}>{pkt.op}</td>
-                        <td className={`mono col-err ${pkt.errCode === 'EPERM' || pkt.errCode === 'SIGKILL' || pkt.errCode === 'SIGSEGV' || pkt.errCode === 'COLLISION' || pkt.errCode === 'STALLED' ? 'err-text' : pkt.severity === 'allow' ? 'ok-text' : ''}`}>
+                        <td className={`mono col-err ${pkt.errCode === 'EPERM' || pkt.errCode === 'ESRCH' || pkt.errCode === 'SIGKILL' || pkt.errCode === 'SIGSEGV' || pkt.errCode === 'COLLISION' || pkt.errCode === 'STALLED' ? 'err-text' : pkt.severity === 'allow' ? 'ok-text' : ''}`}>
                           {pkt.errCode}
                         </td>
                         <td className="mono col-len">{pkt.len}B</td>
@@ -940,6 +1065,42 @@ export function PacketDissectorView({
           >
             Apply Status Filter ({ctxMenu.pkt.errCode})
           </button>
+          <button
+            type="button"
+            className="ws-ctx-item"
+            onClick={() => {
+              setStreamCenterPkt(ctxMenu.pkt);
+              setStreamCopied(false);
+              setCtxMenu(null);
+            }}
+          >
+            <MessageSquare size={11} style={{ marginRight: 5, verticalAlign: 'middle' }} />
+            Follow IPC Stream (Modal)
+          </button>
+          <button
+            type="button"
+            className="ws-ctx-item"
+            onClick={() => {
+              setDiffBasePkt(ctxMenu.pkt);
+              setCtxMenu(null);
+            }}
+          >
+            <GitCompare size={11} style={{ marginRight: 5, verticalAlign: 'middle' }} />
+            Mark #{ctxMenu.pkt.no} as Diff Base (A)
+          </button>
+          {diffBasePkt && (
+            <button
+              type="button"
+              className="ws-ctx-item"
+              onClick={() => {
+                setDiffTargetPkt(ctxMenu.pkt);
+                setCtxMenu(null);
+              }}
+            >
+              <GitCompare size={11} style={{ marginRight: 5, verticalAlign: 'middle' }} />
+              Compare #{diffBasePkt.no} vs #{ctxMenu.pkt.no}
+            </button>
+          )}
           <div className="ws-ctx-sep" />
           <button
             type="button"
@@ -984,6 +1145,131 @@ export function PacketDissectorView({
           >
             Copy Packet Hex ({ctxMenu.pkt.rawBytes.length}B)
           </button>
+        </div>
+      )}
+      {/* Packet Diff Modal (A vs B C11 Fields & Byte-by-Byte Hex) */}
+      {diffBasePkt && diffTargetPkt && (
+        <div className="ws-modal-backdrop" onClick={() => setDiffTargetPkt(null)}>
+          <div className="ws-modal" role="dialog" aria-label="QNX Packet Comparison" onClick={(e) => e.stopPropagation()}>
+            <div className="ws-modal-head">
+              <div className="ws-modal-title">
+                <GitCompare size={14} className="accent-teal-icon" />
+                <span>
+                  Packet Diff: #{diffBasePkt.no} (T{diffBasePkt.tick} {diffBasePkt.op}) vs #{diffTargetPkt.no} (T{diffTargetPkt.tick} {diffTargetPkt.op})
+                </span>
+              </div>
+              <button type="button" className="ws-modal-close" onClick={() => setDiffTargetPkt(null)} aria-label="Close diff modal">
+                <X size={14} />
+              </button>
+            </div>
+            <div className="ws-modal-body">
+              <div className="ws-diff-section-title">C11 Field &amp; Metadata Diffs</div>
+              <table className="ws-diff-table mono">
+                <thead>
+                  <tr>
+                    <th>Field</th>
+                    <th>Base #{diffBasePkt.no}</th>
+                    <th>Target #{diffTargetPkt.no}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr className={diffBasePkt.errCode !== diffTargetPkt.errCode ? 'diff-changed' : ''}>
+                    <td>errno / status</td>
+                    <td>{diffBasePkt.errCode}</td>
+                    <td>{diffTargetPkt.errCode}</td>
+                  </tr>
+                  <tr className={diffBasePkt.srcUid !== diffTargetPkt.srcUid ? 'diff-changed' : ''}>
+                    <td>caller uid / prio</td>
+                    <td>u{diffBasePkt.srcUid} p{diffBasePkt.srcPrio}</td>
+                    <td>u{diffTargetPkt.srcUid} p{diffTargetPkt.srcPrio}</td>
+                  </tr>
+                  {diffRows.map((row) => (
+                    <tr key={row.key} className={row.changed ? 'diff-changed' : ''}>
+                      <td>{row.key}</td>
+                      <td>{row.a}</td>
+                      <td>{row.b}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div className="ws-diff-section-title" style={{ marginTop: 12 }}>
+                Byte-Level Hex Diff ({diffBasePkt.rawBytes.length}B vs {diffTargetPkt.rawBytes.length}B)
+              </div>
+              <div className="ws-diff-hex mono">
+                {Array.from({ length: Math.max(diffBasePkt.rawBytes.length, diffTargetPkt.rawBytes.length) }).map((_, idx) => {
+                  const ba = diffBasePkt.rawBytes[idx];
+                  const bb = diffTargetPkt.rawBytes[idx];
+                  const changed = ba !== bb;
+                  return (
+                    <span key={idx} className={`ws-diff-byte ${changed ? 'changed' : ''}`} title={`offset 0x${idx.toString(16).padStart(2, '0')}`}>
+                      {ba !== undefined ? toHexByte(ba) : '--'}→{bb !== undefined ? toHexByte(bb) : '--'}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Follow IPC Stream Modal */}
+      {streamCenterPkt && (
+        <div className="ws-modal-backdrop" onClick={() => setStreamCenterPkt(null)}>
+          <div className="ws-modal" role="dialog" aria-label="Follow QNX IPC Stream" onClick={(e) => e.stopPropagation()}>
+            <div className="ws-modal-head">
+              <div className="ws-modal-title">
+                <MessageSquare size={14} className="accent-teal-icon" />
+                <span>
+                  Follow IPC Stream: {streamCenterPkt.src} ↔ {streamCenterPkt.dst} ({streamPackets.length} frames)
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="pill-btn subtle"
+                  onClick={() => {
+                    const txt = streamPackets
+                      .map((p) => `#${p.no} T${p.tick} ${p.src} -> ${p.dst} [${p.op}] ${p.errCode} | ${p.info}`)
+                      .join('\n');
+                    void navigator.clipboard?.writeText(txt);
+                    setStreamCopied(true);
+                  }}
+                >
+                  <Copy size={12} />
+                  <span>{streamCopied ? 'Copied!' : 'Copy Stream'}</span>
+                </button>
+                <button type="button" className="ws-modal-close" onClick={() => setStreamCenterPkt(null)} aria-label="Close stream modal">
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+            <div className="ws-modal-body ws-stream-list">
+              {streamPackets.slice(0, 120).map((p) => {
+                const isOutbound = p.src === streamCenterPkt.src;
+                return (
+                  <button
+                    key={p.no}
+                    type="button"
+                    className={`ws-stream-item ${isOutbound ? 'out' : 'in'} sev-${p.severity}`}
+                    onClick={() => {
+                      onSelectPacket(p);
+                      setStreamCenterPkt(null);
+                    }}
+                  >
+                    <div className="ws-stream-meta mono">
+                      <span>#{p.no} · T{p.tick} · {(p.tUs ?? p.tSec * 1e6).toFixed(0)}µs</span>
+                      <span className={p.errCode === 'EPERM' || p.errCode === 'ESRCH' ? 'err-text' : 'ok-text'}>{p.errCode}</span>
+                    </div>
+                    <div className="ws-stream-body mono">
+                      {p.src} {isOutbound ? '━━▶' : '◀━━'} {p.dst} · <strong>{p.op}</strong> ({p.len}B)
+                    </div>
+                    <div className="ws-stream-info">{p.info}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
     </div>

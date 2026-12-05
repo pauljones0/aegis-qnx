@@ -13,7 +13,7 @@ import {
   stepHighwayWorld,
   triggerCutInHazard,
 } from '../shared/vehiclePhysics.mjs';
-import { QnxTargetConnector } from './qnxConnector.mjs';
+import { QconnClient, QnxTargetConnector } from './qnxConnector.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -498,6 +498,21 @@ async function main() {
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/api/target/qconn-snapshot') {
+        const qHost = reqUrl.searchParams.get('host') || connector.host || '127.0.0.1';
+        const qPort = Number(reqUrl.searchParams.get('port') || (connector.mode === 'qconn' ? connector.port : 8000));
+        const qc = new QconnClient(qHost, qPort);
+        let snap;
+        try {
+          snap = await qc.pollSnapshot(12000);
+        } catch {
+          await delay(1500);
+          snap = await qc.pollSnapshot(12000);
+        }
+        sendJson(res, 200, { ok: true, ...snap });
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/trace/upload') {
         const raw = await readBodyBuffer(req);
         const fname = reqUrl.searchParams.get('filename') ?? 'upload.trace';
@@ -667,11 +682,16 @@ async function main() {
       stopActiveRun();
       const continuous = mode === 'continuous' || !autoFault;
 
-      const runToken = {
-        cancelled: false,
-        actionQueue: [],
-        paused: false,
-      };
+    const runToken = {
+      cancelled: false,
+      actionQueue: [],
+      paused: false,
+      kevStreaming: false,
+      lastKevPullAt: 0,
+      kevStreamInFlight: false,
+      manualDrive: null,
+      evasiveEnabled: false,
+    };
       activeRun = runToken;
 
       try {
@@ -714,6 +734,17 @@ async function main() {
             const act = runToken.actionQueue.shift();
             if (act.kind === 'hazard') {
               triggerCutInHazard(world, act.distM ?? 38.0, act.leadSpeedMps ?? 4.0);
+            } else if (act.kind === 'road_hazard') {
+              world.roadHazards = world.roadHazards ?? [];
+              world.roadHazards.push({
+                id: Date.now() + Math.floor(Math.random() * 1000),
+                laneX: act.laneX ?? 0,
+                relZ: act.distM ?? 42,
+                kind: act.hazardKind ?? 'cone',
+              });
+              if (Math.abs(act.laneX ?? 0) < 1.5 && !world.hazard) {
+                triggerCutInHazard(world, act.distM ?? 42.0, 2.0);
+              }
             } else if (act.kind === 'chaos') {
               if (!world.hazard && act.autoHazard !== false) {
                 triggerCutInHazard(world, 38.0, 4.0);
@@ -745,7 +776,10 @@ async function main() {
               mono_speed: world.mono.speedMps,
               mono_dist: Math.max(0, world.mono.obstacleDistM),
               obstacle_rel: round3(leadRel),
-              lane_offset: laneOff,
+              lane_offset: round3(world.qnx.laneX ?? laneOff),
+              adj_left: world.adjLeftDistM ?? 95.0,
+              adj_right: world.adjRightDistM ?? 95.0,
+              target_lane: world.qnx.targetLane ?? 0,
               hazard: world.hazard,
             },
             (m) => typeof m.tick === 'number' && m.tick === tick,
@@ -771,7 +805,33 @@ async function main() {
               alive: Boolean(monoState.alive),
             },
             0.05,
+            {
+              evasiveEnabled: runToken.evasiveEnabled,
+              manualInput: runToken.manualDrive,
+            },
           );
+          world.adjLeftDistM = envInfo.adjLeftDistM;
+          world.adjRightDistM = envInfo.adjRightDistM;
+
+          if (runToken.kevStreaming && !runToken.kevStreamInFlight && Date.now() - runToken.lastKevPullAt > 2500) {
+            runToken.kevStreamInFlight = true;
+            runToken.lastKevPullAt = Date.now();
+            void connector
+              .pullLiveKev(0.6)
+              .then((parsed) => {
+                if (!runToken.cancelled) {
+                  sendWs({
+                    type: 'live_kev_batch',
+                    summary: parsed.summary,
+                    packets: parsed.packets.slice(0, 350).map((p) => ({ ...p, rawBytes: Array.from(p.rawBytes) })),
+                  });
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                runToken.kevStreamInFlight = false;
+              });
+          }
 
           const frame = {
             scenario: faultsRun > 0 ? scenario : 'baseline_cruise',
@@ -788,11 +848,18 @@ async function main() {
               speedMps: round2(v.speedMps),
               hazardSignaled: v.hazardSignaled,
             })),
+            road_hazards: (world.roadHazards ?? []).map((h) => ({
+              id: h.id,
+              laneX: round2(h.laneX),
+              relZ: round2(h.relZ),
+              kind: h.kind,
+            })),
             mono_world: {
               speed_mps: world.mono.speedMps,
               obstacle_dist_m: world.mono.obstacleDistM,
               pos_m: world.mono.posM,
               collided: world.mono.collided,
+              lane_x: world.mono.laneX ?? 0,
               rpm: world.mono.rpm,
               power_kw: world.mono.powerKw,
             },
@@ -801,6 +868,7 @@ async function main() {
               obstacle_dist_m: world.qnx.obstacleDistM,
               pos_m: world.qnx.posM,
               collided: world.qnx.collided,
+              lane_x: world.qnx.laneX ?? 0,
               rpm: world.qnx.rpm,
               power_kw: world.qnx.powerKw,
             },
@@ -863,6 +931,26 @@ async function main() {
           distM: Number(msg.distM ?? 38.0),
           leadSpeedMps: Number(msg.leadSpeedMps ?? 4.0),
         });
+      } else if (msg.type === 'road_hazard' && activeRun) {
+        activeRun.actionQueue.push({
+          kind: 'road_hazard',
+          laneX: Number(msg.laneX ?? 0),
+          distM: Number(msg.distM ?? 42.0),
+          hazardKind: msg.kind ?? 'cone',
+        });
+      } else if (msg.type === 'user_drive' && activeRun) {
+        activeRun.manualDrive = msg.active
+          ? {
+              active: true,
+              throttle: Number(msg.throttle ?? 0),
+              brake: Number(msg.brake ?? 0),
+              steer: Number(msg.steer ?? 0),
+            }
+          : null;
+      } else if (msg.type === 'stream_kev' && activeRun) {
+        activeRun.kevStreaming = Boolean(msg.enabled);
+      } else if (msg.type === 'set_evasive' && activeRun) {
+        activeRun.evasiveEnabled = Boolean(msg.enabled);
       } else if (msg.type === 'pause' && activeRun) {
         activeRun.paused = Boolean(msg.paused);
       } else if (msg.type === 'stop' || msg.type === 'reset') {

@@ -131,10 +131,66 @@ export class QnxGuardianClient {
   }
 }
 
+function stripTelnetIac(buf) {
+  const out = [];
+  for (let i = 0; i < buf.length; i += 1) {
+    if (buf[i] === 0xff && i + 2 < buf.length && buf[i + 1] >= 0xfb && buf[i + 1] <= 0xfe) {
+      i += 2;
+      continue;
+    }
+    out.push(buf[i]);
+  }
+  return Buffer.from(out);
+}
+
+function parseQconnInfoLine(text) {
+  const clean = text.replace(/[\r\n]+/g, ' ').trim();
+  const kv = {};
+  for (const part of clean.split(/\s+/)) {
+    const eq = part.indexOf('=');
+    if (eq > 0) {
+      kv[part.slice(0, eq)] = part.slice(eq + 1);
+    }
+  }
+  return { raw: clean, fields: kv };
+}
+
+function parseSinfoPids(buf) {
+  const found = [];
+  const seen = new Set();
+  let cur = '';
+  for (let i = 0; i < buf.length; i += 1) {
+    const b = buf[i];
+    if (b >= 0x20 && b <= 0x7e) {
+      cur += String.fromCharCode(b);
+    } else {
+      if (cur.length >= 4) {
+        const trimmed = cur.trim();
+        if (
+          (trimmed.startsWith('/proc/') ||
+            trimmed.startsWith('proc/') ||
+            trimmed.startsWith('/usr/') ||
+            trimmed.startsWith('usr/') ||
+            trimmed.startsWith('/sbin/') ||
+            trimmed.startsWith('/bin/') ||
+            trimmed.includes('aegis-')) &&
+          !trimmed.includes(' ')
+        ) {
+          if (!seen.has(trimmed)) {
+            seen.add(trimmed);
+            found.push(trimmed);
+          }
+        }
+      }
+      cur = '';
+    }
+  }
+  return found;
+}
+
 /**
  * Lightweight QNX 8.0 `qconn` target protocol client (`host:8000` default).
- * Allows inspecting any stock QNX 8.0 target running `qconn` (sysinfo, pids, services)
- * without installing custom Aegis binaries.
+ * Uses verified QNX 8.0 `qconn` framing: `Info\r\n`, `service sinfo\r\n`, `get pids\r\n`.
  */
 export class QconnClient {
   constructor(host, port = 8000) {
@@ -142,55 +198,93 @@ export class QconnClient {
     this.port = port;
   }
 
-  async inspectTarget(timeoutMs = 4500) {
+  async inspectTarget(timeoutMs = 12000) {
     return await new Promise((resolve, reject) => {
       const sock = net.createConnection({ host: this.host, port: this.port });
-      let buf = '';
-      let phase = 'banner';
+      const chunks = [];
+      let stage = 'banner';
       let banner = '';
-      let servicesText = '';
-      let sysinfoText = '';
+      let infoObj = { raw: '', fields: {} };
+      let settleTimer = null;
 
-      const done = (err) => {
-        clearTimeout(timer);
+      const finish = (err) => {
+        clearTimeout(overallTimer);
+        if (settleTimer) clearTimeout(settleTimer);
         sock.destroy();
-        if (err) reject(err);
-        else resolve({ banner: banner.trim(), services: servicesText.trim(), sysinfo: sysinfoText.trim() });
+        if (err) {
+          reject(err);
+          return;
+        }
+        const pidBuf = Buffer.concat(chunks);
+        const processes = parseSinfoPids(pidBuf);
+        resolve({
+          banner: banner.trim() || 'QCONN',
+          services: 'cntl launcher sinfo file meminfo trace',
+          info: infoObj.fields,
+          infoText: infoObj.raw,
+          processes,
+          processCount: processes.length,
+          sysinfo: [infoObj.raw, `Processes (${processes.length}):`, ...processes.slice(0, 48)].filter(Boolean).join('\n'),
+        });
       };
 
-      const timer = setTimeout(() => done(new Error(`qconn timeout connecting to ${this.host}:${this.port}`)), timeoutMs);
+      const overallTimer = setTimeout(
+        () => finish(new Error(`qconn timeout connecting to ${this.host}:${this.port}`)),
+        timeoutMs,
+      );
 
-      sock.on('error', (err) => done(err));
-      sock.on('data', (chunk) => {
-        buf += chunk.toString('utf8');
-        if (phase === 'banner' && buf.includes('\n')) {
-          const idx = buf.indexOf('\n');
-          banner = buf.slice(0, idx);
-          buf = buf.slice(idx + 1);
-          if (!banner.includes('QCONN')) {
-            done(new Error(`Unexpected banner from ${this.host}:${this.port}: ${banner.slice(0, 80)}`));
-            return;
-          }
-          phase = 'services';
-          sock.write('services\r\n');
-          setTimeout(() => {
-            if (phase === 'services') {
-              servicesText = buf;
-              buf = '';
-              phase = 'use_sysinfo';
-              sock.write('service sysinfo\r\n');
-              setTimeout(() => {
-                sock.write('get sysinfo\r\n');
-                setTimeout(() => {
-                  sysinfoText = buf;
-                  done(null);
-                }, 350);
-              }, 200);
-            }
-          }, 200);
+      let asciiAcc = '';
+      sock.on('error', (err) => finish(err));
+      sock.on('data', (rawChunk) => {
+        if (stage === 'pids') {
+          chunks.push(rawChunk);
+          if (settleTimer) clearTimeout(settleTimer);
+          settleTimer = setTimeout(() => finish(null), 260);
+          return;
+        }
+
+        const cleanStr = stripTelnetIac(rawChunk).toString('utf8');
+        asciiAcc += cleanStr;
+
+        if (stage === 'banner' && asciiAcc.includes('QCONN')) {
+          banner = 'QCONN';
+          asciiAcc = '';
+          stage = 'info';
+          sock.write('Info\r\n');
+          return;
+        }
+
+        if (stage === 'info' && asciiAcc.includes('\n')) {
+          infoObj = parseQconnInfoLine(asciiAcc);
+          asciiAcc = '';
+          stage = 'sinfo';
+          sock.write('service sinfo\r\n');
+          return;
+        }
+
+        if (stage === 'sinfo' && asciiAcc.includes('OK')) {
+          asciiAcc = '';
+          stage = 'pids';
+          sock.write('get pids\r\n');
+          settleTimer = setTimeout(() => finish(null), 450);
         }
       });
     });
+  }
+
+  async pollSnapshot(timeoutMs = 12000) {
+    const snap = await this.inspectTarget(timeoutMs);
+    return {
+      host: this.host,
+      port: this.port,
+      timestamp: new Date().toISOString(),
+      ...snap,
+    };
+  }
+
+  async listProcesses(timeoutMs = 5000) {
+    const snap = await this.inspectTarget(timeoutMs);
+    return snap.processes;
   }
 }
 
@@ -225,6 +319,7 @@ export class QnxTargetConnector extends EventEmitter {
     this.ready = false;
     this.lastError = null;
     this.targetMeta = null;
+    this.qconnTimer = null;
     this.guardian = new QnxGuardianClient('127.0.0.1', qnxPort);
   }
 
@@ -368,7 +463,7 @@ export class QnxTargetConnector extends EventEmitter {
     if (mode === 'qconn') {
       const port = Number(cfg?.port ?? 8000);
       const qc = new QconnClient(host, port);
-      const info = await qc.inspectTarget(5000);
+      const info = await qc.inspectTarget(6000);
       this.mode = 'qconn';
       this.host = host;
       this.port = port;
@@ -377,7 +472,10 @@ export class QnxTargetConnector extends EventEmitter {
         protocol: 'qconn',
         banner: info.banner,
         services: info.services,
-        sysinfo: info.sysinfo.slice(0, 2000),
+        info: info.info,
+        processCount: info.processCount,
+        processes: info.processes,
+        sysinfo: info.sysinfo.slice(0, 2500),
       };
       return this.status();
     }
@@ -473,7 +571,40 @@ export class QnxTargetConnector extends EventEmitter {
     throw new Error('Live trace pull requires an active QNX QEMU, tcp_guardian, or ssh_tracelogger target');
   }
 
+  startQconnPolling(onSnapshot, intervalMs = 4000) {
+    this.stopQconnPolling();
+    const port = this.mode === 'qconn' ? this.port : 8000;
+    const host = this.host || '127.0.0.1';
+    const qc = new QconnClient(host, port);
+    this.qconnTimer = setInterval(async () => {
+      try {
+        const snap = await qc.pollSnapshot(4000);
+        this.targetMeta = {
+          ...(this.targetMeta ?? {}),
+          protocol: 'qconn',
+          banner: snap.banner,
+          services: snap.services,
+          info: snap.info,
+          processCount: snap.processCount,
+          processes: snap.processes,
+          sysinfo: snap.sysinfo.slice(0, 2500),
+        };
+        onSnapshot(snap);
+      } catch {
+        // Target qconn temporarily unreachable
+      }
+    }, intervalMs);
+  }
+
+  stopQconnPolling() {
+    if (this.qconnTimer) {
+      clearInterval(this.qconnTimer);
+      this.qconnTimer = null;
+    }
+  }
+
   shutdown() {
+    this.stopQconnPolling();
     this.guardian.close();
     if (this.sshProc && !this.sshProc.killed) {
       this.sshProc.kill('SIGTERM');

@@ -5,7 +5,9 @@ interface SchedulerTimelineViewProps {
   frames: TelemetryFrame[];
   frame: TelemetryFrame | null;
   currentIndex: number;
+  brushedRange?: [number, number] | null;
   onSeek: (idx: number) => void;
+  onBrushTickRange?: (range: [number, number] | null) => void;
 }
 
 const TRACKS: Array<{
@@ -13,12 +15,12 @@ const TRACKS: Array<{
   label: string;
   prioLabel: string;
 }> = [
-  { key: 'brake', label: 'aegis-brake', prioLabel: 'p18 · u103' },
-  { key: 'motor', label: 'aegis-motor', prioLabel: 'p17 · u105' },
-  { key: 'lidar', label: 'aegis-lidar', prioLabel: 'p16 · u101' },
-  { key: 'planner', label: 'aegis-planner', prioLabel: 'p14 · u102' },
-  { key: 'infotainment', label: 'aegis-infotainment', prioLabel: 'p10 [1-10] · u200' },
-  { key: 'mono', label: 'aegis-mono', prioLabel: 'p10 baseline · u104' },
+  { key: 'brake', label: 'aegis-brake', prioLabel: '18f · aegis_brake_t' },
+  { key: 'motor', label: 'aegis-motor', prioLabel: '17f · aegis_motor_t' },
+  { key: 'lidar', label: 'aegis-lidar', prioLabel: '16f · aegis_lidar_t' },
+  { key: 'planner', label: 'aegis-planner', prioLabel: '14f · aegis_planner_t' },
+  { key: 'infotainment', label: 'aegis-infotainment', prioLabel: '10->2s SPORADIC · u200' },
+  { key: 'mono', label: 'aegis-mono', prioLabel: '10f baseline · u104' },
 ];
 
 function colorForState(state: string): string {
@@ -51,9 +53,13 @@ export function SchedulerTimelineView({
   frames,
   frame,
   currentIndex,
+  brushedRange,
   onSeek,
+  onBrushTickRange,
 }: SchedulerTimelineViewProps) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [dragStartIdx, setDragStartIdx] = useState<number | null>(null);
+  const [dragCurIdx, setDragCurIdx] = useState<number | null>(null);
 
   const schedW = 860;
   const schedH = 204;
@@ -114,28 +120,76 @@ export function SchedulerTimelineView({
       <div className="evidence-card">
         <div className="card-head-row">
           <div className="card-kicker">
-            Fixed-Priority Scheduler &amp; Thread State Matrix (<code>DCMD_PROC_TIDSTATUS</code> · 5 QNX ECUs)
+            Fixed-Priority &amp; <code>SCHED_SPORADIC</code> Thread State Matrix (Drag to Brush Ticks)
           </div>
-          <span className="mono muted-caption">
-            {displayFrame
-              ? `T${displayFrame.tick} · brake ${displayFrame.qnx.procs.brake.state} · motor ${displayFrame.qnx.procs.motor?.state ?? 'RECEIVE'} · mono ${displayFrame.mono_world.collided ? 'COLLIDED' : displayFrame.mono.state}`
-              : 'No frames loaded'}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {brushedRange && onBrushTickRange && (
+              <button
+                type="button"
+                className="pill-btn subtle active-pill"
+                onClick={() => onBrushTickRange(null)}
+                title="Clear timeline brush filter"
+              >
+                Brushed T{brushedRange[0]}..T{brushedRange[1]} ×
+              </button>
+            )}
+            <span className="mono muted-caption">
+              {displayFrame
+                ? `T${displayFrame.tick} · brake ${displayFrame.qnx.procs.brake.state} · IVI p${displayFrame.qnx.procs.infotainment.prio}${displayFrame.qnx.procs.infotainment.sched_policy === 'SPORADIC' ? 's' : ''} (${displayFrame.qnx.procs.infotainment.secpol_type ?? 'aegis_ivi_t'})`
+                : 'No frames loaded'}
+            </span>
+          </div>
         </div>
 
         <svg
           className="ws-sched-svg"
           viewBox={`0 0 ${schedW} ${schedH}`}
-          onMouseLeave={() => setHoverIdx(null)}
+          onMouseLeave={() => {
+            setHoverIdx(null);
+            if (dragStartIdx !== null && dragCurIdx !== null && frames.length > 1) {
+              const lo = Math.min(dragStartIdx, dragCurIdx);
+              const hi = Math.max(dragStartIdx, dragCurIdx);
+              if (hi - lo >= 1 && onBrushTickRange) {
+                onBrushTickRange([frames[lo].tick, frames[hi].tick]);
+              }
+              setDragStartIdx(null);
+              setDragCurIdx(null);
+            }
+          }}
+          onMouseDown={(e) => {
+            if (frames.length <= 1) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const svgX = ((e.clientX - rect.left) / rect.width) * schedW;
+            const ratio = Math.max(0, Math.min(1, (svgX - plotLeft) / schedPlotW));
+            const idx = Math.round(ratio * (frames.length - 1));
+            setDragStartIdx(idx);
+            setDragCurIdx(idx);
+          }}
           onMouseMove={(e) => {
             if (frames.length <= 1) return;
             const rect = e.currentTarget.getBoundingClientRect();
             const svgX = ((e.clientX - rect.left) / rect.width) * schedW;
             const ratio = Math.max(0, Math.min(1, (svgX - plotLeft) / schedPlotW));
-            setHoverIdx(Math.round(ratio * (frames.length - 1)));
+            const idx = Math.round(ratio * (frames.length - 1));
+            setHoverIdx(idx);
+            if (dragStartIdx !== null) {
+              setDragCurIdx(idx);
+            }
           }}
-          onClick={() => {
-            if (hoverIdx !== null) onSeek(hoverIdx);
+          onMouseUp={() => {
+            if (dragStartIdx !== null && dragCurIdx !== null && frames.length > 1) {
+              const lo = Math.min(dragStartIdx, dragCurIdx);
+              const hi = Math.max(dragStartIdx, dragCurIdx);
+              if (hi - lo >= 1 && onBrushTickRange) {
+                onBrushTickRange([frames[lo].tick, frames[hi].tick]);
+              } else if (hoverIdx !== null) {
+                onSeek(hoverIdx);
+              }
+            } else if (hoverIdx !== null) {
+              onSeek(hoverIdx);
+            }
+            setDragStartIdx(null);
+            setDragCurIdx(null);
           }}
         >
           {TRACKS.map((tr, rIdx) => {
@@ -179,6 +233,19 @@ export function SchedulerTimelineView({
               </g>
             );
           })}
+
+          {frames.length > 0 && dragStartIdx !== null && dragCurIdx !== null && Math.abs(dragCurIdx - dragStartIdx) >= 1 && (
+            <rect
+              x={plotLeft + (Math.min(dragStartIdx, dragCurIdx) / Math.max(1, frames.length - 1)) * schedPlotW}
+              y={8}
+              width={Math.max(4, (Math.abs(dragCurIdx - dragStartIdx) / Math.max(1, frames.length - 1)) * schedPlotW)}
+              height={schedH - 26}
+              fill="rgba(20, 184, 166, 0.22)"
+              stroke="#14b8a6"
+              strokeWidth={1.2}
+              rx={3}
+            />
+          )}
 
           {frames.length > 0 && (
             <>

@@ -7,7 +7,7 @@ interface FaultInjectorBarProps {
   stagedFaults: FaultChipId[];
   activeScenario: ScenarioId;
   draggingFault: FaultChipId | null;
-  traceSource: 'live_ipc' | 'raw_kev' | 'uploaded_trace';
+  traceSource: 'fused' | 'live_ipc' | 'raw_kev' | 'uploaded_trace';
   traceLoading: boolean;
   packetCount: number;
   onDraggingFaultChange: (fault: FaultChipId | null) => void;
@@ -18,7 +18,7 @@ interface FaultInjectorBarProps {
   onIgniteStage: () => void;
   onTriggerFullStorm: () => void;
   onResetCruise: () => void;
-  onSwitchTraceSource: (kind: 'live_ipc' | 'raw_kev') => void;
+  onSwitchTraceSource: (kind: 'fused' | 'live_ipc' | 'raw_kev') => void;
 }
 
 const CHIP_SHORT_LABELS: Partial<Record<FaultChipId, string>> = {
@@ -175,10 +175,19 @@ export function FaultInjectorBar({
         <div className="ws-source-switch" role="group" aria-label="Kernel trace source">
           <button
             type="button"
+            className={`ws-src-btn ${traceSource === 'fused' ? 'active' : ''}`}
+            onClick={() => onSwitchTraceSource('fused')}
+            title="Interleave real QNX C11 wire taps with correlated .kev kernel events"
+          >
+            Fused
+          </button>
+          <button
+            type="button"
             className={`ws-src-btn ${traceSource === 'live_ipc' ? 'active' : ''}`}
             onClick={() => onSwitchTraceSource('live_ipc')}
+            title="C11 resource manager wire payloads only"
           >
-            IPC
+            C11 Wire
           </button>
           <button
             type="button"

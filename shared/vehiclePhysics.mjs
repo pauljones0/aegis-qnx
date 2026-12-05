@@ -42,13 +42,15 @@ export function computeMotorMetrics(speedMps, torqueNm) {
 }
 
 /**
- * Integrate one longitudinal EV step given electric motor shaft torque (N*m) and brake (%).
- * @param {{ speedMps: number; posM: number; obstacleDistM: number; collided: boolean }} lane
- * @param {{ torqueNm: number; brakePct: number; alive?: boolean; regenPct?: number }} act
- * @param {{ hazard: boolean; leadSpeedMps: number; dt?: number }} env
+ * Integrate one longitudinal + lateral 2D EV step given motor shaft torque (N*m), brake (%), and targetLaneX.
+ * @param {{ speedMps: number; posM: number; obstacleDistM: number; collided: boolean; laneX?: number; targetLaneX?: number; yawRad?: number }} lane
+ * @param {{ torqueNm: number; brakePct: number; alive?: boolean; regenPct?: number; targetLaneX?: number }} act
+ * @param {{ hazard: boolean; leadSpeedMps: number; dt?: number; inLaneHazardDistM?: number | null }} env
  */
 export function stepEvLane(lane, act, env) {
   const dt = env.dt ?? EV_PARAMS.dtSec;
+  const curLaneX = lane.laneX ?? 0;
+  const curTargetLaneX = act.targetLaneX ?? lane.targetLaneX ?? curLaneX;
   if (lane.collided) {
     return {
       speedMps: 0,
@@ -57,6 +59,9 @@ export function stepEvLane(lane, act, env) {
       collided: true,
       rpm: 0,
       powerKw: 0,
+      laneX: round3(curLaneX),
+      targetLaneX: round3(curTargetLaneX),
+      yawRad: 0,
     };
   }
 
@@ -83,10 +88,24 @@ export function stepEvLane(lane, act, env) {
     v = Math.max(0, Math.min(46.0, v + accel * dt));
   }
 
+  const clampedTargetX = Math.max(-3.8, Math.min(3.8, curTargetLaneX));
+  const latDiff = clampedTargetX - curLaneX;
+  const maxLatStep = alive && v > 0.4 ? Math.min(4.2, 1.4 + v * 0.14) * dt : 0;
+  const nextLaneX = Math.abs(latDiff) <= maxLatStep ? clampedTargetX : curLaneX + Math.sign(latDiff) * maxLatStep;
+  const yawRad =
+    alive && v > 0.5
+      ? round3(Math.max(-0.24, Math.min(0.24, ((nextLaneX - curLaneX) / (v * dt)) * 0.45)))
+      : 0;
+
   const posM = lane.posM + v * dt;
   let obstacleDistM = lane.obstacleDistM - (v - env.leadSpeedMps) * dt;
+  const hasInLaneRoadHazard = typeof env.inLaneHazardDistM === 'number';
+  if (hasInLaneRoadHazard) {
+    obstacleDistM = Math.min(obstacleDistM, env.inLaneHazardDistM);
+  }
+  const sameCenterAsCutIn = !env.hazard || Math.abs(nextLaneX) < 1.35;
   let collided = false;
-  if (env.hazard) {
+  if ((env.hazard && sameCenterAsCutIn) || hasInLaneRoadHazard) {
     if (obstacleDistM <= 0) {
       obstacleDistM = 0;
       collided = true;
@@ -105,6 +124,9 @@ export function stepEvLane(lane, act, env) {
     collided,
     rpm: metrics.rpm,
     powerKw: metrics.powerKw,
+    laneX: round3(nextLaneX),
+    targetLaneX: round3(clampedTargetX),
+    yawRad,
   };
 }
 
@@ -151,6 +173,9 @@ export function createHighwayWorld(seed = 2026) {
       collided: false,
       rpm: computeMotorMetrics(25.5, 42).rpm,
       powerKw: computeMotorMetrics(25.5, 42).powerKw,
+      laneX: 0,
+      targetLaneX: 0,
+      yawRad: 0,
     },
     qnx: {
       speedMps: 25.5,
@@ -159,10 +184,37 @@ export function createHighwayWorld(seed = 2026) {
       collided: false,
       rpm: computeMotorMetrics(25.5, 42).rpm,
       powerKw: computeMotorMetrics(25.5, 42).powerKw,
+      laneX: 0,
+      targetLaneX: 0,
+      yawRad: 0,
     },
     vehicles,
+    roadHazards: [],
+    nextHazardId: 1,
     rngState,
   };
+}
+
+/**
+ * Place a static 2D asphalt hazard (construction cone / barrier) ahead in the selected lane.
+ */
+export function placeRoadHazard(world, { laneX = 0, distM = 42.0, kind = 'cone' } = {}) {
+  world.roadHazards = world.roadHazards ?? [];
+  const clampedDist = Math.max(12, Math.min(95, Number(distM) || 42));
+  const id = world.nextHazardId ?? world.roadHazards.length + 1;
+  world.nextHazardId = id + 1;
+  world.roadHazards.push({
+    id,
+    laneX: Math.max(-3.8, Math.min(3.8, Number(laneX) || 0)),
+    worldZ: (world.qnx?.posM ?? 0) + clampedDist,
+    relZ: clampedDist,
+    kind,
+  });
+  return id;
+}
+
+export function clearRoadHazards(world) {
+  world.roadHazards = [];
 }
 
 /**
@@ -187,9 +239,9 @@ export function triggerCutInHazard(world, distM = 38.0, leadSpeedMps = 4.0) {
 }
 
 /**
- * Advance procedural background traffic relative to ego velocity for 1 tick (50 ms).
+ * Advance procedural background traffic + 2D EV lanes relative to ego velocity for 1 tick (50 ms).
  */
-export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec) {
+export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, options = {}) {
   world.tick += 1;
   world.tSec = round2(world.tick * dt);
 
@@ -199,8 +251,90 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec) {
     cruiseLeadSpeed = world.cutInLeadSpeedMps;
   }
 
-  world.qnx = stepEvLane(world.qnx, qnxAct, { hazard: world.hazard, leadSpeedMps: cruiseLeadSpeed, dt });
-  world.mono = stepEvLane(world.mono, monoAct, { hazard: world.hazard, leadSpeedMps: cruiseLeadSpeed, dt });
+  world.roadHazards = (world.roadHazards ?? []).filter((h) => h.worldZ - world.qnx.posM > -14);
+
+  const findInLaneRoadHazard = (laneObj) => {
+    const lx = laneObj.laneX ?? 0;
+    let best = null;
+    for (const h of world.roadHazards) {
+      if (Math.abs(h.laneX - lx) < 1.35) {
+        const d = h.worldZ - laneObj.posM;
+        if (d > -2 && (best === null || d < best)) best = d;
+      }
+    }
+    return best;
+  };
+
+  let qnxAdjLeft = 95.0;
+  let qnxAdjRight = 95.0;
+  for (const v of world.vehicles) {
+    if (v.relZ > 0 && v.relZ <= 120) {
+      if (v.laneX < -1.5 && v.relZ < qnxAdjLeft) qnxAdjLeft = round2(v.relZ);
+      if (v.laneX > 1.5 && v.relZ < qnxAdjRight) qnxAdjRight = round2(v.relZ);
+    }
+  }
+  for (const h of world.roadHazards) {
+    const hd = h.worldZ - world.qnx.posM;
+    if (hd > 0 && hd <= 120) {
+      if (h.laneX < -1.5 && hd < qnxAdjLeft) qnxAdjLeft = round2(hd);
+      if (h.laneX > 1.5 && hd < qnxAdjRight) qnxAdjRight = round2(hd);
+    }
+  }
+
+  let effectiveQnxAct = { ...qnxAct };
+  let effectiveMonoAct = { ...monoAct };
+
+  const manual = options.manualInput;
+  if (manual?.active) {
+    const steerDelta = (manual.steer ?? 0) * 4.5 * dt;
+    const baseTarget = Math.max(-3.8, Math.min(3.8, (world.qnx.targetLaneX ?? 0) + steerDelta));
+    effectiveQnxAct.targetLaneX = baseTarget;
+    if (manual.brake > 0) {
+      effectiveQnxAct.torqueNm = -45;
+      effectiveQnxAct.brakePct = Math.max(effectiveQnxAct.brakePct, manual.brake * 100);
+    } else if (manual.throttle > 0) {
+      effectiveQnxAct.torqueNm = 165 * manual.throttle;
+      effectiveQnxAct.brakePct = 0;
+    }
+    const qnxRoadHazard = findInLaneRoadHazard(world.qnx);
+    const inLaneThreat =
+      (world.hazard && Math.abs(world.qnx.laneX ?? 0) < 1.35 && world.qnx.obstacleDistM < 22) ||
+      (qnxRoadHazard !== null && qnxRoadHazard < 22);
+    if (inLaneThreat && world.qnx.speedMps > 2.5) {
+      // QNX safety actuator envelope overrides throttle with AEB when imminent
+      effectiveQnxAct.torqueNm = 0;
+      effectiveQnxAct.brakePct = 100;
+    }
+  } else if (options.evasiveEnabled) {
+    const qnxRoadHazard = findInLaneRoadHazard(world.qnx);
+    const blockedHere =
+      (world.hazard && Math.abs(world.qnx.laneX ?? 0) < 1.35 && world.qnx.obstacleDistM < 42) ||
+      (qnxRoadHazard !== null && qnxRoadHazard < 42);
+    if (blockedHere && Math.abs(world.qnx.laneX ?? 0) < 1.2) {
+      if (qnxAdjLeft >= 36) effectiveQnxAct.targetLaneX = -3.8;
+      else if (qnxAdjRight >= 36) effectiveQnxAct.targetLaneX = 3.8;
+    }
+  }
+
+  const qnxRoadDist = findInLaneRoadHazard(world.qnx);
+  const monoRoadDist = findInLaneRoadHazard(world.mono);
+
+  world.qnx = stepEvLane(world.qnx, effectiveQnxAct, {
+    hazard: world.hazard,
+    leadSpeedMps: cruiseLeadSpeed,
+    dt,
+    inLaneHazardDistM: qnxRoadDist,
+  });
+  world.mono = stepEvLane(world.mono, effectiveMonoAct, {
+    hazard: world.hazard,
+    leadSpeedMps: cruiseLeadSpeed,
+    dt,
+    inLaneHazardDistM: monoRoadDist,
+  });
+
+  for (const h of world.roadHazards) {
+    h.relZ = round2(h.worldZ - world.qnx.posM);
+  }
 
   const qnxVel = world.qnx.speedMps;
   let adjLeft = 95.0;
@@ -238,11 +372,11 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec) {
   return {
     tick: world.tick,
     tSec: world.tSec,
-    hazard: world.hazard,
+    hazard: world.hazard || world.roadHazards.length > 0,
     leadSpeedMps: round2(cruiseLeadSpeed),
-    trackCount: Math.max(1, trackCount),
-    adjLeftDistM: round2(adjLeft),
-    adjRightDistM: round2(adjRight),
-    laneOffsetM: round3(Math.sin(world.tick * 0.14) * 0.06),
+    trackCount: Math.max(1, trackCount + world.roadHazards.length),
+    adjLeftDistM: round2(Math.min(adjLeft, qnxAdjLeft)),
+    adjRightDistM: round2(Math.min(adjRight, qnxAdjRight)),
+    laneOffsetM: round3(world.qnx.laneX ?? Math.sin(world.tick * 0.14) * 0.06),
   };
 }

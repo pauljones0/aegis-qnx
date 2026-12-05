@@ -3,12 +3,16 @@ import {
   Camera,
   Check,
   ChevronDown,
+  Cone,
+  Gamepad2,
   Layers,
   Moon,
   Pause,
   Play,
   PlugZap,
+  Radar,
   RotateCcw,
+  Route,
   Shield,
   Sun,
   Terminal,
@@ -39,6 +43,7 @@ const VALID_SCENARIOS: ScenarioId[] = [
 ];
 const CAMERA_ORDER: CameraPreset[] = ['chase', 'topdown', 'side', 'studio'];
 const TRACE_VIEWS: TraceViewId[] = ['packets', 'flow', 'sched', 'proof'];
+const VALID_TRACE_SOURCES: TraceSourceKind[] = ['fused', 'live_ipc', 'raw_kev'];
 
 function getInitialQuery() {
   const sp = new URLSearchParams(window.location.search);
@@ -61,7 +66,8 @@ function getInitialQuery() {
     tlParam === 'full' ? 'full' : tlParam === 'split' ? 'split' : evidenceFlag ? 'full' : 'split';
 
   const tsParam = sp.get('traceSource');
-  const traceSource: TraceSourceKind = tsParam === 'raw_kev' ? 'raw_kev' : 'live_ipc';
+  const traceSource: TraceSourceKind =
+    tsParam && VALID_TRACE_SOURCES.includes(tsParam as TraceSourceKind) ? (tsParam as TraceSourceKind) : 'live_ipc';
 
   const filter = sp.get('filter') ?? '';
   const xray = sp.get('xray') === '1';
@@ -112,6 +118,7 @@ export function App() {
 
   const {
     scenario,
+    sessionMode,
     frames,
     cursor,
     setCursor,
@@ -126,6 +133,12 @@ export function App() {
     traceSourceLabel,
     traceLoading,
     tracePackets,
+    evasiveEnabled,
+    setEvasiveEnabled,
+    manualDrive,
+    setManualDrive,
+    addRoadHazard,
+    loadVerifiedCapturePreset,
     triggerFaults,
     injectCustomCommand,
     importTraceFile,
@@ -138,6 +151,10 @@ export function App() {
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initial.camera);
   const [cameraMenuOpen, setCameraMenuOpen] = useState(false);
   const [xrayOpen, setXrayOpen] = useState(initial.xray);
+  const [lidarCloudVisible, setLidarCloudVisible] = useState(true);
+  const [dropHazardMode, setDropHazardMode] = useState(false);
+  const [manualDriveEnabled, setManualDriveEnabled] = useState(false);
+  const [brushedRange, setBrushedRange] = useState<[number, number] | null>(null);
   const [theme, setTheme] = useState<StudioTheme>(initial.theme);
 
   // Docked Wireshark Workbench state
@@ -156,6 +173,7 @@ export function App() {
   const manualPacketSeekFrameRef = useRef<number | null>(null);
   const cameraMenuRef = useRef<HTMLDivElement | null>(null);
   const cockpitRef = useRef<HTMLDivElement | null>(null);
+  const pressedKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -207,11 +225,40 @@ export function App() {
     setCameraPreset((prev) => CAMERA_ORDER[(CAMERA_ORDER.indexOf(prev) + 1) % CAMERA_ORDER.length]);
   }, []);
 
-  // Keyboard shortcuts (ignored while typing inside input/textarea/select)
+  // Keyboard shortcuts & WASD manual drive (ignored while typing inside input/textarea/select)
   useEffect(() => {
+    const syncDriveFromKeys = () => {
+      const ks = pressedKeysRef.current;
+      const w = ks.has('w') || (manualDriveEnabled && ks.has('arrowup'));
+      const s = ks.has('s') || (manualDriveEnabled && ks.has('arrowdown'));
+      const a = ks.has('a') || (manualDriveEnabled && ks.has('arrowleft'));
+      const d = ks.has('d') || (manualDriveEnabled && ks.has('arrowright'));
+      const anyActive = manualDriveEnabled || w || s || a || d;
+      setManualDrive({
+        active: anyActive,
+        throttle: w ? 1 : 0,
+        brake: s ? 1 : 0,
+        steer: a ? -1 : d ? 1 : 0,
+      });
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const kl = e.key.toLowerCase();
+
+      if (kl === 'w' || kl === 'a' || kl === 's' || kl === 'd') {
+        pressedKeysRef.current.add(kl);
+        syncDriveFromKeys();
+        return;
+      }
+
+      if (manualDriveEnabled && (kl === 'arrowup' || kl === 'arrowdown' || kl === 'arrowleft' || kl === 'arrowright')) {
+        e.preventDefault();
+        pressedKeysRef.current.add(kl);
+        syncDriveFromKeys();
+        return;
+      }
 
       if (e.key === ' ') {
         e.preventDefault();
@@ -222,22 +269,64 @@ export function App() {
       } else if (e.key === 'ArrowRight') {
         setPlaying(false);
         setCursor((c) => Math.min(Math.max(0, frames.length - 1), c + 1));
-      } else if (e.key === 'c' || e.key === 'C') {
+      } else if (kl === 'c') {
         cycleCamera();
-      } else if (e.key === 'x' || e.key === 'X') {
+      } else if (kl === 'x') {
         setXrayOpen((v) => !v);
-      } else if (e.key === 't' || e.key === 'T') {
+      } else if (kl === 'l') {
+        setLidarCloudVisible((v) => !v);
+      } else if (kl === 't') {
         setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-      } else if (e.key === 'e' || e.key === 'E') {
+      } else if (kl === 'e') {
         setTraceOpen((v) => !v);
       } else if (e.key === 'Escape') {
         setCameraMenuOpen(false);
+        setDropHazardMode(false);
         if (traceLayout === 'full') setTraceLayout('split');
       }
     };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const kl = e.key.toLowerCase();
+      if (pressedKeysRef.current.has(kl)) {
+        pressedKeysRef.current.delete(kl);
+        syncDriveFromKeys();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [frames.length, setPlaying, setCursor, cycleCamera, traceLayout]);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [frames.length, setPlaying, setCursor, cycleCamera, traceLayout, manualDriveEnabled, setManualDrive]);
+
+  const handleBrushTickRange = useCallback((range: [number, number] | null) => {
+    setBrushedRange(range);
+    if (range) {
+      setFilterExpr(`tick >= ${range[0]} && tick <= ${range[1]}`);
+      setTraceView('packets');
+    } else {
+      setFilterExpr('');
+    }
+  }, []);
+
+  const handlePickEcu = useCallback((ecu: QnxSandboxId) => {
+    const expr =
+      ecu === 'motor'
+        ? 'dst contains motor || src contains motor'
+        : ecu === 'brake'
+          ? 'dst contains actuator || src contains brake'
+          : ecu === 'lidar'
+            ? 'src contains lidar || dst contains lidar'
+            : ecu === 'planner'
+              ? 'src contains planner || dst contains planner'
+              : 'uid == 200 || src contains infotainment';
+    setFilterExpr(expr);
+    setTraceOpen(true);
+    setTraceView('packets');
+  }, []);
 
   const eventsUpToTick = useMemo<TelemetryEvent[]>(() => {
     const list: TelemetryEvent[] = [];
@@ -260,9 +349,18 @@ export function App() {
       : { height: `${stagePct}%` };
 
   const targetBadgeText =
-    targetStatus.mode === 'offline'
-      ? 'Verified QNX Sandbox · SHA-256'
-      : `${targetStatus.mode.toUpperCase()} · ${targetStatus.host}:${targetStatus.port}`;
+    sessionMode === 'live_qnx'
+      ? `Live QNX 8.0 Kernel · ${targetStatus.host}:${targetStatus.port}`
+      : sessionMode === 'verified_replay'
+        ? 'Verified QNX 8.0 Capture · SHA-256'
+        : 'Interactive Sandbox · Calibrated from QNX 8.0 Captures';
+
+  const targetBadgeCompact =
+    sessionMode === 'live_qnx'
+      ? 'Live QNX 8.0'
+      : sessionMode === 'verified_replay'
+        ? 'SHA-256 Replay'
+        : 'Interactive Sandbox';
 
   return (
     <div className="app-shell">
@@ -276,7 +374,7 @@ export function App() {
 
           <button
             type="button"
-            className={`target-status-pill ${targetStatus.mode !== 'offline' ? 'live' : ''}`}
+            className={`target-status-pill ${sessionMode === 'live_qnx' ? 'live' : sessionMode === 'verified_replay' ? 'verified' : ''}`}
             onClick={() => {
               setTraceOpen(true);
               setTraceView('proof');
@@ -285,8 +383,32 @@ export function App() {
           >
             <PlugZap size={11} />
             <span className="target-label-full">{targetBadgeText}</span>
-            <span className="target-label-compact">SHA-256 Sandbox</span>
+            <span className="target-label-compact">{targetBadgeCompact}</span>
           </button>
+
+          <select
+            className="preset-select mono"
+            aria-label="Verified QNX 8.0 capture presets"
+            value={sessionMode === 'verified_replay' ? scenario : ''}
+            onChange={(e) => {
+              const val = e.target.value as ScenarioId | '';
+              if (val) {
+                void loadVerifiedCapturePreset(val);
+              } else {
+                void injectCustomCommand({ action: 'reset', summary: 'Interactive Sandbox resumed' });
+              }
+            }}
+            title="Switch between continuous Interactive Sandbox and exact SHA-256 Verified QEMU Captures"
+          >
+            <option value="">Interactive Sandbox</option>
+            <option value="baseline_cruise">SHA-256: Cruise</option>
+            <option value="kill_lidar">SHA-256: Kill LiDAR</option>
+            <option value="segv_planner">SHA-256: SEGV Planner</option>
+            <option value="cpu_flood">SHA-256: CPU Flood</option>
+            <option value="rogue_brake">SHA-256: Rogue Brake</option>
+            <option value="rogue_motor">SHA-256: Rogue Motor</option>
+            <option value="chaos_storm">SHA-256: Chaos Storm</option>
+          </select>
 
           <span className={`phase-pill phase-${phase} mono`} title={statusBanner}>
             {phase === 'safe_stop'
@@ -367,6 +489,54 @@ export function App() {
 
         {/* Right Utility Controls */}
         <div className="utility-cluster">
+          <button
+            type="button"
+            className={`pill-btn ${lidarCloudVisible ? 'active-pill' : ''}`}
+            onClick={() => setLidarCloudVisible((v) => !v)}
+            aria-pressed={lidarCloudVisible}
+            title="Toggle 180-ray zero-copy SHM 3D LiDAR point cloud (L)"
+          >
+            <Radar size={12} />
+            <span className="util-lbl">LiDAR</span>
+          </button>
+
+          <button
+            type="button"
+            className={`pill-btn ${evasiveEnabled ? 'active-pill' : ''}`}
+            onClick={() => setEvasiveEnabled(!evasiveEnabled)}
+            aria-pressed={evasiveEnabled}
+            title="Autonomous 2D evasive lane change when adjacent lane is clear"
+          >
+            <Route size={12} />
+            <span className="util-lbl">Swerve</span>
+          </button>
+
+          <button
+            type="button"
+            className={`pill-btn ${manualDriveEnabled || manualDrive.active ? 'active-pill' : ''}`}
+            onClick={() => {
+              const next = !manualDriveEnabled;
+              setManualDriveEnabled(next);
+              setManualDrive({ active: next, throttle: 0, brake: 0, steer: 0 });
+            }}
+            aria-pressed={manualDriveEnabled || manualDrive.active}
+            title="Drive QNX EV manually using WASD or Arrow keys (with QNX AEB override safety envelope)"
+          >
+            <Gamepad2 size={12} />
+            <span className="util-lbl">WASD</span>
+          </button>
+
+          <button
+            type="button"
+            className={`pill-btn ${dropHazardMode ? 'active-pill' : ''}`}
+            onClick={() => setDropHazardMode((v) => !v)}
+            aria-pressed={dropHazardMode}
+            title="Click highway asphalt (or Shift+Click anytime) to place a road hazard cone"
+          >
+            <Cone size={12} />
+            <span className="util-lbl">Hazard</span>
+          </button>
+
           <div className="camera-picker" ref={cameraMenuRef}>
             <button
               type="button"
@@ -445,7 +615,14 @@ export function App() {
             cameraPreset={cameraPreset}
             theme={theme}
             xrayOpen={xrayOpen}
+            lidarCloudVisible={lidarCloudVisible}
+            dropHazardMode={dropHazardMode}
             draggingFault={draggingFault}
+            onPickEcu={handlePickEcu}
+            onPlaceRoadHazard={(laneX, distM) => {
+              addRoadHazard(laneX, distM, 'cone');
+              setDropHazardMode(false);
+            }}
             onDropFaultOnSubsystem={(fault, target) => {
               setDraggingFault(null);
               if (target === 'highway') {
@@ -518,7 +695,9 @@ export function App() {
           traceSource={traceSource}
           traceSourceLabel={traceSourceLabel}
           traceLoading={traceLoading}
+          brushedRange={brushedRange}
           onStartSplitterDrag={() => handleStartSplitterDrag()}
+          onBrushTickRange={handleBrushTickRange}
           onLayoutChange={setTraceLayout}
           onViewChange={setTraceView}
           onSelectPacket={(pkt) => {

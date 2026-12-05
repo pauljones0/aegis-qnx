@@ -89,6 +89,20 @@ export interface TrafficSnapshotItem {
   hazardSignaled?: boolean;
 }
 
+export interface RoadHazardSnapshotItem {
+  id: number;
+  laneX: number;
+  relZ: number;
+  kind: string;
+}
+
+export interface ManualDriveInput {
+  active: boolean;
+  throttle: number;
+  brake: number;
+  steer: number;
+}
+
 export interface TelemetryEvent {
   tick: number;
   msg: string;
@@ -110,6 +124,7 @@ export interface TelemetryFrame {
   fault_injected: boolean;
   lead_speed_mps?: number;
   traffic?: TrafficSnapshotItem[];
+  road_hazards?: RoadHazardSnapshotItem[];
   mono_world: WorldLaneState;
   qnx_world: WorldLaneState;
   mono: MonoState;

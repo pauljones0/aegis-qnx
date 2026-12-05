@@ -93,7 +93,9 @@ function inferStructType(pkt) {
   if (abi.includes('aegis_actuator_status_t')) return 5;
   if (abi.includes('_pulse')) return 6;
   if (abi.includes('.kev')) return 7;
+  if (abi.includes('aegis_lidar_shm_t')) return 8;
   const op = (pkt.op ?? '').toUpperCase();
+  if (op.includes('GET_LIDAR_SHM')) return 8;
   if (op.includes('SET_SCAN') || op.includes('WAIT_SCAN')) return 1;
   if (op.includes('SET_TORQUE') || op.includes('TORQUE_CUT')) return 3;
   if (op.includes('WAIT_MOTOR_STATUS')) return 4;
@@ -110,6 +112,7 @@ const STRUCT_ID_NAMES = {
   5: 'aegis_actuator_status_t (64B LE)',
   6: 'struct _pulse (24B LE)',
   7: 'QNX traceevent_t (.kev)',
+  8: 'aegis_lidar_shm_t (24B LE)',
 };
 
 function encodeAqnxPacket(pkt, encoder) {

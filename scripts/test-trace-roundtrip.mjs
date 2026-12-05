@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { parseKev, parseTraceprinterOutput } from '../shared/kevParser.mjs';
 import { decodePcapng, encodePcapng } from '../shared/pcapngCodec.mjs';
 import {
+  clearRoadHazards,
   computeMotorMetrics,
   createHighwayWorld,
+  placeRoadHazard,
   stepEvLane,
   stepHighwayWorld,
   triggerCutInHazard,
@@ -129,7 +131,24 @@ function testVehiclePhysics() {
     { hazard: true, leadSpeedMps: 0 },
   );
   assert.equal(idle.speedMps, 0);
-  console.log('[PASS] shared/vehiclePhysics.mjs verified');
+
+  // 2D Evasive lane swerve & manual road hazard placement
+  const world2d = createHighwayWorld(99);
+  placeRoadHazard(world2d, { laneX: 0, distM: 36, kind: 'cone' });
+  assert.equal(world2d.roadHazards.length, 1);
+  for (let i = 0; i < 45; i += 1) {
+    stepHighwayWorld(
+      world2d,
+      { torqueNm: 20, brakePct: 0, alive: true },
+      { torqueNm: 20, brakePct: 0, alive: true },
+      0.05,
+      { evasiveEnabled: true },
+    );
+  }
+  assert.ok(Math.abs(world2d.qnx.laneX) > 1.8, `Expected QNX 2D evasive swerve, got laneX=${world2d.qnx.laneX}`);
+  clearRoadHazards(world2d);
+  assert.equal(world2d.roadHazards.length, 0);
+  console.log(`[PASS] shared/vehiclePhysics.mjs 1D + 2D verified (swerve laneX=${world2d.qnx.laneX})`);
 }
 
 function main() {

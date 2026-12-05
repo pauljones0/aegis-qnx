@@ -143,6 +143,17 @@ async function main() {
         `lidar ${first.qnx.procs.lidar.pid}->${last.qnx.procs.lidar.pid}, ` +
         `planner ${first.qnx.procs.planner.pid}->${last.qnx.procs.planner.pid}`,
     );
+
+    const qcRes = await fetch(`${baseUrl}/api/target/qconn-snapshot`);
+    assert.equal(qcRes.status, 200, `Expected qconn-snapshot 200, got ${qcRes.status}`);
+    const qc = await qcRes.json();
+    assert.equal(qc.ok, true);
+    assert(qc.info?.SYSNAME === 'QNX' && qc.processCount >= 5, `Unexpected qconn snapshot: ${JSON.stringify(qc)}`);
+    assert(
+      qc.processes.some((p) => p.includes('aegis-guardian') || p.includes('procnto')),
+      'qconn process list missing QNX binaries',
+    );
+    console.log(`Verified /api/target/qconn-snapshot (${qc.processCount} processes, RELEASE=${qc.info?.RELEASE})`);
   } finally {
     bridge.kill('SIGTERM');
     await new Promise((r) => {

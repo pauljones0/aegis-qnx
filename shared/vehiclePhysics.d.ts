@@ -5,6 +5,9 @@ export interface EvLanePhysicsState {
   collided: boolean;
   rpm: number;
   powerKw: number;
+  laneX?: number;
+  targetLaneX?: number;
+  yawRad?: number;
 }
 
 export interface TrafficVehicleState {
@@ -15,6 +18,14 @@ export interface TrafficVehicleState {
   speedMps: number;
   isCutInTarget: boolean;
   hazardSignaled: boolean;
+}
+
+export interface RoadHazardState {
+  id: number;
+  laneX: number;
+  worldZ: number;
+  relZ: number;
+  kind: string;
 }
 
 export interface HighwayWorld {
@@ -28,26 +39,47 @@ export interface HighwayWorld {
   mono: EvLanePhysicsState;
   qnx: EvLanePhysicsState;
   vehicles: TrafficVehicleState[];
+  roadHazards?: RoadHazardState[];
+  nextHazardId?: number;
   rngState: number;
 }
 
 export function computeMotorMetrics(speedMps: number, torqueNm: number): { rpm: number; powerKw: number };
 
 export function stepEvLane(
-  lane: { speedMps: number; posM: number; obstacleDistM: number; collided: boolean },
-  act: { torqueNm: number; brakePct: number; alive?: boolean; regenPct?: number },
-  env: { hazard: boolean; leadSpeedMps: number; dt?: number },
+  lane: {
+    speedMps: number;
+    posM: number;
+    obstacleDistM: number;
+    collided: boolean;
+    laneX?: number;
+    targetLaneX?: number;
+    yawRad?: number;
+  },
+  act: { torqueNm: number; brakePct: number; alive?: boolean; regenPct?: number; targetLaneX?: number },
+  env: { hazard: boolean; leadSpeedMps: number; dt?: number; inLaneHazardDistM?: number | null },
 ): EvLanePhysicsState;
 
 export function createHighwayWorld(seed?: number): HighwayWorld;
+
+export function placeRoadHazard(
+  world: HighwayWorld,
+  opts?: { laneX?: number; distM?: number; kind?: string },
+): number;
+
+export function clearRoadHazards(world: HighwayWorld): void;
 
 export function triggerCutInHazard(world: HighwayWorld, distM?: number, leadSpeedMps?: number): void;
 
 export function stepHighwayWorld(
   world: HighwayWorld,
-  qnxAct: { torqueNm: number; brakePct: number; alive?: boolean; regenPct?: number },
-  monoAct: { torqueNm: number; brakePct: number; alive?: boolean; regenPct?: number },
+  qnxAct: { torqueNm: number; brakePct: number; alive?: boolean; regenPct?: number; targetLaneX?: number },
+  monoAct: { torqueNm: number; brakePct: number; alive?: boolean; regenPct?: number; targetLaneX?: number },
   dt?: number,
+  options?: {
+    evasiveEnabled?: boolean;
+    manualInput?: { active: boolean; throttle: number; brake: number; steer: number };
+  },
 ): {
   tick: number;
   tSec: number;
