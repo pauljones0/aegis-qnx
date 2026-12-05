@@ -1,0 +1,7 @@
+/.run/
+/node_modules/
+/dist/
+/build/
+/client/public/data/
+__pycache__/
+*.o
