@@ -2,6 +2,8 @@ export type ScenarioId = 'kill_lidar' | 'segv_planner' | 'cpu_flood' | 'rogue_br
 
 export type TransportMode = 'replay' | 'live';
 
+export type QnxSandboxId = 'lidar' | 'planner' | 'brake' | 'infotainment';
+
 export interface QnxProcInfo {
   alive: boolean;
   pid: number;
@@ -65,14 +67,24 @@ export interface TelemetryFrame {
   events: TelemetryEvent[];
 }
 
+export interface ScenarioChapter {
+  tick: number;
+  label: string;
+}
+
 export interface ScenarioSpec {
   id: ScenarioId;
   shortLabel: string;
+  triggerLabel: string;
   title: string;
   faultTag: string;
   ffiAxis: string;
-  monoFailureLabel: string;
-  qnxMechanismLabel: string;
+  approachStory: string;
+  faultStory: string;
+  safeStopStory: string;
+  shieldTag: string;
+  activeSandbox: QnxSandboxId;
+  chapters: ScenarioChapter[];
   qnxApis: string[];
 }
 

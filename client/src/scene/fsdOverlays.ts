@@ -1,11 +1,19 @@
 import * as THREE from 'three';
 
-const CORRIDOR_SEGMENTS = 36;
+const CORRIDOR_SEGMENTS = 38;
 const CUTIN_SEGMENTS = 24;
-const LIDAR_POINTS = 1400;
 
+/**
+ * Refined FSD perception overlays:
+ * - Single tapered luminous trajectory spline beneath Ego
+ * - Crisp stopping clearance threshold bar & subtle holographic curtain
+ * - Smooth amber lane-merge prediction ribbon (ticks 14..30)
+ * - Calm concentric LiDAR perception scan waves + SUV target contour line (zero confetti dots)
+ * - Soft crimson impact ripple on Monolithic collision
+ */
 export class FsdOverlays {
   private readonly isQnx: boolean;
+  private theme: 'dark' | 'light' = 'dark';
 
   private readonly corridorGeo = new THREE.BufferGeometry();
   private readonly corridorMat: THREE.ShaderMaterial;
@@ -22,17 +30,15 @@ export class FsdOverlays {
   private readonly crashRippleMesh: THREE.Mesh;
   private readonly crashRippleMat: THREE.ShaderMaterial;
 
-  private readonly lidarGeo = new THREE.BufferGeometry();
-  private readonly lidarPos = new Float32Array(LIDAR_POINTS * 3);
-  private readonly lidarCol = new Float32Array(LIDAR_POINTS * 3);
-  private readonly lidarAlpha = new Float32Array(LIDAR_POINTS);
-  private readonly lidarPoints: THREE.Points | null = null;
-  private readonly lidarMat: THREE.ShaderMaterial | null = null;
+  private readonly scanPlaneMesh: THREE.Mesh | null = null;
+  private readonly scanPlaneMat: THREE.ShaderMaterial | null = null;
+  private readonly targetArcMesh: THREE.Mesh | null = null;
+  private readonly targetArcMat: THREE.ShaderMaterial | null = null;
 
   constructor(scene: THREE.Scene, isQnx: boolean) {
     this.isQnx = isQnx;
 
-    // 1. Custom GLSL Volumetric FSD Drive Path Ribbon
+    // 1. Tapered Volumetric Trajectory Spline
     const vertCount = (CORRIDOR_SEGMENTS + 1) * 2;
     const posArr = new Float32Array(vertCount * 3);
     const uvArr = new Float32Array(vertCount * 2);
@@ -55,8 +61,8 @@ export class FsdOverlays {
 
     this.corridorMat = new THREE.ShaderMaterial({
       uniforms: {
-        uColor: { value: new THREE.Color(isQnx ? 0x00e5c8 : 0x38bdf8) },
-        uEdgeColor: { value: new THREE.Color(isQnx ? 0x5eead4 : 0x7dd3fc) },
+        uColor: { value: new THREE.Color(isQnx ? 0x14b8a6 : 0x60a5fa) },
+        uEdgeColor: { value: new THREE.Color(isQnx ? 0x5eead4 : 0x93c5fd) },
         uOpacity: { value: 0.72 },
         uFlowPhase: { value: 0.0 },
       },
@@ -75,19 +81,15 @@ export class FsdOverlays {
         uniform float uFlowPhase;
 
         void main() {
-          float distCenter = abs(vUv.x - 0.5) * 2.0; // 0 at center, 1 at outer rail
-          float body = exp(-distCenter * distCenter * 2.1) * 0.34;
-          float innerGlow = (1.0 - smoothstep(0.75, 0.94, distCenter)) * 0.14;
-          // Crisp luminous outer rails framing the planned corridor
-          float rail = smoothstep(0.84, 0.94, distCenter) * (1.0 - smoothstep(0.96, 1.0, distCenter));
-          // Subtle traveling FSD spline pulse waves
-          float wave = 0.85 + 0.15 * sin(vUv.y * 18.0 - uFlowPhase * 2.6);
-          // Fade softly right out of front bumper and toward stopping end
-          float ends = smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.88, 1.0, vUv.y) * 0.55);
+          float distCenter = abs(vUv.x - 0.5) * 2.0;
+          float body = exp(-distCenter * distCenter * 2.4) * 0.34;
+          float rail = smoothstep(0.86, 0.95, distCenter) * (1.0 - smoothstep(0.97, 1.0, distCenter));
+          float wave = 0.86 + 0.14 * sin(vUv.y * 16.0 - uFlowPhase * 2.4);
+          float ends = smoothstep(0.0, 0.09, vUv.y) * (1.0 - smoothstep(0.85, 1.0, vUv.y) * 0.65);
 
-          float alpha = (body * wave + innerGlow + rail * 0.92) * ends * uOpacity;
-          vec3 col = mix(uColor, uEdgeColor, rail * 0.85 + (1.0 - distCenter) * 0.15);
-          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
+          float alpha = (body * wave + rail * 0.88) * ends * uOpacity;
+          vec3 col = mix(uColor, uEdgeColor, rail * 0.85 + (1.0 - distCenter) * 0.12);
+          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.90));
         }
       `,
       transparent: true,
@@ -95,24 +97,23 @@ export class FsdOverlays {
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
     });
-    const corridorMesh = new THREE.Mesh(this.corridorGeo, this.corridorMat);
-    scene.add(corridorMesh);
+    scene.add(new THREE.Mesh(this.corridorGeo, this.corridorMat));
 
-    // 2. Holographic Safe-Stop Clearance Threshold Line & Vertical Stopping Curtain
+    // 2. Clean Safe-Stop Threshold Bar & Subtle Curtain
     this.safeBarMat = new THREE.MeshBasicMaterial({
-      color: 0x00e5c8,
+      color: 0x2dd4bf,
       transparent: true,
       opacity: 0,
       depthWrite: false,
     });
-    this.safeBarMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.26, 0.14), this.safeBarMat);
+    this.safeBarMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.15, 0.10), this.safeBarMat);
     this.safeBarMesh.rotation.x = -Math.PI / 2;
-    this.safeBarMesh.position.set(0, 0.032, 8.2);
+    this.safeBarMesh.position.set(0, 0.028, 8.2);
     scene.add(this.safeBarMesh);
 
     this.safeWallMat = new THREE.ShaderMaterial({
       uniforms: {
-        uColor: { value: new THREE.Color(0x00e5c8) },
+        uColor: { value: new THREE.Color(0x14b8a6) },
         uOpacity: { value: 0.0 },
       },
       vertexShader: `
@@ -127,10 +128,10 @@ export class FsdOverlays {
         uniform vec3 uColor;
         uniform float uOpacity;
         void main() {
-          float vert = pow(1.0 - vUv.y, 2.1);
-          float horiz = smoothstep(0.0, 0.12, vUv.x) * (1.0 - smoothstep(0.88, 1.0, vUv.x));
-          float bottomEdge = smoothstep(0.10, 0.0, vUv.y) * 0.9;
-          float a = (vert * 0.42 + bottomEdge) * horiz * uOpacity;
+          float vert = pow(1.0 - vUv.y, 2.5);
+          float horiz = smoothstep(0.0, 0.14, vUv.x) * (1.0 - smoothstep(0.86, 1.0, vUv.x));
+          float bottomEdge = smoothstep(0.10, 0.0, vUv.y) * 0.85;
+          float a = (vert * 0.34 + bottomEdge) * horiz * uOpacity;
           gl_FragColor = vec4(uColor, a);
         }
       `,
@@ -139,11 +140,11 @@ export class FsdOverlays {
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
     });
-    this.safeWallMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.26, 0.64), this.safeWallMat);
-    this.safeWallMesh.position.set(0, 0.34, 8.2);
+    this.safeWallMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.15, 0.48), this.safeWallMat);
+    this.safeWallMesh.position.set(0, 0.25, 8.2);
     scene.add(this.safeWallMesh);
 
-    // 3. Curved Amber Cut-In Prediction Ribbon (ticks 14..30)
+    // 3. Smooth Amber Cut-In Prediction Ribbon
     const cutVertCount = (CUTIN_SEGMENTS + 1) * 2;
     const cutPos = new Float32Array(cutVertCount * 3);
     const cutUvs = new Float32Array(cutVertCount * 2);
@@ -180,11 +181,11 @@ export class FsdOverlays {
         uniform float uTime;
         void main() {
           float sideFade = 1.0 - pow(abs(vUv.x - 0.5) * 2.0, 2.2);
-          float chevron = fract((vUv.y - abs(vUv.x - 0.5) * 0.25) * 5.0 - uTime * 2.4);
+          float chevron = fract((vUv.y - abs(vUv.x - 0.5) * 0.22) * 5.0 - uTime * 2.2);
           float bar = smoothstep(0.15, 0.35, chevron) * (1.0 - smoothstep(0.65, 0.85, chevron));
-          float ends = smoothstep(0.0, 0.12, vUv.y) * (1.0 - smoothstep(0.85, 1.0, vUv.y));
-          float a = (0.28 + bar * 0.52) * sideFade * ends * uOpacity;
-          gl_FragColor = vec4(0.98, 0.65, 0.08, a);
+          float ends = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.84, 1.0, vUv.y));
+          float a = (0.24 + bar * 0.48) * sideFade * ends * uOpacity;
+          gl_FragColor = vec4(0.96, 0.62, 0.06, a);
         }
       `,
       transparent: true,
@@ -195,7 +196,7 @@ export class FsdOverlays {
     this.cutInMesh = new THREE.Mesh(this.cutInGeo, this.cutInMat);
     scene.add(this.cutInMesh);
 
-    // 4. Crash Shockwave Ripple (Monolithic impact highlight)
+    // 4. Crimson Crash Shockwave Ripple
     this.crashRippleMat = new THREE.ShaderMaterial({
       uniforms: {
         uOpacity: { value: 0.0 },
@@ -213,13 +214,13 @@ export class FsdOverlays {
         uniform float uOpacity;
         uniform float uTime;
         void main() {
-          float d = length(vUv - 0.5) * 2.0; // 0..1
-          float pulse = fract(uTime * 0.9);
-          float ring1 = smoothstep(0.06, 0.0, abs(d - (0.35 + pulse * 0.58)));
-          float ring2 = smoothstep(0.05, 0.0, abs(d - 0.52)) * 0.7;
+          float d = length(vUv - 0.5) * 2.0;
+          float pulse = fract(uTime * 0.85);
+          float ring1 = smoothstep(0.055, 0.0, abs(d - (0.35 + pulse * 0.58)));
+          float ring2 = smoothstep(0.045, 0.0, abs(d - 0.52)) * 0.65;
           float outerMask = 1.0 - smoothstep(0.82, 1.0, d);
           float a = (ring1 * (1.0 - pulse) * 0.85 + ring2) * outerMask * uOpacity;
-          gl_FragColor = vec4(0.96, 0.24, 0.24, a);
+          gl_FragColor = vec4(0.95, 0.24, 0.24, a);
         }
       `,
       transparent: true,
@@ -229,46 +230,101 @@ export class FsdOverlays {
     });
     this.crashRippleMesh = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.6), this.crashRippleMat);
     this.crashRippleMesh.rotation.x = -Math.PI / 2;
-    this.crashRippleMesh.position.set(0, 0.028, 2.38);
+    this.crashRippleMesh.position.set(0, 0.026, 2.38);
     scene.add(this.crashRippleMesh);
 
-    // 5. High-Precision Micro-LiDAR Point Cloud (QNX lane only, custom anti-aliased shader)
+    // 5. Restrained Ground-Wave Perception Scan Ripples (QNX lane only)
     if (isQnx) {
-      this.lidarGeo.setAttribute('position', new THREE.BufferAttribute(this.lidarPos, 3));
-      this.lidarGeo.setAttribute('aColor', new THREE.BufferAttribute(this.lidarCol, 3));
-      this.lidarGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.lidarAlpha, 1));
-
-      this.lidarMat = new THREE.ShaderMaterial({
+      this.scanPlaneMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(0x14b8a6) },
+          uPhase: { value: 0.0 },
+          uOpacity: { value: 0.45 },
+        },
         vertexShader: `
-          attribute vec3 aColor;
-          attribute float aAlpha;
-          varying vec3 vColor;
-          varying float vAlpha;
+          varying vec2 vPos;
           void main() {
-            vColor = aColor;
-            vAlpha = aAlpha;
-            vec4 mv = modelViewMatrix * vec4(position, 1.0);
-            gl_PointSize = clamp(34.0 / max(1.0, -mv.z), 2.5, 6.8);
-            gl_Position = projectionMatrix * mv;
+            vPos = position.xy;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
           }
         `,
         fragmentShader: `
-          varying vec3 vColor;
-          varying float vAlpha;
+          varying vec2 vPos;
+          uniform vec3 uColor;
+          uniform float uPhase;
+          uniform float uOpacity;
           void main() {
-            vec2 c = gl_PointCoord - 0.5;
-            float r2 = dot(c, c) * 4.0;
-            if (r2 > 1.0) discard;
-            float falloff = exp(-r2 * 4.2);
-            gl_FragColor = vec4(vColor, falloff * vAlpha);
+            vec2 p = vec2(vPos.x, vPos.y - 0.5); // origin near Ego sensor
+            float r = length(p);
+            float forwardMask = smoothstep(-0.2, 0.35, vPos.y / max(1.0, r));
+            float w1 = fract(uPhase);
+            float w2 = fract(uPhase + 0.5);
+            float ring1 = smoothstep(0.32, 0.0, abs(r - (4.0 + w1 * 24.0))) * (1.0 - w1);
+            float ring2 = smoothstep(0.32, 0.0, abs(r - (4.0 + w2 * 24.0))) * (1.0 - w2);
+            float distFade = 1.0 - smoothstep(18.0, 29.0, r);
+            float edgeFade = 1.0 - smoothstep(5.0, 6.2, abs(vPos.x));
+            float a = (ring1 + ring2) * 0.35 * forwardMask * distFade * edgeFade * uOpacity;
+            gl_FragColor = vec4(uColor, a);
           }
         `,
         transparent: true,
         depthWrite: false,
+        side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
       });
-      this.lidarPoints = new THREE.Points(this.lidarGeo, this.lidarMat);
-      scene.add(this.lidarPoints);
+      this.scanPlaneMesh = new THREE.Mesh(new THREE.PlaneGeometry(12.4, 34.0), this.scanPlaneMat);
+      this.scanPlaneMesh.rotation.x = -Math.PI / 2;
+      this.scanPlaneMesh.position.set(0, 0.014, 16.0);
+      scene.add(this.scanPlaneMesh);
+
+      this.targetArcMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(0x2dd4bf) },
+          uOpacity: { value: 0.55 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          varying vec2 vUv;
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          void main() {
+            float bar = smoothstep(0.08, 0.0, abs(vUv.y - 0.14)) * (1.0 - smoothstep(0.35, 0.5, abs(vUv.x - 0.5)));
+            float glow = exp(-abs(vUv.y - 0.14) * 14.0) * 0.25 * (1.0 - smoothstep(0.35, 0.5, abs(vUv.x - 0.5)));
+            gl_FragColor = vec4(uColor, (bar * 0.8 + glow) * uOpacity);
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+      });
+      this.targetArcMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 0.36), this.targetArcMat);
+      this.targetArcMesh.position.set(0, 0.96, 10.0);
+      scene.add(this.targetArcMesh);
+    }
+  }
+
+  setTheme(theme: 'dark' | 'light'): void {
+    this.theme = theme;
+    const blend = theme === 'light' ? THREE.NormalBlending : THREE.AdditiveBlending;
+    for (const m of [
+      this.corridorMat,
+      this.safeWallMat,
+      this.cutInMat,
+      this.crashRippleMat,
+      this.scanPlaneMat,
+      this.targetArcMat,
+    ]) {
+      if (m && m.blending !== blend) {
+        m.blending = blend;
+        m.needsUpdate = true;
+      }
     }
   }
 
@@ -283,40 +339,43 @@ export class FsdOverlays {
     hazard: boolean,
   ): void {
     const lengthZ = Math.max(0.45, Math.min(24.5, distM * 0.72 - 0.16));
-    const widthHalf = 0.94;
+    // Smoothly taper ribbon slightly narrower ahead (0.90m at bumper -> 0.76m near target)
+    const baseHalfW = 0.90;
     const posAttr = this.corridorGeo.getAttribute('position') as THREE.BufferAttribute;
     const arr = posAttr.array as Float32Array;
 
     for (let i = 0; i <= CORRIDOR_SEGMENTS; i += 1) {
       const t = i / CORRIDOR_SEGMENTS;
-      const z = 2.42 + t * lengthZ;
+      const z = 2.38 + t * lengthZ;
       const cx = Math.sin(steerRad * 1.6) * (t * t) * 4.6;
+      const widthHalf = baseHalfW * (1.0 - t * 0.15);
       const vIdx = i * 6;
       arr[vIdx + 0] = cx - widthHalf;
-      arr[vIdx + 1] = 0.025;
+      arr[vIdx + 1] = 0.022;
       arr[vIdx + 2] = z;
       arr[vIdx + 3] = cx + widthHalf;
-      arr[vIdx + 4] = 0.025;
+      arr[vIdx + 4] = 0.022;
       arr[vIdx + 5] = z;
     }
     posAttr.needsUpdate = true;
 
-    let mainHex = this.isQnx ? 0x00e5c8 : 0x38bdf8;
-    let edgeHex = this.isQnx ? 0x5eead4 : 0x93c5fd;
-    let opacity = 0.74;
+    const isLight = this.theme === 'light';
+    let mainHex = this.isQnx ? (isLight ? 0x0f766e : 0x14b8a6) : (isLight ? 0x2563eb : 0x60a5fa);
+    let edgeHex = this.isQnx ? (isLight ? 0x0d9488 : 0x5eead4) : (isLight ? 0x3b82f6 : 0x93c5fd);
+    let opacity = isLight ? 0.78 : 0.68;
 
     if (collided || !alive || (!this.isQnx && brakePct === 0 && distM < 32)) {
-      mainHex = 0xef4444;
-      edgeHex = 0xfca5a5;
-      opacity = collided ? 0.42 : 0.76;
+      mainHex = isLight ? 0xdc2626 : 0xef4444;
+      edgeHex = isLight ? 0xb91c1c : 0xfca5a5;
+      opacity = collided ? (isLight ? 0.52 : 0.36) : 0.78;
     } else if (watchdogTripped) {
-      mainHex = 0xf59e0b;
-      edgeHex = 0xfde68a;
+      mainHex = isLight ? 0xd97706 : 0xf59e0b;
+      edgeHex = isLight ? 0xb45309 : 0xfde68a;
       opacity = 0.88;
     } else if (brakePct >= 80) {
-      mainHex = 0x00e5c8;
-      edgeHex = 0x99f6e4;
-      opacity = 0.86;
+      mainHex = isLight ? 0x0f766e : 0x14b8a6;
+      edgeHex = isLight ? 0x0d9488 : 0x99f6e4;
+      opacity = isLight ? 0.88 : 0.84;
     }
 
     this.corridorMat.uniforms.uColor.value.setHex(mainHex);
@@ -324,17 +383,18 @@ export class FsdOverlays {
     this.corridorMat.uniforms.uOpacity.value = opacity;
     this.corridorMat.uniforms.uFlowPhase.value = posM * 0.42;
 
-    // Holographic Stopping Wall & Threshold Line
     if (this.isQnx && hazard && !collided && (watchdogTripped || brakePct >= 80)) {
-      const stopZ = 2.42 + lengthZ;
-      const stopColorHex = watchdogTripped ? 0xf59e0b : 0x00e5c8;
+      const stopZ = 2.38 + lengthZ;
+      const stopColorHex = watchdogTripped
+        ? (isLight ? 0xd97706 : 0xf59e0b)
+        : (isLight ? 0x0d9488 : 0x14b8a6);
       this.safeBarMesh.position.z = stopZ;
       this.safeBarMat.color.setHex(stopColorHex);
-      this.safeBarMat.opacity = 0.85;
+      this.safeBarMat.opacity = 0.90;
 
       this.safeWallMesh.position.z = stopZ;
       this.safeWallMat.uniforms.uColor.value.setHex(stopColorHex);
-      this.safeWallMat.uniforms.uOpacity.value = watchdogTripped ? 0.55 : 0.48;
+      this.safeWallMat.uniforms.uOpacity.value = watchdogTripped ? 0.50 : 0.42;
     } else {
       this.safeBarMat.opacity = 0;
       this.safeWallMat.uniforms.uOpacity.value = 0;
@@ -345,7 +405,7 @@ export class FsdOverlays {
     if (tick >= 14 && tick <= 30) {
       const attr = this.cutInGeo.getAttribute('position') as THREE.BufferAttribute;
       const arr = attr.array as Float32Array;
-      const widthHalf = 0.24;
+      const widthHalf = 0.22;
       for (let i = 0; i <= CUTIN_SEGMENTS; i += 1) {
         const u = i / CUTIN_SEGMENTS;
         const mergeU = u * u * (3 - 2 * u);
@@ -353,14 +413,14 @@ export class FsdOverlays {
         const cz = hazardZ - 5.2 + u * 4.8;
         const vIdx = i * 6;
         arr[vIdx + 0] = cx - widthHalf;
-        arr[vIdx + 1] = 0.032;
+        arr[vIdx + 1] = 0.028;
         arr[vIdx + 2] = cz;
         arr[vIdx + 3] = cx + widthHalf;
-        arr[vIdx + 4] = 0.032;
+        arr[vIdx + 4] = 0.028;
         arr[vIdx + 5] = cz;
       }
       attr.needsUpdate = true;
-      const fadeOut = tick <= 26 ? 0.88 : Math.max(0, 0.88 * (1 - (tick - 26) / 4));
+      const fadeOut = tick <= 26 ? 0.82 : Math.max(0, 0.82 * (1 - (tick - 26) / 4));
       this.cutInMat.uniforms.uOpacity.value = fadeOut;
       this.cutInMat.uniforms.uTime.value = nowSec;
       this.cutInMesh.visible = fadeOut > 0.01;
@@ -372,94 +432,33 @@ export class FsdOverlays {
 
   updateCrashRipple(collided: boolean, nowSec: number): void {
     this.crashRippleMesh.visible = collided;
-    this.crashRippleMat.uniforms.uOpacity.value = collided ? 0.9 : 0.0;
+    this.crashRippleMat.uniforms.uOpacity.value = collided ? 0.86 : 0.0;
     this.crashRippleMat.uniforms.uTime.value = nowSec;
   }
 
-  updateLidarCloud(
+  updatePerceptionRipples(
     lidarAlive: boolean,
     hazardX: number,
     hazardZ: number,
     nowSec: number,
     respawnFlash: number,
   ): void {
-    if (!this.lidarPoints) return;
-    this.lidarPoints.visible = lidarAlive;
+    if (!this.scanPlaneMesh || !this.scanPlaneMat || !this.targetArcMesh || !this.targetArcMat) return;
+    this.scanPlaneMesh.visible = lidarAlive;
+    this.targetArcMesh.visible = lidarAlive;
     if (!lidarAlive) return;
 
     const flash = respawnFlash > 0.05;
-    const sweepPulse = (nowSec * 16) % 28;
+    const isLight = this.theme === 'light';
+    const baseTeal = isLight ? 0x0f766e : 0x14b8a6;
+    const brightTeal = isLight ? 0x0d9488 : 0x2dd4bf;
+    this.scanPlaneMat.uniforms.uPhase.value = nowSec * 0.48;
+    this.scanPlaneMat.uniforms.uOpacity.value = flash ? 0.72 : (isLight ? 0.62 : 0.46);
+    this.scanPlaneMat.uniforms.uColor.value.setHex(flash ? 0xd97706 : baseTeal);
 
-    // 860 sweeping contour & barrier rings + 540 high-density SUV sculpted contour returns
-    for (let i = 0; i < LIDAR_POINTS; i += 1) {
-      const idx = i * 3;
-      if (i < 860) {
-        const ring = Math.floor(i / 86); // 10 concentric scan waves
-        const sector = (i % 86) / 85;
-        const radius = 3.8 + ((ring * 3.1 + sweepPulse) % 28.0);
-        const angle = (sector - 0.5) * 1.62;
-        const px = Math.sin(angle) * radius;
-        const clampedX = Math.max(-6.35, Math.min(6.35, px));
-        const isWall = Math.abs(px) >= 6.2;
-
-        this.lidarPos[idx + 0] = clampedX;
-        this.lidarPos[idx + 1] = isWall ? 0.14 + ((i * 7) % 6) * 0.08 : 0.04;
-        this.lidarPos[idx + 2] = 0.42 + Math.cos(angle) * radius;
-
-        const distFade = 1.0 - Math.min(0.58, radius / 44.0);
-        this.lidarAlpha[i] = (isWall ? 0.80 : 0.65) * distFade;
-
-        if (flash) {
-          this.lidarCol[idx + 0] = 0.98;
-          this.lidarCol[idx + 1] = 0.65;
-          this.lidarCol[idx + 2] = 0.08;
-        } else {
-          this.lidarCol[idx + 0] = 0.18;
-          this.lidarCol[idx + 1] = 0.78;
-          this.lidarCol[idx + 2] = 0.98;
-        }
-      } else {
-        const j = i - 860;
-        const band = j % 3;
-        if (band < 2) {
-          // Structured points tightly tracing SUV tailgate & rear glass slope
-          const k = Math.floor(j / 1.5);
-          const u = ((j * 13) % 28) / 27 - 0.5;
-          const v = ((k * 7) % 18) / 17;
-          const width = 1.94 - Math.max(0, v - 0.55) * 0.65;
-          const zBack = v > 0.55 ? -2.36 + (v - 0.55) * 0.62 : -2.38;
-          const shimmer = Math.sin(nowSec * 8.0 + j * 0.9) * 0.018;
-
-          this.lidarPos[idx + 0] = hazardX + u * width + shimmer;
-          this.lidarPos[idx + 1] = 0.34 + v * 1.24;
-          this.lidarPos[idx + 2] = hazardZ + zBack;
-          this.lidarAlpha[i] = 0.84;
-        } else {
-          // Side flank glancing hits (prominent during mid-lane cut-in angle)
-          const u = ((j * 11) % 20) / 19;
-          const v = ((j * 5) % 10) / 9;
-          const sideSign = hazardX < -0.25 ? 1 : -1;
-          this.lidarPos[idx + 0] = hazardX + sideSign * (1.01 - Math.max(0, v - 0.6) * 0.32);
-          this.lidarPos[idx + 1] = 0.34 + v * 1.16;
-          this.lidarPos[idx + 2] = hazardZ - 2.1 + u * 4.1;
-          this.lidarAlpha[i] = 0.78;
-        }
-
-        if (flash) {
-          this.lidarCol[idx + 0] = 0.99;
-          this.lidarCol[idx + 1] = 0.76;
-          this.lidarCol[idx + 2] = 0.16;
-        } else {
-          this.lidarCol[idx + 0] = 0.02;
-          this.lidarCol[idx + 1] = 0.94;
-          this.lidarCol[idx + 2] = 0.80;
-        }
-      }
-    }
-
-    (this.lidarGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-    (this.lidarGeo.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
-    (this.lidarGeo.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    this.targetArcMesh.position.set(hazardX, 0.82, hazardZ - 2.45);
+    this.targetArcMat.uniforms.uColor.value.setHex(flash ? 0xd97706 : brightTeal);
+    this.targetArcMat.uniforms.uOpacity.value = flash ? 0.85 : (isLight ? 0.68 : 0.45);
   }
 
   dispose(): void {
@@ -469,9 +468,7 @@ export class FsdOverlays {
     this.cutInMat.dispose();
     this.safeWallMat.dispose();
     this.crashRippleMat.dispose();
-    if (this.lidarMat) {
-      this.lidarGeo.dispose();
-      this.lidarMat.dispose();
-    }
+    this.scanPlaneMat?.dispose();
+    this.targetArcMat?.dispose();
   }
 }

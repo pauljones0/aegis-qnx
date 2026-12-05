@@ -1,25 +1,65 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { FsdLaneWorld } from '../scene/fsdScene';
-import { configureStudioRenderer, createStudioEnvironment } from '../scene/studioRenderer';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { CAMERA_PRESETS, FsdLaneWorld, type CameraPreset } from '../scene/fsdScene';
+import {
+  configureStudioRenderer,
+  createStudioEnvironment,
+  SplitBloomComposer,
+  type StudioEnvironmentHandle,
+  type StudioTheme,
+} from '../scene/studioRenderer';
 import type { TelemetryFrame } from '../types';
+
+declare global {
+  interface Window {
+    __aegisModelsLoaded?: boolean;
+  }
+}
 
 interface SplitFsdCanvasProps {
   frame: TelemetryFrame | null;
+  cameraPreset: CameraPreset;
+  theme: StudioTheme;
+  onUserOrbit?: () => void;
 }
 
-export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
+export function SplitFsdCanvas({ frame, cameraPreset, theme, onUserOrbit }: SplitFsdCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const targetFrameRef = useRef<TelemetryFrame | null>(frame);
+  const presetRef = useRef<CameraPreset>(cameraPreset);
+  const themeRef = useRef<StudioTheme>(theme);
+  const onUserOrbitRef = useRef(onUserOrbit);
+
+  const applyPresetFnRef = useRef<((preset: CameraPreset, immediate?: boolean) => void) | null>(null);
+  const applyThemeFnRef = useRef<((t: StudioTheme) => void) | null>(null);
+  const triggerStaticRenderRef = useRef<(() => void) | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
 
   targetFrameRef.current = frame;
+  presetRef.current = cameraPreset;
+  themeRef.current = theme;
+  onUserOrbitRef.current = onUserOrbit;
+
+  useEffect(() => {
+    triggerStaticRenderRef.current?.();
+  }, [frame]);
+
+  useEffect(() => {
+    applyPresetFnRef.current?.(cameraPreset, false);
+  }, [cameraPreset]);
+
+  useEffect(() => {
+    applyThemeFnRef.current?.(theme);
+  }, [theme]);
 
   useEffect(() => {
     const container = containerRef.current;
     const canvas = canvasRef.current;
     if (!container || !canvas) return;
+
+    window.__aegisModelsLoaded = false;
 
     const searchParams = new URLSearchParams(window.location.search);
     const inspectParam = searchParams.get('inspect');
@@ -42,10 +82,98 @@ export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
 
     configureStudioRenderer(renderer);
     const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    const studioEnv = createStudioEnvironment(renderer);
+    let studioEnv: StudioEnvironmentHandle = createStudioEnvironment(renderer, themeRef.current);
 
     const monoWorld = new FsdLaneWorld(false, studioEnv.texture, maxAnisotropy);
     const qnxWorld = new FsdLaneWorld(true, studioEnv.texture, maxAnisotropy);
+    monoWorld.setTheme(themeRef.current);
+    qnxWorld.setTheme(themeRef.current);
+
+    const composer = new SplitBloomComposer(
+      renderer,
+      monoWorld.scene,
+      monoWorld.camera,
+      qnxWorld.scene,
+      qnxWorld.camera,
+    );
+    composer.setTheme(themeRef.current);
+
+    // Master OrbitCamera shared in lockstep across both split viewports
+    const masterCamera = new THREE.PerspectiveCamera(42, 1, 0.2, 220);
+    const initialSpec = CAMERA_PRESETS[presetRef.current];
+    masterCamera.position.set(...initialSpec.pos);
+    masterCamera.fov = initialSpec.fov;
+
+    const controls = new OrbitControls(masterCamera, canvas);
+    controls.target.set(...initialSpec.target);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.minDistance = 4.5;
+    controls.maxDistance = 42.0;
+    controls.maxPolarAngle = Math.PI * 0.485;
+    controls.minPolarAngle = 0.08;
+    controls.enabled = inspectTarget === null;
+    controls.update();
+
+    let dirtyFrames = 2;
+    const onControlChange = () => {
+      dirtyFrames = Math.max(dirtyFrames, 2);
+    };
+    controls.addEventListener('change', onControlChange);
+
+    let goalPos: THREE.Vector3 | null = null;
+    let goalTarget: THREE.Vector3 | null = null;
+    let goalFov: number | null = null;
+
+    const onControlStart = () => {
+      goalPos = null;
+      goalTarget = null;
+      goalFov = null;
+      onUserOrbitRef.current?.();
+    };
+    controls.addEventListener('start', onControlStart);
+
+    const setCameraPreset = (preset: CameraPreset, immediate = false) => {
+      if (inspectTarget !== null) return;
+      const spec = CAMERA_PRESETS[preset];
+      if (immediate || isStaticPaused) {
+        goalPos = null;
+        goalTarget = null;
+        goalFov = null;
+        masterCamera.position.set(...spec.pos);
+        controls.target.set(...spec.target);
+        masterCamera.fov = spec.fov;
+        controls.update();
+        dirtyFrames = 2;
+        flushStaticRender();
+      } else {
+        goalPos = new THREE.Vector3(...spec.pos);
+        goalTarget = new THREE.Vector3(...spec.target);
+        goalFov = spec.fov;
+      }
+    };
+    applyPresetFnRef.current = setCameraPreset;
+
+    const handleDblClick = () => {
+      setCameraPreset(presetRef.current, false);
+    };
+    canvas.addEventListener('dblclick', handleDblClick);
+
+    let activeTheme: StudioTheme = themeRef.current;
+    applyThemeFnRef.current = (nextTheme: StudioTheme) => {
+      if (nextTheme === activeTheme) return;
+      activeTheme = nextTheme;
+      const oldEnv = studioEnv;
+      studioEnv = createStudioEnvironment(renderer, nextTheme);
+      monoWorld.setEnvironmentMap(studioEnv.texture);
+      qnxWorld.setEnvironmentMap(studioEnv.texture);
+      monoWorld.setTheme(nextTheme);
+      qnxWorld.setTheme(nextTheme);
+      composer.setTheme(nextTheme);
+      oldEnv.dispose();
+      dirtyFrames = 2;
+      flushStaticRender();
+    };
 
     const smooth = {
       monoSpeed: 26,
@@ -60,55 +188,22 @@ export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
       qnxBrake: 0,
     };
 
-    let dirtyFrames = 1;
+    let cancelled = false;
+    let modelsReady = false;
     let lastSig = '';
-
-    const resize = () => {
-      const w = container.clientWidth || 1280;
-      const h = container.clientHeight || 520;
-      renderer.setSize(w, h, false);
-      dirtyFrames = 1;
-    };
-    resize();
-
-    const ro = new ResizeObserver(resize);
-    ro.observe(container);
-
-    let rafId = 0;
     let lastTs = performance.now();
 
     const lerpVal = (cur: number, next: number, alpha: number) =>
       isStaticPaused || Math.abs(next - cur) > 15 ? next : cur + (next - cur) * alpha;
 
-    const renderLoop = (ts: number) => {
+    const drawFrame = (ts: number) => {
       const dtSec = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
       lastTs = ts;
       const nowSec = ts / 1000;
       const f = targetFrameRef.current;
 
-      const sig = f
-        ? `${f.scenario}:${f.tick}:${f.mono_world.pos_m}:${f.qnx_world.pos_m}:${f.qnx.procs.lidar.alive}:${f.qnx.watchdog_tripped}:${f.qnx.respawn_count}`
-        : 'none';
-      if (sig !== lastSig) {
-        lastSig = sig;
-        dirtyFrames = 1;
-      }
-
-      if (isStaticPaused && dirtyFrames <= 0) {
-        rafId = requestAnimationFrame(renderLoop);
-        return;
-      }
-      if (isStaticPaused) {
-        dirtyFrames -= 1;
-      }
-
-      const w = container.clientWidth || 1280;
-      const h = container.clientHeight || 520;
-      const halfW = Math.floor(w / 2);
-      const rightW = w - halfW;
-      const alpha = Math.min(1, dtSec * 18);
-
       if (f) {
+        const alpha = Math.min(1, dtSec * 18);
         smooth.monoSpeed = lerpVal(smooth.monoSpeed, f.mono_world.speed_mps, alpha);
         smooth.monoDist = lerpVal(smooth.monoDist, f.mono_world.obstacle_dist_m, alpha);
         smooth.monoPos = lerpVal(smooth.monoPos, f.mono_world.pos_m, alpha);
@@ -168,28 +263,115 @@ export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
         nowSec,
       );
 
-      // Left viewport: Monolithic Single-Process (or 3/4 rear-left during inspect)
-      monoWorld.camera.aspect = Math.max(0.5, halfW / Math.max(1, h));
-      monoWorld.camera.updateProjectionMatrix();
-      renderer.setViewport(0, 0, halfW, h);
-      renderer.setScissor(0, 0, halfW, h);
-      renderer.render(monoWorld.scene, monoWorld.camera);
+      if (inspectTarget === null) {
+        if (goalPos && goalTarget && goalFov !== null) {
+          const camAlpha = Math.min(1, dtSec * 8.5);
+          masterCamera.position.lerp(goalPos, camAlpha);
+          controls.target.lerp(goalTarget, camAlpha);
+          masterCamera.fov += (goalFov - masterCamera.fov) * camAlpha;
+          if (masterCamera.position.distanceTo(goalPos) < 0.03) {
+            masterCamera.position.copy(goalPos);
+            controls.target.copy(goalTarget);
+            masterCamera.fov = goalFov;
+            goalPos = null;
+            goalTarget = null;
+            goalFov = null;
+          }
+        }
+        controls.update();
 
-      // Right viewport: QNX 8.0 Microkernel-Isolated (or 3/4 front-right during inspect)
-      qnxWorld.camera.aspect = Math.max(0.5, rightW / Math.max(1, h));
-      qnxWorld.camera.updateProjectionMatrix();
-      renderer.setViewport(halfW, 0, rightW, h);
-      renderer.setScissor(halfW, 0, rightW, h);
-      renderer.render(qnxWorld.scene, qnxWorld.camera);
+        const [sx, sy] = monoWorld.getCrashShakeOffset(nowSec);
+        monoWorld.camera.position.set(
+          masterCamera.position.x + sx,
+          masterCamera.position.y + sy,
+          masterCamera.position.z,
+        );
+        monoWorld.camera.quaternion.copy(masterCamera.quaternion);
+        monoWorld.camera.fov = masterCamera.fov;
 
+        qnxWorld.camera.position.copy(masterCamera.position);
+        qnxWorld.camera.quaternion.copy(masterCamera.quaternion);
+        qnxWorld.camera.fov = masterCamera.fov;
+      }
+
+      composer.render();
+      if (modelsReady && f !== null && !window.__aegisModelsLoaded) {
+        window.__aegisModelsLoaded = true;
+      }
+    };
+
+    const flushStaticRender = () => {
+      if (!cancelled && isStaticPaused && modelsReady) {
+        drawFrame(performance.now());
+        dirtyFrames = 0;
+      }
+    };
+    triggerStaticRenderRef.current = flushStaticRender;
+
+    void Promise.all([monoWorld.readyPromise, qnxWorld.readyPromise]).then(() => {
+      if (cancelled) return;
+      modelsReady = true;
+      dirtyFrames = 2;
+      flushStaticRender();
+    });
+
+    const resize = () => {
+      const w = container.clientWidth || 1280;
+      const h = container.clientHeight || 520;
+      renderer.setSize(w, h, false);
+      composer.setSize(w, h);
+      dirtyFrames = 2;
+      flushStaticRender();
+    };
+    resize();
+
+    const ro = new ResizeObserver(resize);
+    ro.observe(container);
+
+    const onPageHide = () => {
+      try {
+        renderer.forceContextLoss();
+      } catch {
+        // Ignore if context already lost
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+
+    let rafId = 0;
+    const renderLoop = (ts: number) => {
+      const f = targetFrameRef.current;
+
+      const sig = `${f?.scenario ?? 'none'}:${f?.tick ?? 0}:${f?.mono_world.pos_m ?? 0}:${f?.qnx_world.pos_m ?? 0}:${f?.qnx.procs.lidar.alive ?? true}:${f?.qnx.watchdog_tripped ?? false}:${f?.qnx.respawn_count ?? 0}:${presetRef.current}:${themeRef.current}:${modelsReady ? 1 : 0}`;
+      if (sig !== lastSig) {
+        lastSig = sig;
+        dirtyFrames = 1;
+      }
+
+      if (isStaticPaused && (!modelsReady || dirtyFrames <= 0)) {
+        rafId = requestAnimationFrame(renderLoop);
+        return;
+      }
+      if (isStaticPaused && modelsReady) {
+        dirtyFrames -= 1;
+      }
+
+      drawFrame(ts);
       rafId = requestAnimationFrame(renderLoop);
     };
 
     rafId = requestAnimationFrame(renderLoop);
 
     return () => {
+      cancelled = true;
+      triggerStaticRenderRef.current = null;
+      window.removeEventListener('pagehide', onPageHide);
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      controls.removeEventListener('start', onControlStart);
+      controls.removeEventListener('change', onControlChange);
+      canvas.removeEventListener('dblclick', handleDblClick);
+      controls.dispose();
+      composer.dispose();
       monoWorld.dispose();
       qnxWorld.dispose();
       studioEnv.dispose();
@@ -217,7 +399,7 @@ export function SplitFsdCanvas({ frame }: SplitFsdCanvasProps) {
 
   return (
     <div ref={containerRef} style={{ width: '100%', height: '100%' }}>
-      <canvas ref={canvasRef} className="webgl-canvas" />
+      <canvas ref={canvasRef} className="split-canvas" />
     </div>
   );
 }

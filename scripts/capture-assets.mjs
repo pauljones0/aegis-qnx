@@ -74,7 +74,7 @@ class CdpClient {
           this.pending.delete(id);
           reject(new Error(`CDP timeout calling ${method}`));
         }
-      }, 30000);
+      }, 60000);
       this.pending.set(id, {
         resolve: (res) => {
           clearTimeout(timer);
@@ -104,47 +104,52 @@ async function openUrlReady(cdp, url, width, height) {
   await cdp.call('Page.navigate', { url });
   await delay(500);
 
-  const expectedTick = new URL(url).searchParams.get('tick');
+  const parsedUrl = new URL(url);
+  const expectedTick = parsedUrl.searchParams.get('tick');
+  const expectEvidence = parsedUrl.searchParams.get('evidence') === '1';
+  const expectXray = parsedUrl.searchParams.get('xray') === '1';
 
-  // Wait until frames loaded + split WebGL canvas sized + exact target tick settled
-  const deadline = Date.now() + 20000;
+  // Wait until GLB models loaded + split WebGL canvas sized + exact target tick settled
+  const deadline = Date.now() + 25000;
   let lastState = null;
   while (Date.now() < deadline) {
     const res = await cdp.call('Runtime.evaluate', {
       returnByValue: true,
       expression: `(() => {
         if (document.readyState !== 'complete') return { ok: false, reason: 'loading' };
+        const modelsLoaded = Boolean(window.__aegisModelsLoaded);
         const canvases = Array.from(document.querySelectorAll('canvas'));
         const readyCanvas = canvases.length >= 1 && canvases.every((c) => c.width > 400 && c.height > 200);
-        const tickEl = document.querySelector('.scrubber-row .mono');
+        const tickEl = document.querySelector('.timeline-tick');
         const tickText = tickEl ? (tickEl.textContent || '').trim() : '';
         const expected = ${expectedTick ? JSON.stringify(`T${expectedTick}`) : 'null'};
         const tickMatch = expected ? tickText === expected : /T\\d+/.test(tickText);
-        const hasProcs = document.querySelectorAll('table.proc-table tbody tr').length >= 5;
-        if (!readyCanvas || !tickMatch || !hasProcs) {
+        const hasScrubber = Boolean(document.querySelector('.floating-scrubber'));
+        const hasEvidence = !${expectEvidence} || Boolean(document.querySelector('.drawer-panel'));
+        const hasXray = !${expectXray} || document.querySelectorAll('.xray-sandbox-card').length === 4;
+        if (!modelsLoaded || !readyCanvas || !tickMatch || !hasScrubber || !hasEvidence || !hasXray) {
           return {
             ok: false,
+            modelsLoaded,
             canvasCount: canvases.length,
             canvases: canvases.map((c) => [c.width, c.height]),
             tickText,
             expected,
-            hasProcs,
+            hasScrubber,
+            hasEvidence,
+            hasXray,
           };
         }
-        const header = document.querySelector('.top-bar');
+        const header = document.querySelector('.top-header');
+        const scrubber = document.querySelector('.floating-scrubber');
         const overflowX = document.documentElement.scrollWidth > window.innerWidth + 1;
         const headerOverflow = header ? header.scrollWidth > header.clientWidth + 2 : false;
-        const ipcStrip = document.querySelector('.ipc-strip');
-        const ipcOverflow = ipcStrip ? ipcStrip.scrollWidth > ipcStrip.clientWidth + 2 : false;
-        const paneHeaderOverflow = Array.from(document.querySelectorAll('.pane-header-row')).some(
-          (el) => el.scrollWidth > el.clientWidth + 2,
-        );
+        const scrubberOverflow = scrubber ? scrubber.scrollWidth > scrubber.clientWidth + 2 : false;
         return {
           ok: true,
           overflowX,
           headerOverflow,
-          ipcOverflow,
-          paneHeaderOverflow,
+          scrubberOverflow,
           tickText,
           canvases: canvases.map((c) => [c.width, c.height]),
         };
@@ -152,7 +157,7 @@ async function openUrlReady(cdp, url, width, height) {
     });
     lastState = res?.result?.value;
     if (lastState?.ok) {
-      await delay(350);
+      await delay(380);
       return lastState;
     }
     await delay(200);
@@ -220,6 +225,9 @@ async function main() {
         '--use-gl=angle',
         '--use-angle=swiftshader',
         '--enable-unsafe-swiftshader',
+        '--disable-background-timer-throttling',
+        '--disable-renderer-backgrounding',
+        '--disable-backgrounding-occluded-windows',
         '--window-size=1440,900',
         'about:blank',
       ],
@@ -242,6 +250,34 @@ async function main() {
     await cdp.call('Page.enable');
     await cdp.call('Runtime.enable');
 
+    const allConsoleErrors = [];
+    const allExceptions = [];
+
+    const captureIsolatedShot = async (url, width, height, outPath) => {
+      const created = await cdp.call('Target.createTarget', { url: 'about:blank' });
+      const targetId = created?.targetId;
+      if (!targetId) throw new Error(`Failed to create CDP tab for ${url}`);
+      const tabCdp = new CdpClient(`ws://127.0.0.1:${cdpPort}/devtools/page/${targetId}`);
+      try {
+        await tabCdp.connect();
+        await tabCdp.call('Page.enable');
+        await tabCdp.call('Runtime.enable');
+        const check = await openUrlReady(tabCdp, url, width, height);
+        if (check.overflowX || check.headerOverflow || check.scrubberOverflow) {
+          throw new Error(
+            `Layout overflow detected at ${width}x${height} on ${url}: ${JSON.stringify(check)}`,
+          );
+        }
+        await capturePng(tabCdp, outPath);
+        if (tabCdp.consoleErrors.length) allConsoleErrors.push(...tabCdp.consoleErrors);
+        if (tabCdp.exceptions.length) allExceptions.push(...tabCdp.exceptions);
+        return check;
+      } finally {
+        tabCdp.close();
+        await cdp.call('Target.closeTarget', { targetId }).catch(() => {});
+      }
+    };
+
     // 1. Hero 1440x900 PNGs for README & Devpost
     const heroShots = [
       {
@@ -252,7 +288,7 @@ async function main() {
       },
       {
         file: path.join(ASSETS_DIR, 'hero-watchdog-hold.png'),
-        url: `${baseUrl}/?scenario=chaos_storm&tick=26&paused=1`,
+        url: `${baseUrl}/?scenario=chaos_storm&tick=26&paused=1&xray=1`,
         w: 1440,
         h: 900,
       },
@@ -271,56 +307,57 @@ async function main() {
     ];
 
     for (const shot of heroShots) {
-      const check = await openUrlReady(cdp, shot.url, shot.w, shot.h);
-      if (check.overflowX || check.headerOverflow || check.ipcOverflow || check.paneHeaderOverflow) {
-        throw new Error(
-          `Layout overflow detected at ${shot.w}x${shot.h} on ${shot.url}: ${JSON.stringify(check)}`,
-        );
-      }
-      await capturePng(cdp, shot.file);
+      const check = await captureIsolatedShot(shot.url, shot.w, shot.h, shot.file);
       console.log(
-        `[capture] Wrote ${path.relative(ROOT, shot.file)} (${check.tickText}, headerOverflow=${check.headerOverflow}, ipcOverflow=${check.ipcOverflow}, paneHeaderOverflow=${check.paneHeaderOverflow})`,
+        `[capture] Wrote ${path.relative(ROOT, shot.file)} (${check.tickText}, headerOverflow=${check.headerOverflow}, scrubberOverflow=${check.scrubberOverflow})`,
       );
     }
 
-    // 2. Multi-viewport QA screenshots (1280x800, 1440x900, 1920x1080) & Studio Close-Ups
+    // 2. Multi-viewport QA screenshots (1280x800, 1440x900, 1920x1080) & Studio Modes
     const qaShots = [
       { name: 'closeup-ego.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&inspect=ego`, w: 1440, h: 900 },
       { name: 'closeup-suv.png', url: `${baseUrl}/?scenario=chaos_storm&tick=26&paused=1&inspect=suv`, w: 1440, h: 900 },
+      { name: 'tactical-topdown.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&camera=topdown`, w: 1440, h: 900 },
+      { name: 'xray-mode.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&xray=1`, w: 1440, h: 900 },
+      { name: 'light-studio.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&theme=light`, w: 1440, h: 900 },
       { name: '1280x800-chaos-storm.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1`, w: 1280, h: 800 },
-      { name: '1280x800-rogue-brake.png', url: `${baseUrl}/?scenario=rogue_brake&tick=75&paused=1`, w: 1280, h: 800 },
-      { name: '1280x800-evidence.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&evidence=1`, w: 1280, h: 800 },
       { name: '1920x1080-chaos-storm.png', url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1`, w: 1920, h: 1080 },
-      { name: '1920x1080-rogue-brake.png', url: `${baseUrl}/?scenario=rogue_brake&tick=75&paused=1`, w: 1920, h: 1080 },
     ];
     for (const shot of qaShots) {
-      const check = await openUrlReady(cdp, shot.url, shot.w, shot.h);
-      if (check.overflowX || check.headerOverflow || check.ipcOverflow || check.paneHeaderOverflow) {
-        throw new Error(
-          `Layout overflow detected at ${shot.w}x${shot.h} on ${shot.url}: ${JSON.stringify(check)}`,
-        );
-      }
-      await capturePng(cdp, path.join(QA_DIR, shot.name));
+      const check = await captureIsolatedShot(shot.url, shot.w, shot.h, path.join(QA_DIR, shot.name));
       console.log(
-        `[qa] Wrote .run/qa-screens/${shot.name} (${check.tickText}, headerOverflow=${check.headerOverflow}, ipcOverflow=${check.ipcOverflow}, paneHeaderOverflow=${check.paneHeaderOverflow})`,
+        `[qa] Wrote .run/qa-screens/${shot.name} (${check.tickText}, headerOverflow=${check.headerOverflow}, scrubberOverflow=${check.scrubberOverflow})`,
       );
     }
 
-    // 3. Animated Chaos Storm MP4 + GIF (1280x720)
-    await openUrlReady(cdp, `${baseUrl}/?scenario=chaos_storm&tick=1&paused=1`, 1280, 720);
+    // 3. Animated Chaos Storm MP4 + GIF (1280x720) inside an active fresh tab
+    const animCreated = await cdp.call('Target.createTarget', { url: 'about:blank' });
+    const animTargetId = animCreated?.targetId;
+    if (!animTargetId) throw new Error('Failed to create CDP tab for animation');
+    const animCdp = new CdpClient(`ws://127.0.0.1:${cdpPort}/devtools/page/${animTargetId}`);
     let frameNum = 0;
-    const indices = [];
-    for (let i = 0; i <= 74; i += 2) indices.push(i);
-    // Hold key moments & end state briefly for readability
-    for (const idx of indices) {
-      await scrubToIndex(cdp, idx);
-      const fname = path.join(FRAMES_DIR, `frame-${String(frameNum++).padStart(3, '0')}.png`);
-      await capturePng(cdp, fname);
-    }
-    const lastFrame = path.join(FRAMES_DIR, `frame-${String(frameNum - 1).padStart(3, '0')}.png`);
-    for (let k = 0; k < 10; k += 1) {
-      const fname = path.join(FRAMES_DIR, `frame-${String(frameNum++).padStart(3, '0')}.png`);
-      await fsp.copyFile(lastFrame, fname);
+    try {
+      await animCdp.connect();
+      await animCdp.call('Page.enable');
+      await animCdp.call('Runtime.enable');
+      await openUrlReady(animCdp, `${baseUrl}/?scenario=chaos_storm&tick=1&paused=1`, 1280, 720);
+      const indices = [];
+      for (let i = 0; i <= 74; i += 3) indices.push(i);
+      for (const idx of indices) {
+        await scrubToIndex(animCdp, idx);
+        const fname = path.join(FRAMES_DIR, `frame-${String(frameNum++).padStart(3, '0')}.png`);
+        await capturePng(animCdp, fname);
+      }
+      const lastFrame = path.join(FRAMES_DIR, `frame-${String(frameNum - 1).padStart(3, '0')}.png`);
+      for (let k = 0; k < 8; k += 1) {
+        const fname = path.join(FRAMES_DIR, `frame-${String(frameNum++).padStart(3, '0')}.png`);
+        await fsp.copyFile(lastFrame, fname);
+      }
+      if (animCdp.consoleErrors.length) allConsoleErrors.push(...animCdp.consoleErrors);
+      if (animCdp.exceptions.length) allExceptions.push(...animCdp.exceptions);
+    } finally {
+      animCdp.close();
+      await cdp.call('Target.closeTarget', { targetId: animTargetId }).catch(() => {});
     }
 
     const mp4Path = path.join(ASSETS_DIR, 'aegis-qnx-demo.mp4');
@@ -368,9 +405,9 @@ async function main() {
       `[capture] Built demo MP4 (${(mp4Stat.size / 1024).toFixed(1)} KB) & GIF (${(gifStat.size / 1024 / 1024).toFixed(2)} MB)`,
     );
 
-    if (cdp.consoleErrors.length > 0 || cdp.exceptions.length > 0) {
+    if (allConsoleErrors.length || cdp.consoleErrors.length || allExceptions.length || cdp.exceptions.length) {
       throw new Error(
-        `Browser runtime errors detected!\nConsole errors: ${JSON.stringify(cdp.consoleErrors)}\nExceptions: ${JSON.stringify(cdp.exceptions)}`,
+        `Browser runtime errors detected!\nConsole errors: ${JSON.stringify([...allConsoleErrors, ...cdp.consoleErrors])}\nExceptions: ${JSON.stringify([...allExceptions, ...cdp.exceptions])}`,
       );
     }
     console.log('[capture] 0 console errors, 0 uncaught exceptions across all viewports.');

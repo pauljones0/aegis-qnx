@@ -1,0 +1,183 @@
+import { useState } from 'react';
+import { Cpu, Lock, RotateCw, Shield, Skull, X, Zap } from 'lucide-react';
+import { QNX_SANDBOX_SPECS, SCENARIOS, type SandboxDescriptor } from '../data/scenarios';
+import type { QnxSandboxId, ScenarioId, TelemetryEvent, TelemetryFrame } from '../types';
+
+interface KernelXrayOverlayProps {
+  open: boolean;
+  frame: TelemetryFrame | null;
+  scenario: ScenarioId;
+  eventsUpToTick: TelemetryEvent[];
+  onTriggerScenario: (id: ScenarioId) => void;
+}
+
+export function KernelXrayOverlay({
+  open,
+  frame,
+  scenario,
+  eventsUpToTick,
+  onTriggerScenario,
+}: KernelXrayOverlayProps) {
+  const [selected, setSelected] = useState<QnxSandboxId | null>(null);
+
+  if (!open) return null;
+
+  const spec = SCENARIOS[scenario];
+  const monoAlive = frame ? frame.mono.alive : true;
+  const monoCollided = Boolean(frame?.mono_world.collided);
+  const faulted = Boolean(frame?.fault_injected);
+  const watchdog = Boolean(frame?.qnx.watchdog_tripped);
+  const rogueBlocks = frame?.qnx.rogue_blocks ?? 0;
+
+  const monoFailed = !monoAlive || monoCollided || faulted;
+
+  const selectedSpec: SandboxDescriptor | null =
+    selected ? QNX_SANDBOX_SPECS.find((s) => s.id === selected) ?? null : null;
+  const selectedProc = selectedSpec && frame ? frame.qnx.procs[selectedSpec.id] : null;
+  const latestRelevantEvent =
+    selectedSpec
+      ? eventsUpToTick
+          .slice()
+          .reverse()
+          .find((ev) => ev.msg.toLowerCase().includes(selectedSpec.id) || ev.msg.includes('EPERM'))
+      : null;
+
+  return (
+    <div className="xray-overlay" aria-label="Kernel architecture X-Ray comparison">
+      {/* Left Pane: Single Fused Monolithic Box */}
+      <div className="xray-pane left">
+        <div className={`xray-monolith-box ${monoFailed ? 'failed' : ''}`}>
+          <div className="xray-box-head">
+            <span className="xray-box-title">
+              {monoFailed ? <Skull size={13} /> : <Cpu size={13} />}
+              Single Address Space · aegis-mono (UID {frame?.mono.uid ?? 104})
+            </span>
+            <span className="xray-state-note">
+              {!monoAlive
+                ? `Killed (sig=${frame?.mono.last_signal ?? 9})`
+                : faulted
+                  ? 'Shared lock / memory compromised'
+                  : 'All 4 tasks share one mutex & heap'}
+            </span>
+          </div>
+          <div className="xray-mono-modules">
+            <span>LiDAR Thread</span>
+            <span className="fuse-dot">·</span>
+            <span>Planner Thread</span>
+            <span className="fuse-dot">·</span>
+            <span>Brake State</span>
+            <span className="fuse-dot">·</span>
+            <span>Infotainment</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Right Pane: 4 Isolated Clickable QNX Microkernel Sandboxes */}
+      <div className="xray-pane right">
+        <div className="xray-qnx-wrap">
+          <div className="xray-qnx-header">
+            <span className="xray-shield-badge">
+              <Shield size={12} />
+              {faulted || watchdog || rogueBlocks > 0 ? spec.shieldTag : '4 Isolated Microkernel Sandboxes'}
+            </span>
+            <span className="xray-hint">Click any node for live kernel proof</span>
+          </div>
+
+          <div className="xray-sandbox-row">
+            {QNX_SANDBOX_SPECS.map((sb) => {
+              const p = frame?.qnx.procs[sb.id];
+              const isAlive = p ? p.alive : true;
+              const isRespawned = (p?.restarts ?? 0) > 0;
+              const isTargetFault =
+                (!isAlive) ||
+                (sb.id === 'brake' && (watchdog || rogueBlocks > 0)) ||
+                (sb.id === 'infotainment' && faulted && (scenario === 'cpu_flood' || scenario === 'rogue_brake')) ||
+                (isRespawned && (sb.id === 'lidar' || sb.id === 'planner'));
+
+              const isSelected = selected === sb.id;
+
+              return (
+                <button
+                  key={sb.id}
+                  type="button"
+                  className={`xray-sandbox-card ${isSelected ? 'selected' : ''} ${
+                    !isAlive ? 'down' : isTargetFault ? 'active-shield' : ''
+                  }`}
+                  onClick={() => setSelected((cur) => (cur === sb.id ? null : sb.id))}
+                >
+                  <div className="sb-top">
+                    <span className="sb-title">{sb.title}</span>
+                    {sb.id === 'brake' || sb.id === 'infotainment' ? <Lock size={10} /> : null}
+                    {isRespawned ? <RotateCw size={10} className="respawn-spin" /> : null}
+                  </div>
+                  <div className="sb-meta mono">
+                    <span>p{p?.prio ?? sb.defaultPrio}</span>
+                    <span>u{p?.uid ?? sb.defaultUid}</span>
+                  </div>
+                  <div className="sb-status">
+                    {!isAlive
+                      ? 'Respawning…'
+                      : sb.id === 'brake' && rogueBlocks > 0
+                        ? 'Blocked EPERM'
+                        : sb.id === 'brake' && watchdog
+                          ? '35ms AEB Hold'
+                          : isRespawned
+                            ? `Restarted #${p?.restarts}`
+                            : 'Isolated OK'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {selectedSpec && (
+            <div className="xray-popover" role="region" aria-label={`${selectedSpec.title} kernel details`}>
+              <div className="popover-head">
+                <div>
+                  <strong>{selectedSpec.title}</strong>
+                  <span className="mono muted-caption" style={{ marginLeft: 8 }}>
+                    {selectedSpec.binary} · pid {selectedProc?.pid ?? '—'} · u{selectedProc?.uid ?? selectedSpec.defaultUid} · prio {selectedProc?.prio ?? selectedSpec.defaultPrio}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="icon-close-btn"
+                  onClick={() => setSelected(null)}
+                  aria-label="Close process proof popover"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+
+              <div className="popover-ability-row">
+                <span className="ability-pill mono">{selectedSpec.abilityLabel}</span>
+                {selectedProc && selectedProc.restarts > 0 && (
+                  <span className="respawn-pill mono">Guardian respawns: {selectedProc.restarts}</span>
+                )}
+              </div>
+
+              <p className="popover-summary">{selectedSpec.roleSummary}</p>
+
+              {latestRelevantEvent && (
+                <div className="popover-slog mono">
+                  [T{latestRelevantEvent.tick}] {latestRelevantEvent.msg}
+                </div>
+              )}
+
+              <div className="popover-actions">
+                <button
+                  type="button"
+                  className="pill-btn trigger"
+                  onClick={() => onTriggerScenario(selectedSpec.faultScenario)}
+                >
+                  <Zap size={12} />
+                  {selectedSpec.faultButtonLabel}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,4 +1,10 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { Pass } from 'three/examples/jsm/postprocessing/Pass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+
+export type StudioTheme = 'dark' | 'light';
 
 export interface StudioEnvironmentHandle {
   texture: THREE.Texture;
@@ -12,29 +18,32 @@ export interface AsphaltTexturePair {
 }
 
 /**
- * Configures WebGLRenderer with filmic tone mapping and sRGB output calibration
- * tuned for metallic paint, tinted automotive glass, and emissive LED arrays.
+ * Configures WebGLRenderer with ACES Filmic tone mapping and sRGB output.
  */
 export function configureStudioRenderer(renderer: THREE.WebGLRenderer): void {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.24;
+  renderer.toneMappingExposure = 1.04;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setScissorTest(true);
-  renderer.setClearColor(0x070c14, 1);
+  renderer.setScissorTest(false);
+  renderer.setClearColor(0x0e1014, 1);
 }
 
 /**
- * Generates an offline procedural Studio Softbox IBL cubemap using PMREMGenerator.
- * Linear overhead softboxes + horizon rim cards carve crisp specular creases along
- * compound-curvature fenders, roofs, and panoramic glass without any network fetch.
+ * Generates an offline neutral Studio Softbox IBL cubemap via PMREMGenerator.
+ * Calm, neutral-white studio overhead softboxes and perimeter rim strips give
+ * metallic paint, wheels, and glazed windows sculpted reflections without cyber tinting.
  */
-export function createStudioEnvironment(renderer: THREE.WebGLRenderer): StudioEnvironmentHandle {
+export function createStudioEnvironment(
+  renderer: THREE.WebGLRenderer,
+  theme: StudioTheme = 'dark',
+): StudioEnvironmentHandle {
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x09111d);
+  const isLight = theme === 'light';
+  envScene.background = new THREE.Color(isLight ? 0xd9dee6 : 0x11141a);
 
   const disposables: Array<{ dispose: () => void }> = [];
   const addPanel = (
@@ -59,26 +68,26 @@ export function createStudioEnvironment(renderer: THREE.WebGLRenderer): StudioEn
     disposables.push(geo, mat);
   };
 
-  // Dual overhead studio light strips running parallel to the road axis (Z)
-  addPanel(1.35, 0.25, 28, [-2.9, 6.9, 0], [0, 0, 0], 3.3, 3.6, 4.1);
-  addPanel(1.35, 0.25, 28, [2.9, 6.9, 0], [0, 0, 0], 3.3, 3.6, 4.1);
-  // Subtle top zenith fill band for panoramic roof sheen
-  addPanel(3.4, 0.2, 24, [0, 8.6, 0], [0, 0, 0], 1.15, 1.45, 1.9);
+  const softboxScale = isLight ? 0.80 : 1.0;
 
-  // Side horizon bounce cards giving unmistakable lower-door & haunch highlights
-  addPanel(26, 2.2, 0, [-11.5, 2.1, 0], [0, Math.PI / 2, 0], 1.1, 1.75, 2.45);
-  addPanel(26, 2.2, 0, [11.5, 2.1, 0], [0, -Math.PI / 2, 0], 1.45, 1.75, 2.15);
+  // Dual neutral linear overhead studio strips running parallel to the road axis (Z)
+  addPanel(1.4, 0.2, 28, [-2.8, 7.0, 0], [0, 0, 0], 1.75 * softboxScale, 1.78 * softboxScale, 1.85 * softboxScale);
+  addPanel(1.4, 0.2, 28, [2.8, 7.0, 0], [0, 0, 0], 1.75 * softboxScale, 1.78 * softboxScale, 1.85 * softboxScale);
+  addPanel(3.8, 0.2, 24, [0, 8.8, 0], [0, 0, 0], 0.88 * softboxScale, 0.90 * softboxScale, 0.94 * softboxScale);
 
-  // Front key softbox (for front hood & 3/4 front inspect views)
-  addPanel(15, 5.2, 0, [0, 5.0, 14], [0, Math.PI, 0], 2.35, 2.3, 2.25);
+  // Neutral silver side horizon bounce cards for sculpted flank creases
+  addPanel(26, 2.4, 0, [-11.5, 2.1, 0], [0, Math.PI / 2, 0], 0.95 * softboxScale, 1.00 * softboxScale, 1.08 * softboxScale);
+  addPanel(26, 2.4, 0, [11.5, 2.1, 0], [0, -Math.PI / 2, 0], 0.95 * softboxScale, 1.00 * softboxScale, 1.08 * softboxScale);
 
-  // Rear chase rim light bar (catches fastback ducktail, rear glass & SUV hatch)
-  addPanel(17, 3.2, 0, [0, 2.9, -14], [0, 0, 0], 1.65, 2.0, 2.55);
+  // Front soft warm studio key card & rear chase rim card
+  addPanel(16, 5.4, 0, [0, 5.0, 14], [0, Math.PI, 0], 1.25 * softboxScale, 1.24 * softboxScale, 1.20 * softboxScale);
+  addPanel(17, 3.2, 0, [0, 2.9, -14], [0, 0, 0], 1.12 * softboxScale, 1.15 * softboxScale, 1.20 * softboxScale);
 
-  // Deep studio floor bounce card for crisp dark rocker contrast
-  addPanel(40, 40, 0, [0, -2.6, 0], [-Math.PI / 2, 0, 0], 0.04, 0.06, 0.09);
+  // Studio floor bounce
+  const floorVal = isLight ? 0.55 : 0.06;
+  addPanel(42, 42, 0, [0, -2.6, 0], [-Math.PI / 2, 0, 0], floorVal, floorVal * 1.02, floorVal * 1.05);
 
-  const renderTarget = pmrem.fromScene(envScene, 0.032);
+  const renderTarget = pmrem.fromScene(envScene, 0.036);
   for (const d of disposables) d.dispose();
   pmrem.dispose();
 
@@ -90,9 +99,181 @@ export function createStudioEnvironment(renderer: THREE.WebGLRenderer): StudioEn
   };
 }
 
+class SplitRenderPass extends Pass {
+  private readonly leftScene: THREE.Scene;
+  private readonly leftCamera: THREE.PerspectiveCamera;
+  private readonly rightScene: THREE.Scene;
+  private readonly rightCamera: THREE.PerspectiveCamera;
+  private cssW = 1280;
+  private cssH = 520;
+
+  constructor(
+    leftScene: THREE.Scene,
+    leftCamera: THREE.PerspectiveCamera,
+    rightScene: THREE.Scene,
+    rightCamera: THREE.PerspectiveCamera,
+  ) {
+    super();
+    this.leftScene = leftScene;
+    this.leftCamera = leftCamera;
+    this.rightScene = rightScene;
+    this.rightCamera = rightCamera;
+    this.needsSwap = false;
+  }
+
+  override setSize(width: number, height: number): void {
+    this.cssW = Math.max(2, width);
+    this.cssH = Math.max(2, height);
+  }
+
+  override render(
+    renderer: THREE.WebGLRenderer,
+    _writeBuffer: THREE.WebGLRenderTarget,
+    readBuffer: THREE.WebGLRenderTarget,
+  ): void {
+    const oldAutoClear = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
+
+    const rtW = this.renderToScreen ? this.cssW : readBuffer.width;
+    const rtH = this.renderToScreen ? this.cssH : readBuffer.height;
+    const halfW = Math.floor(rtW / 2);
+    const rightW = rtW - halfW;
+
+    this.leftCamera.aspect = Math.max(0.4, halfW / Math.max(1, rtH));
+    this.leftCamera.updateProjectionMatrix();
+    this.rightCamera.aspect = Math.max(0.4, rightW / Math.max(1, rtH));
+    this.rightCamera.updateProjectionMatrix();
+
+    renderer.setScissorTest(true);
+
+    renderer.setViewport(0, 0, halfW, rtH);
+    renderer.setScissor(0, 0, halfW, rtH);
+    renderer.clear(true, true, false);
+    renderer.render(this.leftScene, this.leftCamera);
+
+    renderer.setViewport(halfW, 0, rightW, rtH);
+    renderer.setScissor(halfW, 0, rightW, rtH);
+    renderer.clear(true, true, false);
+    renderer.render(this.rightScene, this.rightCamera);
+
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, rtW, rtH);
+    renderer.autoClear = oldAutoClear;
+  }
+}
+
+/**
+ * Dual-viewport post-processing composer providing crisp selective OLED bloom on brake bars
+ * and FSD trajectories while preserving razor-sharp bodywork & automatic fallback on SwiftShader.
+ */
+export class SplitBloomComposer {
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly leftScene: THREE.Scene;
+  private readonly leftCamera: THREE.PerspectiveCamera;
+  private readonly rightScene: THREE.Scene;
+  private readonly rightCamera: THREE.PerspectiveCamera;
+
+  private composer: EffectComposer | null = null;
+  private splitPass: SplitRenderPass | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private outputPass: OutputPass | null = null;
+  private useComposer = true;
+  private width = 1280;
+  private height = 520;
+
+  constructor(
+    renderer: THREE.WebGLRenderer,
+    leftScene: THREE.Scene,
+    leftCamera: THREE.PerspectiveCamera,
+    rightScene: THREE.Scene,
+    rightCamera: THREE.PerspectiveCamera,
+  ) {
+    this.renderer = renderer;
+    this.leftScene = leftScene;
+    this.leftCamera = leftCamera;
+    this.rightScene = rightScene;
+    this.rightCamera = rightCamera;
+
+    try {
+      this.composer = new EffectComposer(renderer);
+      this.splitPass = new SplitRenderPass(leftScene, leftCamera, rightScene, rightCamera);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(640, 260), 0.24, 0.28, 1.22);
+      this.outputPass = new OutputPass();
+
+      this.composer.addPass(this.splitPass);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(this.outputPass);
+    } catch {
+      this.useComposer = false;
+      this.composer = null;
+    }
+  }
+
+  setTheme(theme: StudioTheme): void {
+    if (!this.bloomPass) return;
+    if (theme === 'light') {
+      this.bloomPass.strength = 0.11;
+      this.bloomPass.threshold = 1.32;
+      this.renderer.toneMappingExposure = 0.96;
+    } else {
+      this.bloomPass.strength = 0.24;
+      this.bloomPass.threshold = 1.22;
+      this.renderer.toneMappingExposure = 1.04;
+    }
+  }
+
+  setSize(w: number, h: number): void {
+    this.width = Math.max(2, w);
+    this.height = Math.max(2, h);
+    if (this.composer) {
+      this.composer.setSize(this.width, this.height);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(Math.max(2, Math.floor(this.width * 0.5)), Math.max(2, Math.floor(this.height * 0.5)));
+    }
+  }
+
+  render(): void {
+    if (this.useComposer && this.composer) {
+      try {
+        this.composer.render();
+        return;
+      } catch {
+        this.useComposer = false;
+      }
+    }
+
+    // Fallback direct dual-scissor rendering
+    const halfW = Math.floor(this.width / 2);
+    const rightW = this.width - halfW;
+    this.leftCamera.aspect = Math.max(0.4, halfW / Math.max(1, this.height));
+    this.leftCamera.updateProjectionMatrix();
+    this.rightCamera.aspect = Math.max(0.4, rightW / Math.max(1, this.height));
+    this.rightCamera.updateProjectionMatrix();
+
+    this.renderer.setScissorTest(true);
+    this.renderer.setViewport(0, 0, halfW, this.height);
+    this.renderer.setScissor(0, 0, halfW, this.height);
+    this.renderer.render(this.leftScene, this.leftCamera);
+
+    this.renderer.setViewport(halfW, 0, rightW, this.height);
+    this.renderer.setScissor(halfW, 0, rightW, this.height);
+    this.renderer.render(this.rightScene, this.rightCamera);
+    this.renderer.setScissorTest(false);
+  }
+
+  dispose(): void {
+    this.bloomPass?.dispose();
+    this.outputPass?.dispose();
+    this.splitPass?.dispose();
+    this.composer?.dispose();
+  }
+}
+
 /**
  * Generates an elliptical underbody + 4-wheel ambient-occlusion shadow sprite
- * so vehicles sit planted heavily on asphalt without expensive runtime shadow passes.
+ * so vehicles sit planted on asphalt cleanly without runtime shadow acne.
  */
 export function createContactShadowTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -102,12 +283,11 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
   if (ctx) {
     ctx.clearRect(0, 0, 256, 512);
 
-    // Outer ambient skirt falloff
     const outerGrad = ctx.createRadialGradient(128, 256, 36, 128, 256, 232);
-    outerGrad.addColorStop(0.0, 'rgba(2, 5, 10, 0.90)');
-    outerGrad.addColorStop(0.52, 'rgba(2, 5, 10, 0.72)');
-    outerGrad.addColorStop(0.78, 'rgba(3, 7, 13, 0.30)');
-    outerGrad.addColorStop(1.0, 'rgba(3, 7, 13, 0.0)');
+    outerGrad.addColorStop(0.0, 'rgba(3, 4, 7, 0.90)');
+    outerGrad.addColorStop(0.54, 'rgba(3, 4, 7, 0.68)');
+    outerGrad.addColorStop(0.80, 'rgba(4, 6, 9, 0.24)');
+    outerGrad.addColorStop(1.0, 'rgba(4, 6, 9, 0.0)');
     ctx.save();
     ctx.translate(128, 256);
     ctx.scale(0.56, 1.0);
@@ -116,21 +296,20 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
     ctx.fillRect(0, 0, 256, 512);
     ctx.restore();
 
-    // Extra dense tire contact patches near front & rear axles
     const wheelPatches: Array<[number, number]> = [
-      [56, 118],
-      [200, 118],
-      [56, 392],
-      [200, 392],
+      [58, 120],
+      [198, 120],
+      [58, 392],
+      [198, 392],
     ];
     for (const [wx, wy] of wheelPatches) {
-      const wg = ctx.createRadialGradient(wx, wy, 4, wx, wy, 44);
-      wg.addColorStop(0.0, 'rgba(0, 0, 0, 0.94)');
-      wg.addColorStop(0.55, 'rgba(1, 3, 7, 0.55)');
-      wg.addColorStop(1.0, 'rgba(1, 3, 7, 0.0)');
+      const wg = ctx.createRadialGradient(wx, wy, 4, wx, wy, 46);
+      wg.addColorStop(0.0, 'rgba(0, 0, 0, 0.92)');
+      wg.addColorStop(0.55, 'rgba(2, 3, 5, 0.50)');
+      wg.addColorStop(1.0, 'rgba(2, 3, 5, 0.0)');
       ctx.fillStyle = wg;
       ctx.beginPath();
-      ctx.arc(wx, wy, 44, 0, Math.PI * 2);
+      ctx.arc(wx, wy, 46, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -141,7 +320,7 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Procedural micro-grain asphalt albedo + calibrated tire-track roughness maps.
+ * Procedural neutral matte-charcoal fine-aggregate asphalt albedo + roughness maps.
  */
 export function createAsphaltTextures(maxAnisotropy = 4): AsphaltTexturePair {
   const size = 512;
@@ -155,7 +334,6 @@ export function createAsphaltTextures(maxAnisotropy = 4): AsphaltTexturePair {
   const actx = albedoCanvas.getContext('2d');
   const rctx = roughCanvas.getContext('2d');
 
-  // Deterministic LCG PRNG for crisp aggregate grain
   let seed = 0x51a9d31;
   const nextRand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -163,49 +341,39 @@ export function createAsphaltTextures(maxAnisotropy = 4): AsphaltTexturePair {
   };
 
   if (actx && rctx) {
-    actx.fillStyle = '#121a26';
+    actx.fillStyle = '#1b1e24';
     actx.fillRect(0, 0, size, size);
 
-    // Subtle dark longitudinal wheel wear polish bands
     const wearGrad = actx.createLinearGradient(0, 0, size, 0);
-    wearGrad.addColorStop(0.0, '#121a26');
-    wearGrad.addColorStop(0.24, '#0f1722');
-    wearGrad.addColorStop(0.5, '#131d2a');
-    wearGrad.addColorStop(0.76, '#0f1722');
-    wearGrad.addColorStop(1.0, '#121a26');
+    wearGrad.addColorStop(0.0, '#1c1f26');
+    wearGrad.addColorStop(0.24, '#181b21');
+    wearGrad.addColorStop(0.5, '#1d2027');
+    wearGrad.addColorStop(0.76, '#181b21');
+    wearGrad.addColorStop(1.0, '#1c1f26');
     actx.fillStyle = wearGrad;
     actx.fillRect(0, 0, size, size);
 
-    // Base roughness canvas (bright = rough, dark = subtle wet-sheen tire track polish)
     const rGrad = rctx.createLinearGradient(0, 0, size, 0);
-    rGrad.addColorStop(0.0, 'rgb(218, 218, 218)');
-    rGrad.addColorStop(0.24, 'rgb(154, 154, 154)');
-    rGrad.addColorStop(0.5, 'rgb(206, 206, 206)');
-    rGrad.addColorStop(0.76, 'rgb(154, 154, 154)');
-    rGrad.addColorStop(1.0, 'rgb(218, 218, 218)');
+    rGrad.addColorStop(0.0, 'rgb(228, 228, 228)');
+    rGrad.addColorStop(0.24, 'rgb(176, 176, 176)');
+    rGrad.addColorStop(0.5, 'rgb(220, 220, 220)');
+    rGrad.addColorStop(0.76, 'rgb(176, 176, 176)');
+    rGrad.addColorStop(1.0, 'rgb(228, 228, 228)');
     rctx.fillStyle = rGrad;
     rctx.fillRect(0, 0, size, size);
 
-    // Micro aggregate stones
-    for (let i = 0; i < 18000; i += 1) {
+    for (let i = 0; i < 14000; i += 1) {
       const x = nextRand() * size;
       const y = nextRand() * size;
       const v = nextRand();
-      const s = v > 0.85 ? 2 : 1;
-      const shade = Math.floor(16 + v * 28);
-      actx.fillStyle = `rgb(${shade}, ${shade + 6}, ${shade + 14})`;
+      const s = v > 0.86 ? 2 : 1;
+      const shade = Math.floor(24 + v * 20);
+      actx.fillStyle = `rgb(${shade}, ${shade + 2}, ${shade + 5})`;
       actx.fillRect(x, y, s, s);
 
-      const rv = Math.floor(150 + v * 92);
+      const rv = Math.floor(172 + v * 72);
       rctx.fillStyle = `rgb(${rv}, ${rv}, ${rv})`;
       rctx.fillRect(x, y, s, s);
-    }
-
-    // Subtle horizontal micro-brushed tarmac striations
-    for (let i = 0; i < 240; i += 1) {
-      const y = nextRand() * size;
-      actx.fillStyle = nextRand() > 0.5 ? 'rgba(255,255,255,0.015)' : 'rgba(0,0,0,0.035)';
-      actx.fillRect(0, y, size, 1);
     }
   }
 

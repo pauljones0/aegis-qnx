@@ -1,265 +1,201 @@
 import * as THREE from 'three';
-import type { AsphaltTexturePair } from './studioRenderer';
+import type { AsphaltTexturePair, StudioTheme } from './studioRenderer';
 import { createAsphaltTextures } from './studioRenderer';
 
 const DASH_COUNT = 26;
 const DASH_SPACING = 6.5;
-const ARCH_COUNT = 9;
-const ARCH_SPACING = 20.0;
 
-function createDistanceTickMesh(label: string): THREE.Mesh {
+function createDistanceTickMesh(label: string): { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial } {
   const canvas = document.createElement('canvas');
   canvas.width = 160;
   canvas.height = 48;
   const ctx = canvas.getContext('2d');
   if (ctx) {
     ctx.clearRect(0, 0, 160, 48);
-    ctx.strokeStyle = 'rgba(100, 116, 139, 0.52)';
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(156, 163, 175, 0.52)';
+    ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(4, 24);
-    ctx.lineTo(42, 24);
+    ctx.lineTo(38, 24);
     ctx.stroke();
 
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
+    ctx.fillStyle = 'rgba(156, 163, 175, 0.78)';
     ctx.font = '600 22px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, 50, 24);
+    ctx.fillText(label, 48, 24);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
 
-  const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.45, 0.42),
-    new THREE.MeshBasicMaterial({
-      map: tex,
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.72,
-    }),
-  );
-  // Camera at z < 0 looking toward +Z: +X is screen-left, +Z is screen-up
-  mesh.rotation.set(-Math.PI / 2, 0, Math.PI);
-  return mesh;
-}
-
-/**
- * Builds an atmospheric gradient sky dome so the highway recedes cleanly
- * into horizon mist rather than terminating in an abrupt void.
- */
-function createAtmosphericSkyDome(isQnx: boolean): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(148, 32, 18);
-  const horizonCol = isQnx ? new THREE.Color(0x162942) : new THREE.Color(0x142033);
-  const midCol = new THREE.Color(0x0b1526);
-  const zenithCol = new THREE.Color(0x050911);
-
-  const mat = new THREE.ShaderMaterial({
-    uniforms: {
-      uHorizon: { value: horizonCol },
-      uMid: { value: midCol },
-      uZenith: { value: zenithCol },
-    },
-    vertexShader: `
-      varying vec3 vWorldDir;
-      void main() {
-        vWorldDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      varying vec3 vWorldDir;
-      uniform vec3 uHorizon;
-      uniform vec3 uMid;
-      uniform vec3 uZenith;
-      void main() {
-        float h = clamp(vWorldDir.y, 0.0, 1.0);
-        float fwd = max(0.0, vWorldDir.z) * 0.5 + 0.5;
-        vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.24, h));
-        col = mix(col, uZenith, smoothstep(0.18, 0.72, h));
-        // Subtle vanishing-point atmospheric glow near road horizon
-        float horizonHalo = exp(-h * 14.0) * pow(fwd, 2.2) * 0.16;
-        col += vec3(0.16, 0.34, 0.52) * horizonHalo;
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-    side: THREE.BackSide,
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
     depthWrite: false,
+    opacity: 0.58,
   });
-
-  return new THREE.Mesh(geo, mat);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.4), mat);
+  mesh.rotation.set(-Math.PI / 2, 0, Math.PI);
+  return { mesh, mat };
 }
 
 /**
- * Builds sculpted Jersey barrier geometry with chamfered base & cap along X=±6.65.
+ * Serene architectural Studio FSD highway world:
+ * neutral charcoal (dark studio) or crisp alabaster (light studio), zero visual clutter
+ * from roadside poles or concrete walls, letting vehicles and trajectory own the frame.
  */
-function createJerseyBarrierGeometry(length: number): THREE.BufferGeometry {
-  const shape = new THREE.Shape();
-  shape.moveTo(-0.24, 0.0);
-  shape.lineTo(0.24, 0.0);
-  shape.lineTo(0.16, 0.22);
-  shape.lineTo(0.09, 0.62);
-  shape.lineTo(-0.09, 0.62);
-  shape.lineTo(-0.16, 0.22);
-  shape.closePath();
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: length,
-    bevelEnabled: false,
-    steps: 1,
-  });
-  geo.translate(0, 0, -length * 0.5);
-  return geo;
-}
-
 export class HighwayWorld {
+  private readonly scene: THREE.Scene;
   private readonly asphalt: AsphaltTexturePair;
+  private readonly roadMat: THREE.MeshStandardMaterial;
+  private readonly apronMat: THREE.MeshStandardMaterial;
+  private readonly edgeLineMat: THREE.MeshBasicMaterial;
+  private readonly dashMat: THREE.MeshBasicMaterial;
+  private readonly skyMat: THREE.ShaderMaterial;
+  private readonly tickMats: THREE.MeshBasicMaterial[] = [];
   private readonly dashesLeft: THREE.Mesh[] = [];
   private readonly dashesRight: THREE.Mesh[] = [];
-  private readonly barrierMarkers: THREE.Mesh[] = [];
-  private readonly lightArches: THREE.Group[] = [];
 
-  constructor(scene: THREE.Scene, isQnx: boolean, maxAnisotropy = 4) {
-    scene.background = new THREE.Color(isQnx ? 0x09111c : 0x080e18);
-    scene.fog = new THREE.FogExp2(isQnx ? 0x0b1523 : 0x0a111d, 0.0092);
+  constructor(scene: THREE.Scene, maxAnisotropy = 4) {
+    this.scene = scene;
+    this.scene.background = new THREE.Color(0x12151c);
+    this.scene.fog = new THREE.FogExp2(0x12151c, 0.0135);
 
-    // Atmospheric gradient sky dome
-    scene.add(createAtmosphericSkyDome(isQnx));
+    // Architectural studio gradient dome
+    const skyGeo = new THREE.SphereGeometry(148, 32, 18);
+    this.skyMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uHorizon: { value: new THREE.Color(0x12151c) },
+        uMid: { value: new THREE.Color(0x101319) },
+        uZenith: { value: new THREE.Color(0x0c0e13) },
+      },
+      vertexShader: `
+        varying vec3 vWorldDir;
+        void main() {
+          vWorldDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vWorldDir;
+        uniform vec3 uHorizon;
+        uniform vec3 uMid;
+        uniform vec3 uZenith;
+        void main() {
+          float h = clamp(vWorldDir.y, 0.0, 1.0);
+          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.28, h));
+          col = mix(col, uZenith, smoothstep(0.22, 0.78, h));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+      side: THREE.BackSide,
+      depthWrite: false,
+    });
+    this.scene.add(new THREE.Mesh(skyGeo, this.skyMat));
 
-    // Three-lane micro-grain textured asphalt highway (13.2m wide x 195m long)
+    // Smooth matte neutral slate 3-lane highway (12.6m wide)
     this.asphalt = createAsphaltTextures(maxAnisotropy);
-    const roadMat = new THREE.MeshStandardMaterial({
+    this.roadMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.asphalt.map,
       roughnessMap: this.asphalt.roughnessMap,
-      roughness: 0.90,
-      metalness: 0.06,
-      envMapIntensity: 0.85,
+      roughness: 0.92,
+      metalness: 0.04,
+      envMapIntensity: 0.44,
     });
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(13.2, 195), roadMat);
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(12.6, 200), this.roadMat);
     road.rotation.x = -Math.PI / 2;
     road.position.set(0, 0, 72);
-    scene.add(road);
+    this.scene.add(road);
 
-    // Subtle dark outer apron ground
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(120, 210),
-      new THREE.MeshStandardMaterial({
-        color: 0x060a10,
-        roughness: 0.96,
-        metalness: 0.02,
-      }),
-    );
+    // Seamless broad neutral studio floor plane
+    this.apronMat = new THREE.MeshStandardMaterial({
+      color: 0x101319,
+      roughness: 0.96,
+      metalness: 0.02,
+      envMapIntensity: 0.4,
+    });
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(140, 220), this.apronMat);
     ground.rotation.x = -Math.PI / 2;
-    ground.position.set(0, -0.025, 72);
-    scene.add(ground);
+    ground.position.set(0, -0.02, 72);
+    this.scene.add(ground);
 
-    // Crisp outer highway fog lines
-    const edgeLineColor = isQnx ? 0x264b6e : 0x2b3b50;
-    const edgeLineMat = new THREE.MeshBasicMaterial({ color: edgeLineColor });
-    for (const lx of [-5.88, 5.88]) {
-      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 185), edgeLineMat);
+    // Crisp restrained outer boundary lines
+    this.edgeLineMat = new THREE.MeshBasicMaterial({
+      color: 0x3b4252,
+      transparent: true,
+      opacity: 0.72,
+    });
+    for (const lx of [-5.85, 5.85]) {
+      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 190), this.edgeLineMat);
       line.rotation.x = -Math.PI / 2;
       line.position.set(lx, 0.008, 70);
-      scene.add(line);
+      this.scene.add(line);
     }
 
-    // Center lane dashes
-    const dashGeo = new THREE.PlaneGeometry(0.11, 2.55);
-    const dashMat = new THREE.MeshBasicMaterial({
-      color: 0x566980,
+    // Minimalist dashed lane markings
+    const dashGeo = new THREE.PlaneGeometry(0.095, 2.5);
+    this.dashMat = new THREE.MeshBasicMaterial({
+      color: 0x4b5563,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.68,
     });
     for (let i = 0; i < DASH_COUNT; i += 1) {
-      const dl = new THREE.Mesh(dashGeo, dashMat);
+      const dl = new THREE.Mesh(dashGeo, this.dashMat);
       dl.rotation.x = -Math.PI / 2;
-      dl.position.set(-1.98, 0.01, i * DASH_SPACING - 10);
-      scene.add(dl);
+      dl.position.set(-1.95, 0.01, i * DASH_SPACING - 10);
+      this.scene.add(dl);
       this.dashesLeft.push(dl);
 
-      const dr = new THREE.Mesh(dashGeo, dashMat);
+      const dr = new THREE.Mesh(dashGeo, this.dashMat);
       dr.rotation.x = -Math.PI / 2;
-      dr.position.set(1.98, 0.01, i * DASH_SPACING - 10);
-      scene.add(dr);
+      dr.position.set(1.95, 0.01, i * DASH_SPACING - 10);
+      this.scene.add(dr);
       this.dashesRight.push(dr);
     }
 
-    // Subtle shoulder distance ticks (10m, 20m, 30m)
+    // Subtle distance marks along right lane boundary
     for (const d of [10, 20, 30]) {
-      const tickMesh = createDistanceTickMesh(`${d}m`);
-      tickMesh.position.set(-2.35, 0.012, 2.48 + d * 0.72);
-      scene.add(tickMesh);
+      const { mesh, mat } = createDistanceTickMesh(`${d}m`);
+      mesh.position.set(-2.35, 0.011, 2.45 + d * 0.72);
+      this.scene.add(mesh);
+      this.tickMats.push(mat);
     }
+  }
 
-    // Sculpted chamfered Jersey barriers along road edges
-    const barrierGeo = createJerseyBarrierGeometry(190);
-    const barrierMat = new THREE.MeshStandardMaterial({
-      color: 0x16202e,
-      roughness: 0.78,
-      metalness: 0.14,
-      envMapIntensity: 0.7,
-    });
-    for (const bx of [-6.68, 6.68]) {
-      const barrier = new THREE.Mesh(barrierGeo, barrierMat);
-      barrier.position.set(bx, 0, 70);
-      scene.add(barrier);
-    }
-
-    // Subtle Jersey barrier reflector delineators
-    const markerGeo = new THREE.BoxGeometry(0.06, 0.12, 0.05);
-    const markerMat = new THREE.MeshBasicMaterial({
-      color: isQnx ? 0x38bdf8 : 0x64748b,
-      transparent: true,
-      opacity: 0.65,
-    });
-    for (let i = 0; i < ARCH_COUNT; i += 1) {
-      const ml = new THREE.Mesh(markerGeo, markerMat);
-      ml.position.set(-6.50, 0.52, i * ARCH_SPACING - 4);
-      const mr = new THREE.Mesh(markerGeo, markerMat);
-      mr.position.set(6.50, 0.52, i * ARCH_SPACING - 4);
-      scene.add(ml, mr);
-      this.barrierMarkers.push(ml, mr);
-    }
-
-    // Minimalist modern highway cantilever light stanchions for parallax & roof reflections
-    const poleMat = new THREE.MeshStandardMaterial({
-      color: 0x1b2636,
-      roughness: 0.45,
-      metalness: 0.72,
-    });
-    const lampMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      emissive: 0xbae6fd,
-      emissiveIntensity: 0.9,
-      roughness: 0.2,
-    });
-
-    const mastGeo = new THREE.CylinderGeometry(0.055, 0.085, 5.1, 8);
-    const armGeo = new THREE.BoxGeometry(1.75, 0.07, 0.09);
-    const headGeo = new THREE.BoxGeometry(0.45, 0.04, 0.16);
-
-    for (let i = 0; i < ARCH_COUNT; i += 1) {
-      const pair = new THREE.Group();
-      for (const side of [-1, 1]) {
-        const mast = new THREE.Mesh(mastGeo, poleMat);
-        mast.position.set(side * 7.25, 2.55, 0);
-        const arm = new THREE.Mesh(armGeo, poleMat);
-        arm.position.set(side * 6.38, 5.05, 0);
-        arm.rotation.z = side * -0.06;
-        const head = new THREE.Mesh(headGeo, lampMat);
-        head.position.set(side * 5.65, 4.97, 0);
-        pair.add(mast, arm, head);
-      }
-      pair.position.set(0, 0, i * ARCH_SPACING - 4);
-      scene.add(pair);
-      this.lightArches.push(pair);
+  setTheme(theme: StudioTheme): void {
+    const isLight = theme === 'light';
+    if (isLight) {
+      this.scene.background = new THREE.Color(0xe5e8ee);
+      this.scene.fog = new THREE.FogExp2(0xe6e9ef, 0.0115);
+      this.skyMat.uniforms.uHorizon.value.setHex(0xeef0f4);
+      this.skyMat.uniforms.uMid.value.setHex(0xe4e7ee);
+      this.skyMat.uniforms.uZenith.value.setHex(0xd6dbe4);
+      this.roadMat.map = null;
+      this.roadMat.color.setHex(0xcbd2dc);
+      this.roadMat.needsUpdate = true;
+      this.apronMat.color.setHex(0xdbe0e8);
+      this.edgeLineMat.color.setHex(0x8b95a5);
+      this.dashMat.color.setHex(0x8892a2);
+      for (const tm of this.tickMats) tm.opacity = 0.72;
+    } else {
+      this.scene.background = new THREE.Color(0x12151c);
+      this.scene.fog = new THREE.FogExp2(0x12151c, 0.0135);
+      this.skyMat.uniforms.uHorizon.value.setHex(0x12151c);
+      this.skyMat.uniforms.uMid.value.setHex(0x101319);
+      this.skyMat.uniforms.uZenith.value.setHex(0x0c0e13);
+      this.roadMat.map = this.asphalt.map;
+      this.roadMat.color.setHex(0xffffff);
+      this.roadMat.needsUpdate = true;
+      this.apronMat.color.setHex(0x101319);
+      this.edgeLineMat.color.setHex(0x3b4252);
+      this.dashMat.color.setHex(0x4b5563);
+      for (const tm of this.tickMats) tm.opacity = 0.58;
     }
   }
 
   update(posM: number): void {
-    // Scroll asphalt micro-grain UVs continuously (5.0m per tile repeat along Z)
     this.asphalt.map.offset.y = -posM / 5.0;
     this.asphalt.roughnessMap.offset.y = -posM / 5.0;
 
@@ -268,14 +204,6 @@ export class HighwayWorld {
       const z = i * DASH_SPACING - dashOff - 10;
       this.dashesLeft[i].position.z = z;
       this.dashesRight[i].position.z = z;
-    }
-
-    const archOff = posM % ARCH_SPACING;
-    for (let i = 0; i < ARCH_COUNT; i += 1) {
-      const z = i * ARCH_SPACING - archOff - 4;
-      this.lightArches[i].position.z = z;
-      this.barrierMarkers[i * 2].position.z = z;
-      this.barrierMarkers[i * 2 + 1].position.z = z;
     }
   }
 
