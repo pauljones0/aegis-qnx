@@ -5,6 +5,7 @@ export default defineConfig({
   plugins: [react()],
   root: 'client',
   publicDir: 'public',
+  base: './',
   build: {
     outDir: '../dist',
     emptyOutDir: true,

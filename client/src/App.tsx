@@ -42,7 +42,7 @@ const VALID_SCENARIOS: ScenarioId[] = [
   'chaos_storm',
 ];
 const CAMERA_ORDER: CameraPreset[] = ['chase', 'topdown', 'side', 'studio'];
-const TRACE_VIEWS: TraceViewId[] = ['packets', 'flow', 'sched', 'proof'];
+const TRACE_VIEWS: TraceViewId[] = ['packets', 'flow', 'sched', 'copilot', 'proof'];
 const VALID_TRACE_SOURCES: TraceSourceKind[] = ['fused', 'live_ipc', 'raw_kev'];
 
 function getInitialQuery() {

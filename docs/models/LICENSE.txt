@@ -1,0 +1,19 @@
+AegisQNX Bundled 3D Automotive Assets — License Attribution
+
+All 3 vehicle GLB meshes in this directory are released under:
+  Creative Commons Zero v1.0 Universal (CC0 1.0 Public Domain Dedication)
+  https://creativecommons.org/publicdomain/zero/1.0/
+
+Bundled local files:
+- ego-ev.glb
+  Source: mintdotgg/free-3d-models ("White Electric Car" / CC0 1.0)
+  Artifact URL: https://cdn.mint.gg/owned-artifacts/77b77d454a8524b0ad2477b22bda11a5035b9eb7b6164c465ea7f66b03962448
+- hazard-suv.glb
+  Source: mintdotgg/free-3d-models ("Silver Electric SUV" / CC0 1.0)
+  Artifact URL: https://cdn.mint.gg/owned-artifacts/120328db473543b582250690a17751e5d8e0535ccb188121d22464fc19a6ea8f
+- traffic-sedan.glb
+  Source: mintdotgg/free-3d-models ("Four-Door Fastback Sedan" / CC0 1.0)
+  Artifact URL: https://cdn.mint.gg/owned-artifacts/b65107200927a811595bf86225253f0f275e5a9785fd2e160149ffbe92ee2206
+
+To the extent possible under law, all copyright and related or neighboring rights
+have been waived under CC0 1.0 Universal so these assets execute 100% offline.

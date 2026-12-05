@@ -19,6 +19,8 @@
     "test:trace": "node scripts/test-trace-roundtrip.mjs",
     "test:cli": "node scripts/test-qnxshark-cli.mjs",
     "test:extcap": "node scripts/test-wireshark-extcap.mjs",
+    "test:ai": "node scripts/test-ai-forensics.mjs",
+    "build:pages": "node scripts/build-pages.mjs",
     "start": "node server/bridge.mjs --serve-dist --port 4173",
     "live": "node server/bridge.mjs --serve-dist --boot-qemu --port 4173"
   },

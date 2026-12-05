@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Building &amp; Debugging a 5-ECU Autonomous EV Pipeline on QNX 8.0 with Wireshark &amp; AegisQNX</title>
+  <style>
+    :root { --bg: #0b0f16; --card: #121822; --ink: #e8eef6; --muted: #93a3b8; --accent: #2dd4bf; --border: rgba(255,255,255,0.1); }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); line-height: 1.55; }
+    header { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; background: rgba(11,15,22,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: rgba(45,212,191,0.14); color: var(--accent); text-decoration: none; font-size: 12.5px; font-weight: 600; border: 1px solid rgba(45,212,191,0.35); }
+    .layout { max-width: 1200px; margin: 0 auto; display: grid; grid-template-columns: 280px 1fr; gap: 24px; padding: 24px; }
+    aside { position: sticky; top: 72px; align-self: start; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+    .nav-step { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 13px; margin-bottom: 4px; }
+    .nav-step:hover, .nav-step.active { background: rgba(45,212,191,0.12); color: var(--ink); }
+    .nav-num, .step-num { width: 22px; height: 22px; border-radius: 999px; display: inline-grid; place-items: center; background: rgba(45,212,191,0.18); color: var(--accent); font-size: 11px; font-weight: 700; flex-shrink: 0; }
+    .hero { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; }
+    .hero h1 { margin: 0 0 8px; font-size: 24px; }
+    .hero-meta { color: var(--muted); font-size: 12.5px; }
+    .step-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; }
+    .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+    .step-head h2 { margin: 0; font-size: 18px; flex: 1; }
+    .step-dur { color: var(--muted); font-size: 12px; font-family: monospace; }
+    .code-wrap { margin: 12px 0; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: #070a0f; }
+    .code-top { display: flex; justify-content: space-between; align-items: center; padding: 5px 12px; background: rgba(255,255,255,0.04); font-size: 11px; font-family: monospace; color: var(--muted); }
+    .copy-btn { background: transparent; border: 1px solid var(--border); color: var(--ink); padding: 2px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; }
+    pre { margin: 0; padding: 12px; overflow-x: auto; font-size: 12px; font-family: "JetBrains Mono", ui-monospace, monospace; }
+    code { font-family: "JetBrains Mono", ui-monospace, monospace; background: rgba(255,255,255,0.08); padding: 1px 5px; border-radius: 4px; font-size: 0.9em; }
+    pre code { background: transparent; padding: 0; }
+    .callout { margin: 12px 0; padding: 12px 14px; border-left: 3px solid var(--accent); background: rgba(45,212,191,0.09); border-radius: 6px; font-size: 13.5px; }
+    a { color: var(--accent); }
+    @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } aside { position: static; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">QNX 8.0 Official Codelab · AegisQNX</div>
+    <a class="pill" href="../index.html">Launch Live 3D Cockpit →</a>
+  </header>
+  <div class="layout">
+    <aside>
+      <a class="nav-step active" href="#step-1"><span class="nav-num">1</span><span>Overview &amp; ISO 26262 Freedom From Interference Goals</span></a>
+<a class="nav-step " href="#step-2"><span class="nav-num">2</span><span>Environment &amp; Dual-Architecture QNX 8.0 Build</span></a>
+<a class="nav-step " href="#step-3"><span class="nav-num">3</span><span>Confining 7 ECU Identities with Immutable secpol</span></a>
+<a class="nav-step " href="#step-4"><span class="nav-num">4</span><span>Zero-Copy 180-Ray SHM LiDAR &amp; SCHED_SPORADIC Containment</span></a>
+<a class="nav-step " href="#step-5"><span class="nav-num">5</span><span>Dissecting .kev Traces with qnxshark CLI &amp; Wireshark Extcap</span></a>
+<a class="nav-step " href="#step-6"><span class="nav-num">6</span><span>Launch the 3D Autonomous EV &amp; Wireshark Cockpit</span></a>
+    </aside>
+    <main>
+      <div class="hero">
+        <h1>Building &amp; Debugging a 5-ECU Autonomous EV Pipeline on QNX 8.0 with Wireshark &amp; AegisQNX</h1>
+        <div class="hero-meta">ID: qnx8-aegis-wireshark-ev · Categories: automotive,developer-tooling · Status: published</div>
+        <p>Hands-on QNX SDP 8.0 codelab: compile immutable secpol policies, scope zero-copy LiDAR shared memory handles, enforce SCHED_SPORADIC CPU budgets and 35 ms watchdogs, and dissect live .kev microkernel traces with qnxshark and Wireshark.</p>
+      </div>
+      
+      <section class="step-card" id="step-1" data-step="0">
+        <div class="step-head">
+          <span class="step-num">1</span>
+          <h2>Overview &amp; ISO 26262 Freedom From Interference Goals</h2>
+          <span class="step-dur">Duration 03:00</span>
+        </div>
+        <p>Autonomous vehicle controllers combine safety-critical loops (<strong>LiDAR ingestion</strong>, <strong>Path Planning</strong>, <strong>Electric Traction Inverter / Motor</strong>, and <strong>Brake Actuator</strong>) with untrusted consumer subsystems (<strong>Infotainment / IVI</strong>). Under <strong>ISO 26262 Freedom From Interference (FFI)</strong>, faults must remain strictly bounded across four axes:</p>
+<ol><li><strong>Spatial (MMU &amp; Shared Memory):</strong> A crash or illegal pointer dereference in one process must never corrupt or inspect memory owned by safety servers.</li><li><strong>Temporal (Scheduling):</strong> CPU bursts in untrusted infotainment workloads must never starve higher-priority braking, motor, LiDAR, or planning loops.</li><li><strong>Privilege (Security Policies &amp; Kernel Abilities):</strong> Untrusted UIDs cannot hijack actuator <code>devctl()</code> commands, forge <code>setuid</code>, or impersonate safety identities.</li><li><strong>Fault &amp; Recovery (Watchdogs &amp; Guardian Respawn):</strong> Upstream sensor or planner failures must trigger bounded fail-safe holds while <code>procmgr</code> death pulses respawn clean servers.</li></ol>
+<p>In this codelab, you build and inspect <strong>AegisQNX</strong>, a C11 QNX 8.0 microkernel ADAS + EV pipeline compared strictly side-by-side against a <strong>Monolithic Single-Process</strong> C11 baseline—both compiled with <code>qcc</code> and running natively inside QNX 8.0.0 x86-64 (architectural isolation comparison only; zero cross-OS comparisons or raw OS benchmarks).</p>
+<div class="callout">Everything in this codelab works with free <strong>QNX Everywhere SDP 8.0</strong> (<code>$HOME/qnx800</code>). Where optional commercial APS (<code>sched_aps</code>) is absent from SDP 8.0, AegisQNX demonstrates native <code>SCHED_SPORADIC</code> replenishment policing cleanly supported by <code>procnto-smp-instr</code>.</div>
+      </section>
+
+      <section class="step-card" id="step-2" data-step="1">
+        <div class="step-head">
+          <span class="step-num">2</span>
+          <h2>Environment &amp; Dual-Architecture QNX 8.0 Build</h2>
+          <span class="step-dur">Duration 04:00</span>
+        </div>
+        <p>Verify your QNX SDP 8.0 environment and compile all 7 C11 QNX targets (<code>aegis-guardian</code>, <code>aegis-brake</code>, <code>aegis-motor</code>, <code>aegis-lidar</code>, <code>aegis-planner</code>, <code>aegis-infotainment</code>, and <code>aegis-mono</code>) for both <strong>x86_64</strong> (QEMU verification) and <strong>aarch64le</strong> (embedded ARM64 EV compute targets) with <code>-Wall -Wextra -Werror</code>.</p>
+<div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>source &quot;$HOME/qnx800/qnxsdp-env.sh&quot;
+cd aegis-qnx
+./scripts/build-qnx.sh --check-aarch64</code></pre></div>
+<p>What <code>build-qnx.sh --check-aarch64</code> performs:</p>
+<ol><li>Compiles every binary in <code>qnx/</code> using <code>qcc -Vgcc_ntox86_64</code> and <code>qcc -Vgcc_ntoaarch64le</code>.</li><li>Compiles <code>qnx/aegis.secpol</code> into a binary kernel security policy via <code>secpolcompile</code>.</li><li>Builds an immutable QNX 8.0 QEMU image via <code>mkqnximage --secpol=secure --policy=qnx/aegis.secpol</code>.</li></ol>
+      </section>
+
+      <section class="step-card" id="step-3" data-step="2">
+        <div class="step-head">
+          <span class="step-num">3</span>
+          <h2>Confining 7 ECU Identities with Immutable secpol</h2>
+          <span class="step-dur">Duration 05:00</span>
+        </div>
+        <p>Rather than running resource managers under default root types, <code>qnx/aegis.secpol</code> defines dedicated least-privilege types (<code>aegis_guardian_t</code>, <code>aegis_brake_t</code>, <code>aegis_motor_t</code>, <code>aegis_lidar_t</code>, <code>aegis_planner_t</code>, <code>aegis_ivi_t</code>, <code>aegis_mono_t</code>) plus 6 custom abilities (<code>aegis/brake_write</code>, <code>aegis/motor_write</code>, <code>aegis/lidar_write</code>, <code>aegis/lidar_read</code>, <code>aegis/actuator_status</code>, <code>aegis/motor_status</code>).</p>
+<p>Inside <code>qnx/aegis_guardian.c</code>, each child process is spawned using <code>posix_spawnattr_setcred()</code> and <code>secpol_posix_spawnattr_settypeid()</code> rather than post-fork <code>setuid()</code>, preserving strict parent/child type isolation without granting <code>nonroot</code> self-promotion.</p>
+<p>Inside a live QEMU guest or verification log, verify the active immutable security policy and process types:</p>
+<div class="code-wrap"><div class="code-top"><span>text</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>secpol -Q
+# Expected: policy id:e98c034c (immutable)
+
+pidin -f antw_ | grep aegis
+# Shows distinct confined types: aegis_brake_t .. aegis_ivi_t
+
+pidin abilities
+# Confirms UID-200 infotainment lacks aegis/brake_write &amp; aegis/motor_write</code></pre></div>
+<p>Inside <code>qnx/aegis_brake.c</code> and <code>qnx/aegis_motor.c</code>, every <code>DCMD_AEGIS_SET_CMD</code> / <code>DCMD_AEGIS_SET_TORQUE</code> call runs <code>iofunc_client_info_able()</code>. When compromised UID-200 infotainment sends a spoofed <code>+350 N*m</code> acceleration command or <code>0%</code> brake release, the QNX kernel rejects the request with <code>EPERM</code>, logs it to <code>slog2f</code>, and increments <code>rogue_blocks</code>.</p>
+      </section>
+
+      <section class="step-card" id="step-4" data-step="3">
+        <div class="step-head">
+          <span class="step-num">4</span>
+          <h2>Zero-Copy 180-Ray SHM LiDAR &amp; SCHED_SPORADIC Containment</h2>
+          <span class="step-dur">Duration 05:00</span>
+        </div>
+        <p>Instead of copying full point clouds over small <code>devctl()</code> structs, <code>qnx/aegis_lidar.c</code> allocates an anonymous <code>SHM_ANON</code> object holding <strong>180 LiDAR rays (<code>1,480 B</code>)</strong> and mints a handle scoped <strong>exclusively</strong> to <code>aegis-planner</code>'s PID:</p>
+<div class="code-wrap"><div class="code-top"><span>c</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>/* qnx/aegis_lidar.c */
+shm_handle_t handle = -1;
+if (shm_create_handle(g_shm_fd, target_pid, O_RDONLY, &amp;handle, 0) != 0) {
+  return errno;
+}</code></pre></div>
+<p>When <code>aegis-infotainment</code> (<code>uid=200</code>) calls <code>shm_open_handle(stolen_handle)</code> during a Chaos Storm, QNX rejects the handle open with <strong><code>ESRCH</code> (<code>errno=3</code>)</strong> and records <code>AEGIS_SHM_HIJACK_DENIED</code> into <code>tracelogger</code>.</p>
+<p>Meanwhile, <code>qnx/aegis_infotainment.c</code> configures <code>SCHED_SPORADIC</code> (<code>hi=10 -&gt; lo=2</code>, <code>8 ms / 50 ms</code> replenishment budget). When <code>cpu_flood</code> runs at full CPU load, the QNX Neutrino kernel demotes infotainment to priority <strong>2 (<code>2s</code>)</strong> while safety servers remain pinned on <code>_NTO_CHF_FIXED_PRIORITY</code> channels (<code>18f &gt; 17f &gt; 16f &gt; 14f</code>).</p>
+<p>Both <strong>Brake (<code>aegis-brake</code>)</strong> and <strong>Motor (<code>aegis-motor</code>)</strong> also attach 35 ms <code>CLOCK_MONOTONIC</code> kernel pulse timers (<code>SIGEV_PULSE_INIT</code>). Any upstream <code>SIGKILL</code> (LiDAR) or <code>SIGSEGV</code> (Planner) trips hardware-like AEB clamping (<code>100%</code> brake, <code>0.0 N*m</code> motor torque cut) while <code>aegis-guardian</code> handles <code>PROCMGR_EVENT_PROCESS_DEATH</code> pulses and respawns clean servers.</p>
+      </section>
+
+      <section class="step-card" id="step-5" data-step="4">
+        <div class="step-head">
+          <span class="step-num">5</span>
+          <h2>Dissecting .kev Traces with qnxshark CLI &amp; Wireshark Extcap</h2>
+          <span class="step-dur">Duration 06:00</span>
+        </div>
+        <p>Generate all 7 SHA-256-verified <code>.jsonl</code> + native <code>.kev</code> traces directly inside QNX 8.0 QEMU, then inspect and convert them on your workstation:</p>
+<div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code># 1. Run end-to-end QEMU kernel verification (generates captures/*.kev + SHA256SUMS)
+/usr/bin/python3 scripts/spike-verify.py
+
+# 2. Verify SHA-256 provenance digests
+(cd captures &amp;&amp; sha256sum -c SHA256SUMS)
+
+# 3. Query kernel security denials &amp; signals from the CLI
+node bin/qnxshark.mjs inspect captures/chaos_storm.kev \
+  --filter &quot;err == EPERM || err == ESRCH || proto == SIGNAL&quot;
+
+# 4. Run deterministic root-cause AI forensics diagnosis
+node bin/qnxshark.mjs diagnose captures/chaos_storm.kev
+
+# 5. Export RFC PCAPNG (LINKTYPE_USER0 = 147) for desktop Wireshark + qnx_ipc.lua
+node bin/qnxshark.mjs convert captures/chaos_storm.kev /tmp/aegis-chaos.pcapng</code></pre></div>
+<p>To stream directly into desktop Wireshark:</p>
+<ol><li>Symlink or copy <code>tools/wireshark/qnxshark_extcap.py</code> into <code>~/.config/wireshark/extcap/</code>.</li><li>Copy <code>tools/wireshark/qnx_ipc.lua</code> into <code>~/.config/wireshark/plugins/</code>.</li><li>Launch Wireshark and select the <strong>QNX 8.0 Kernel &amp; IPC Trace (<code>qnxshark</code>)</strong> capture interface.</li></ol>
+      </section>
+
+      <section class="step-card" id="step-6" data-step="5">
+        <div class="step-head">
+          <span class="step-num">6</span>
+          <h2>Launch the 3D Autonomous EV &amp; Wireshark Cockpit</h2>
+          <span class="step-dur">Duration 04:00</span>
+        </div>
+        <p>Start the interactive Node/WebSocket bridge + React 19 + Three.js cockpit (or attach to live QEMU):</p>
+<div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>npm install
+npm run build
+npm run live   # Boots disposable QNX 8.0 QEMU + attaches Cockpit at http://127.0.0.1:4173</code></pre></div>
+<p>Inside the browser workbench:</p>
+<ul><li><strong>Drive &amp; Drop Hazards:</strong> Toggle <strong>WASD</strong> to steer across 3 highway lanes (the QNX AEB envelope protects against impacts), toggle <strong>Swerve</strong> for autonomous lane changes, or click highway asphalt to place cones while viewing the live <strong>540-point 3D LiDAR point cloud</strong>.</li><li><strong>Fuse Kernel + Wire Taps:</strong> Click <strong>Fused</strong> in the debugger bar to interleave real C11 <code>wire_taps</code> with correlated <code>.kev</code> kernel records, drag across the <strong>Scheduler &amp; EV Curves</strong> matrix to brush ticks, right-click any row for <strong>Packet Diff</strong> or <strong>Follow IPC Stream</strong>, or edit 40B structs live in <strong>Packet Crafter</strong>.</li><li><strong>AI Kernel Forensics:</strong> Open the <strong>AI Forensics</strong> tab to translate natural-language queries into validated Wireshark filters, inspect cited <code>#packet</code> causal chains, and copy <code>.secpol</code> / C11 remediation patches.</li></ul>
+<p><a href="../index.html">Open Live AegisQNX Static Web App</a></p>
+      </section>
+    </main>
+  </div>
+  <script>
+    function copyCode(btn) {
+      const code = btn.closest('.code-wrap').querySelector('code').textContent;
+      navigator.clipboard.writeText(code);
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+    }
+  </script>
+</body>
+</html>

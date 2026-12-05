@@ -8,9 +8,9 @@ interface NormalizedAsset {
 }
 
 const MODEL_PATHS: Record<ModelAssetKey, { url: string; targetLengthM: number }> = {
-  ego: { url: '/models/ego-ev.glb', targetLengthM: 4.72 },
-  suv: { url: '/models/hazard-suv.glb', targetLengthM: 4.78 },
-  traffic: { url: '/models/traffic-sedan.glb', targetLengthM: 4.66 },
+  ego: { url: './models/ego-ev.glb', targetLengthM: 4.72 },
+  suv: { url: './models/hazard-suv.glb', targetLengthM: 4.78 },
+  traffic: { url: './models/traffic-sedan.glb', targetLengthM: 4.66 },
 };
 
 const assetPromises = new Map<ModelAssetKey, Promise<NormalizedAsset>>();

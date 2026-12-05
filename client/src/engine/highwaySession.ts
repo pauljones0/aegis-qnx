@@ -39,6 +39,10 @@ import type {
 export type TraceSourceKind = 'fused' | 'live_ipc' | 'raw_kev' | 'uploaded_trace';
 export type SessionOperationMode = 'live_qnx' | 'verified_replay' | 'interactive_sandbox';
 
+const IS_STATIC_PAGES = Boolean(
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_STATIC_PAGES === '1',
+);
+
 interface HighwaySessionOptions {
   initialScenario?: ScenarioId;
   initialTick?: number | null;
@@ -79,19 +83,21 @@ function parseEvidenceFromMarkdown(raw: string, sums: CaptureChecksum[]): Eviden
 }
 
 async function fetchJsonlCapture(scenario: ScenarioId): Promise<TelemetryFrame[]> {
-  try {
-    const res = await fetch(`/api/captures/${scenario}`);
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data.frames) && data.frames.length > 0) {
-        return data.frames as TelemetryFrame[];
+  if (!IS_STATIC_PAGES) {
+    try {
+      const res = await fetch(`/api/captures/${scenario}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.frames) && data.frames.length > 0) {
+          return data.frames as TelemetryFrame[];
+        }
       }
+    } catch {
+      // Fallback to static bundled data
     }
-  } catch {
-    // Fallback to static bundled data
   }
   try {
-    const res = await fetch(`/data/${scenario}.jsonl`);
+    const res = await fetch(`./data/${scenario}.jsonl`);
     if (res.ok) {
       const text = await res.text();
       return text
@@ -297,20 +303,22 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   useEffect(() => {
     let cancelled = false;
     const loadEv = async () => {
-      try {
-        const res = await fetch('/api/evidence');
-        if (res.ok) {
-          const data = (await res.json()) as EvidenceData;
-          if (!cancelled) {
-            setEvidence(data);
-            return;
+      if (!IS_STATIC_PAGES) {
+        try {
+          const res = await fetch('/api/evidence');
+          if (res.ok) {
+            const data = (await res.json()) as EvidenceData;
+            if (!cancelled) {
+              setEvidence(data);
+              return;
+            }
           }
+        } catch {
+          // Fallback to static
         }
-      } catch {
-        // Fallback to static
       }
       try {
-        const [mdRes, sumRes] = await Promise.all([fetch('/data/SPIKE_LOG.md'), fetch('/data/SHA256SUMS')]);
+        const [mdRes, sumRes] = await Promise.all([fetch('./data/SPIKE_LOG.md'), fetch('./data/SHA256SUMS')]);
         if (mdRes.ok && sumRes.ok) {
           const [mdText, sumText] = await Promise.all([mdRes.text(), sumRes.text()]);
           if (!cancelled) {
@@ -329,6 +337,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
   // Poll host bridge target status periodically
   const refreshTargetStatus = useCallback(async () => {
+    if (IS_STATIC_PAGES) return;
     try {
       const res = await fetch('/api/target/status');
       if (res.ok) {
@@ -806,7 +815,9 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const fetchKevPacketsForScenario = useCallback(async (targetSc: ScenarioId): Promise<QnxTracePacket[]> => {
     const cached = kevCacheRef.current.get(targetSc);
     if (cached && cached.length > 0) return cached;
-    const urls = [`/api/captures/${targetSc}/kev`, `/data/${targetSc}.kev`];
+    const urls = IS_STATIC_PAGES
+      ? [`./data/${targetSc}.kev`]
+      : [`/api/captures/${targetSc}/kev`, `./data/${targetSc}.kev`];
     for (const u of urls) {
       try {
         const res = await fetch(u);
@@ -1240,14 +1251,14 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     (kind: 'pcapng' | 'csv' | 'lua' | 'audit' | 'kev') => {
       if (kind === 'lua') {
         const a = document.createElement('a');
-        a.href = '/tools/qnx_ipc.lua';
+        a.href = './tools/qnx_ipc.lua';
         a.download = 'qnx_ipc.lua';
         a.click();
         return;
       }
       if (kind === 'kev') {
         const a = document.createElement('a');
-        a.href = `/data/${scenario}.kev`;
+        a.href = `./data/${scenario}.kev`;
         a.download = `aegis-qnx-${scenario}.kev`;
         a.click();
         return;

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { parseKev } from '../shared/kevParser.mjs';
 import { decodePcapng, encodePcapng } from '../shared/pcapngCodec.mjs';
 import { compileDisplayFilter } from '../shared/qnxFilterCore.mjs';
+import { analyzeQnxTrace } from '../shared/aiForensics.mjs';
 import { QconnClient, QnxTargetConnector } from '../server/qnxConnector.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -79,100 +80,23 @@ function filterPackets(packets, filterExpr) {
 }
 
 function runDiagnoseReport(filePath, loaded) {
-  const packets = loaded.packets;
-  const epermPkts = packets.filter((p) => p.errCode === 'EPERM');
-  const shmDenyPkts = packets.filter((p) => p.errCode === 'ESRCH' || String(p.op).includes('SHM_HIJACK'));
-  const signalPkts = packets.filter((p) => p.proto === 'SIGNAL' && (p.sigNum === 9 || p.sigNum === 11 || String(p.errCode).includes('SIG')));
-  const respawnPkts = packets.filter((p) => p.proto === 'PROCMGR' && (String(p.op).includes('PROCCREATE') || String(p.op).includes('PROCESS_DEATH')));
-  const sporadicPkts = packets.filter((p) => String(p.op).includes('SPORADIC') || p.proto === 'SCHED');
-  const watchdogPkts = packets.filter((p) => p.proto === 'PULSE' || String(p.info).toLowerCase().includes('watchdog'));
-  const crashPkts = packets.filter((p) => p.arch === 'mono' && p.severity === 'crit');
-
-  const findings = [];
-  if (signalPkts.length > 0) {
-    const p0 = signalPkts[0];
-    findings.push({
-      severity: 'crit',
-      category: 'Process Fault Containment',
-      packetNo: p0.no,
-      citation: `#${p0.no}`,
-      summary: `Kernel observed ${signalPkts.length} critical POSIX signal event(s) (${p0.errCode || p0.op}) isolated inside unprivileged MMU address space.`,
-      remediation: 'Verify procmgr process-death pulse handler (MsgRegisterEvent + PROCMGR_EVENT_PROCESS_DEATH) respawns replacement server cleanly.',
-    });
-  }
-  if (epermPkts.length > 0) {
-    const p0 = epermPkts[0];
-    findings.push({
-      severity: 'crit',
-      category: 'Ability / Secpol Privilege Block',
-      packetNo: p0.no,
-      citation: `#${p0.no}`,
-      summary: `${epermPkts.length} unauthorized iofunc_client_info_able() request(s) blocked with EPERM (${p0.abilityName} by pid=${p0.srcPid}).`,
-      remediation: 'Inspect secpol type transition & procmgr_ability() flags (RNLI) if this client was intended to hold actuator write capability.',
-    });
-  }
-  if (shmDenyPkts.length > 0) {
-    const p0 = shmDenyPkts[0];
-    findings.push({
-      severity: 'crit',
-      category: 'Zero-Copy SHM Access Denial',
-      packetNo: p0.no,
-      citation: `#${p0.no}`,
-      summary: `Kernel rejected ${shmDenyPkts.length} cross-PID shm_open_handle() hijack attempt(s) with ESRCH.`,
-      remediation: 'Expected behavior: keep shm_create_handle() scoped explicitly to planner PID with O_RDONLY.',
-    });
-  }
-  if (sporadicPkts.length > 0) {
-    const p0 = sporadicPkts[0];
-    findings.push({
-      severity: 'allow',
-      category: 'CPU Budget Governance',
-      packetNo: p0.no,
-      citation: `#${p0.no}`,
-      summary: `SCHED_SPORADIC replenishment telemetry detected (${sporadicPkts.length} record(s), first at #${p0.no}).`,
-      remediation: 'Critical safety loops remain protected at FIFO 18f/17f/16f/14f while untrusted IVI drops 10 -> 2 on budget exhaustion.',
-    });
-  }
-  if (respawnPkts.length > 0) {
-    const p0 = respawnPkts[0];
-    findings.push({
-      severity: 'warn',
-      category: 'Automatic Server Recovery',
-      packetNo: p0.no,
-      citation: `#${p0.no}`,
-      summary: `Observed ${respawnPkts.length} procmgr process lifecycle/respawn record(s) (first at #${p0.no}).`,
-      remediation: 'Ensure 35 ms CLOCK_MONOTONIC brake/motor watchdogs disarm only after respawned server passes handshake.',
-    });
-  }
-  if (crashPkts.length > 0) {
-    const p0 = crashPkts[0];
-    findings.push({
-      severity: 'crit',
-      category: 'Monolithic Single-Process Failure',
-      packetNo: p0.no,
-      citation: `#${p0.no}`,
-      summary: `Monolithic baseline suffered uncontained fault (${crashPkts.length} record(s), first at #${p0.no}) in shared address space.`,
-      remediation: 'Migrate fused responsibilities into separate non-root QNX resource managers confined by aegis.secpol.',
-    });
-  }
-
+  const r = analyzeQnxTrace(loaded.packets, { sourceLabel: path.basename(filePath) });
   return {
     file: path.basename(filePath),
     kind: loaded.kind,
-    totalPackets: packets.length,
-    counts: {
-      eperm: epermPkts.length,
-      shmDenied: shmDenyPkts.length,
-      signals: signalPkts.length,
-      respawns: respawnPkts.length,
-      sporadic: sporadicPkts.length,
-      watchdogs: watchdogPkts.length,
-    },
-    verdict:
-      findings.length > 0
-        ? `Analyzed ${packets.length.toLocaleString()} packets: identified ${findings.length} kernel isolation / fault event(s).`
-        : `Nominal QNX 8.0 trace across ${packets.length.toLocaleString()} packets (zero kernel faults or EPERM violations).`,
-    findings,
+    totalPackets: r.counts.total,
+    counts: r.counts,
+    verdict: r.verdict,
+    ffiAxes: r.ffiAxes,
+    findings: r.causalChain.map((c) => ({
+      severity: c.severity,
+      category: c.title,
+      packetNo: c.packetNo,
+      citation: c.citation,
+      summary: c.detail,
+      remediation: c.axis,
+    })),
+    remediationPatches: r.remediationPatches,
   };
 }
 

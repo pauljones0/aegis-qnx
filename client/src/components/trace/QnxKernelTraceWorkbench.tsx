@@ -9,6 +9,7 @@ import {
   Maximize2,
   Minimize2,
   ShieldCheck,
+  Sparkles,
   Terminal,
 } from 'lucide-react';
 import type { QnxTracePacket } from '../../data/qnxDissector';
@@ -21,6 +22,7 @@ import type {
   TargetConnectionStatus,
   TelemetryFrame,
 } from '../../types';
+import { AiForensicsView } from './AiForensicsView';
 import { CryptographicProofView } from './CryptographicProofView';
 import { DebuggerCliBar } from './DebuggerCliBar';
 import { FaultInjectorBar } from './FaultInjectorBar';
@@ -28,7 +30,7 @@ import { IpcFlowGraphView } from './IpcFlowGraphView';
 import { PacketDissectorView } from './PacketDissectorView';
 import { SchedulerTimelineView } from './SchedulerTimelineView';
 
-export type TraceViewId = 'packets' | 'flow' | 'sched' | 'proof';
+export type TraceViewId = 'packets' | 'flow' | 'sched' | 'copilot' | 'proof';
 export type TraceLayoutMode = 'split' | 'full';
 
 interface QnxKernelTraceWorkbenchProps {
@@ -212,6 +214,16 @@ export function QnxKernelTraceWorkbench({
           <button
             type="button"
             role="tab"
+            aria-selected={view === 'copilot'}
+            className={`wb-tab ${view === 'copilot' ? 'active' : ''}`}
+            onClick={() => onViewChange('copilot')}
+          >
+            <Sparkles size={12} />
+            <span>AI Forensics</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={view === 'proof'}
             className={`wb-tab ${view === 'proof' ? 'active' : ''}`}
             onClick={() => onViewChange('proof')}
@@ -349,6 +361,24 @@ export function QnxKernelTraceWorkbench({
             brushedRange={brushedRange}
             onSeek={onSeek}
             onBrushTickRange={onBrushTickRange}
+          />
+        ) : view === 'copilot' ? (
+          <AiForensicsView
+            packets={packets}
+            scenario={scenario}
+            traceSourceLabel={traceSourceLabel}
+            onJumpToPacketNo={(packetNo) => {
+              const found = packets.find((p) => p.no === packetNo);
+              if (found) {
+                onSelectPacket(found);
+                onSeek(found.frameIndex);
+              }
+              onViewChange('packets');
+            }}
+            onApplyFilter={(expr) => {
+              onFilterChange(expr);
+              onViewChange('packets');
+            }}
           />
         ) : (
           <CryptographicProofView
