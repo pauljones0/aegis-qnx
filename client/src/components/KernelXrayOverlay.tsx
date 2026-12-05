@@ -101,7 +101,7 @@ export function KernelXrayOverlay({
                 motorRogue ||
                 motorCut ||
                 (sb.id === 'brake' && (watchdog || (frame?.qnx.rogue_blocks ?? 0) > 0)) ||
-                (sb.id === 'infotainment' && faulted && (scenario === 'cpu_flood' || scenario === 'rogue_brake' || scenario === 'rogue_motor')) ||
+                (sb.id === 'infotainment' && faulted && (scenario === 'cpu_flood' || scenario === 'rogue_brake' || scenario === 'rogue_motor' || scenario === 'chaos_storm')) ||
                 (isRespawned && (sb.id === 'lidar' || sb.id === 'planner'));
 
               const isSelected = selected === sb.id;
@@ -147,9 +147,11 @@ export function KernelXrayOverlay({
                             ? 'Blocked EPERM'
                             : sb.id === 'brake' && watchdog
                               ? '35ms AEB Hold'
-                              : isRespawned
-                                ? `Restarted #${p?.restarts}`
-                                : 'Isolated OK'}
+                              : sb.id === 'infotainment' && isTargetFault
+                                ? 'SPORADIC p2'
+                                : isRespawned
+                                  ? `Restarted #${p?.restarts}`
+                                  : 'Isolated OK'}
                   </div>
                 </button>
               );

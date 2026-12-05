@@ -16,9 +16,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 
-function loadKev(scenario) {
+function loadKev(scenario, maxEvents = 500000) {
   const kevPath = path.join(ROOT, 'captures', `${scenario}.kev`);
-  const parsed = parseKev(fs.readFileSync(kevPath), { sourceFile: `${scenario}.kev`, maxEvents: 250000 });
+  const parsed = parseKev(fs.readFileSync(kevPath), { sourceFile: `${scenario}.kev`, maxEvents });
   return parsed.packets;
 }
 
@@ -34,8 +34,17 @@ async function main() {
   for (const step of chaosReport.causalChain) {
     assert.ok(chaosNoSet.has(step.packetNo), `Citation #${step.packetNo} missing from chaos packets`);
   }
+  for (let i = 1; i < chaosReport.causalChain.length; i += 1) {
+    const prev = chaosReport.causalChain[i - 1];
+    const cur = chaosReport.causalChain[i];
+    assert.ok(
+      prev.tick < cur.tick || (prev.tick === cur.tick && prev.packetNo <= cur.packetNo),
+      `Causal chain out of chronological order: #${prev.packetNo}@T${prev.tick} before #${cur.packetNo}@T${cur.tick}`,
+    );
+  }
+  assert.ok(!chaosReport.verdict.includes('0 SCHED_SPORADIC'), `Verdict must not emit '0 SCHED_SPORADIC': ${chaosReport.verdict}`);
   assert.ok(chaosReport.remediationPatches.length >= 3);
-  console.log(`[PASS] chaos_storm analysis: ${chaosReport.causalChain.length} causal steps, all packet citations valid`);
+  console.log(`[PASS] chaos_storm analysis: ${chaosReport.causalChain.length} causal steps sorted, all packet citations valid`);
 
   for (const sc of ['rogue_motor', 'cpu_flood', 'baseline_cruise']) {
     const pkts = loadKev(sc);
@@ -43,6 +52,9 @@ async function main() {
     const nos = new Set(pkts.map((p) => p.no));
     assert.ok(rep.causalChain.length >= 1, `Expected causal output for ${sc}`);
     for (const s of rep.causalChain) assert.ok(nos.has(s.packetNo));
+    if (sc === 'cpu_flood') {
+      assert.ok(!rep.verdict.startsWith('Nominal'), `cpu_flood must report temporal containment, got: ${rep.verdict}`);
+    }
     console.log(`[PASS] ${sc} forensics: ${rep.verdict.slice(0, 92)}…`);
   }
 

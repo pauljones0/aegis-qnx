@@ -129,4 +129,4 @@ Inside the browser workbench:
 - **Fuse Kernel + Wire Taps:** Click **Fused** in the debugger bar to interleave real C11 `wire_taps` with correlated `.kev` kernel records, drag across the **Scheduler & EV Curves** matrix to brush ticks, right-click any row for **Packet Diff** or **Follow IPC Stream**, or edit 40B structs live in **Packet Crafter**.
 - **AI Kernel Forensics:** Open the **AI Forensics** tab to translate natural-language queries into validated Wireshark filters, inspect cited `#packet` causal chains, and copy `.secpol` / C11 remediation patches.
 
-[Open Live AegisQNX Static Web App](../index.html)
+[Open Live AegisQNX Static Web App](../index.html) (when viewing source on GitHub rather than `docs/codelab/`, run `npm run build:pages && npx serve docs` locally).

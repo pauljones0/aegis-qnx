@@ -135,8 +135,9 @@ export async function instantiateHeroVehicleMesh(
     if (obj instanceof THREE.Mesh) {
       const srcMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
       const std = srcMat as THREE.MeshStandardMaterial | undefined;
+      const tintUniform = { value: new THREE.Color(options.tintHex) };
       const phys = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(options.tintHex),
+        color: new THREE.Color(std?.map ? 0xffffff : options.tintHex),
         map: std?.map ?? null,
         normalMap: std?.normalMap ?? null,
         normalScale: new THREE.Vector2(0.05, 0.05),
@@ -150,18 +151,23 @@ export async function instantiateHeroVehicleMesh(
         clearcoatRoughness: options.clearcoatRoughness,
         envMapIntensity: options.envMapIntensity,
       });
-      phys.customProgramCacheKey = () => 'aegis-clean-automotive-paint-v1';
+      phys.userData.aegisTintUniform = tintUniform;
+      phys.customProgramCacheKey = () => 'aegis-clean-automotive-paint-v2';
       phys.onBeforeCompile = (shader) => {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          'diffuseColor *= sampledDiffuseColor;',
-          `
-          float aegisLuma = dot(sampledDiffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-          float aegisChroma = max(sampledDiffuseColor.r, max(sampledDiffuseColor.g, sampledDiffuseColor.b)) - min(sampledDiffuseColor.r, min(sampledDiffuseColor.g, sampledDiffuseColor.b));
-          float aegisPaintMask = smoothstep(0.46, 0.68, aegisLuma) * (1.0 - smoothstep(0.08, 0.22, aegisChroma));
-          sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, vec3(0.76, 0.80, 0.85), aegisPaintMask * 0.82);
-          diffuseColor *= sampledDiffuseColor;
-          `,
-        );
+        shader.uniforms.uAegisPaintTint = tintUniform;
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform vec3 uAegisPaintTint;')
+          .replace(
+            'diffuseColor *= sampledDiffuseColor;',
+            `
+            float aegisLuma = dot(sampledDiffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+            float aegisChroma = max(sampledDiffuseColor.r, max(sampledDiffuseColor.g, sampledDiffuseColor.b)) - min(sampledDiffuseColor.r, min(sampledDiffuseColor.g, sampledDiffuseColor.b));
+            float aegisPaintMask = smoothstep(0.46, 0.68, aegisLuma) * (1.0 - smoothstep(0.08, 0.22, aegisChroma));
+            vec3 aegisCleanPanel = mix(sampledDiffuseColor.rgb, vec3(0.76, 0.80, 0.85), aegisPaintMask * 0.82);
+            sampledDiffuseColor.rgb = mix(aegisCleanPanel, aegisCleanPanel * uAegisPaintTint, aegisPaintMask);
+            diffuseColor *= sampledDiffuseColor;
+            `,
+          );
       };
       obj.material = phys;
       materials.push(phys);

@@ -7,14 +7,14 @@ interface DebuggerCliBarProps {
   onFilterApply?: (expr: string) => void;
 }
 
-const QUICK_CLI_HINTS = [
-  'kill -9 lidar',
-  'segv planner',
-  'devctl /dev/aegis/motor +350Nm uid 200',
-  'devctl /dev/aegis/brake 0% uid 200',
-  'hog 450ms',
-  'storm',
-  'reset',
+const QUICK_CLI_HINTS: Array<{ label: string; cmd: string }> = [
+  { label: 'kill -9 lidar', cmd: 'kill -9 lidar' },
+  { label: 'segv planner', cmd: 'segv planner' },
+  { label: 'motor +350Nm', cmd: 'devctl /dev/aegis/motor +350Nm uid 200' },
+  { label: 'brake 0%', cmd: 'devctl /dev/aegis/brake 0% uid 200' },
+  { label: 'hog 450ms', cmd: 'hog 450ms' },
+  { label: 'storm', cmd: 'storm' },
+  { label: 'reset', cmd: 'reset' },
 ];
 
 function parseQnxCommand(
@@ -211,15 +211,15 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
       <div className="ws-cli-hints">
         {QUICK_CLI_HINTS.map((hint) => (
           <button
-            key={hint}
+            key={hint.label}
             type="button"
             className="ws-cli-hint mono"
             onClick={() => {
-              void runCmd(hint);
+              void runCmd(hint.cmd);
             }}
-            title={`Run: ${hint}`}
+            title={`Run: ${hint.cmd}`}
           >
-            {hint}
+            {hint.label}
           </button>
         ))}
       </div>

@@ -142,8 +142,10 @@ node bin/qnxshark.mjs diagnose captures/chaos_storm.kev
 node bin/qnxshark.mjs convert captures/chaos_storm.kev /tmp/aegis-chaos.pcapng</code></pre></div>
 <p>To stream directly into desktop Wireshark:</p>
 <ol><li>Symlink <code>tools/wireshark/qnxshark_extcap.py</code> into <code>~/.config/wireshark/extcap/</code> (or copy with <code>AEGIS_QNX_ROOT</code> set to your repo path):</li></ol>
-<p>   ``<code>bash    mkdir -p ~/.config/wireshark/extcap ~/.config/wireshark/plugins    ln -sf &quot;$(pwd)/tools/wireshark/qnxshark_extcap.py&quot; ~/.config/wireshark/extcap/qnxshark_extcap.py    cp tools/wireshark/qnx_ipc.lua ~/.config/wireshark/plugins/qnx_ipc.lua    </code>``</p>
-<ol><li>Launch Wireshark and select the <strong>QNX 8.0 Kernel &amp; IPC Trace (AegisQNX)</strong> capture interface.</li></ol>
+<div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>mkdir -p ~/.config/wireshark/extcap ~/.config/wireshark/plugins
+ln -sf &quot;$(pwd)/tools/wireshark/qnxshark_extcap.py&quot; ~/.config/wireshark/extcap/qnxshark_extcap.py
+cp tools/wireshark/qnx_ipc.lua ~/.config/wireshark/plugins/qnx_ipc.lua</code></pre></div>
+<ol start="2"><li>Launch Wireshark and select the <strong>QNX 8.0 Kernel &amp; IPC Trace (AegisQNX)</strong> capture interface.</li></ol>
       </section>
 
       <section class="step-card" id="step-6" data-step="5">
@@ -158,7 +160,7 @@ npm run build
 npm run live   # Boots disposable QNX 8.0 QEMU + attaches Cockpit at http://127.0.0.1:4173</code></pre></div>
 <p>Inside the browser workbench:</p>
 <ul><li><strong>Drive &amp; Drop Hazards:</strong> Toggle <strong>WASD</strong> to steer across 3 highway lanes (the QNX AEB envelope protects against impacts), toggle <strong>Swerve</strong> for autonomous lane changes, or click highway asphalt to place cones while viewing the live <strong>540-point 3D LiDAR point cloud</strong>.</li><li><strong>Fuse Kernel + Wire Taps:</strong> Click <strong>Fused</strong> in the debugger bar to interleave real C11 <code>wire_taps</code> with correlated <code>.kev</code> kernel records, drag across the <strong>Scheduler &amp; EV Curves</strong> matrix to brush ticks, right-click any row for <strong>Packet Diff</strong> or <strong>Follow IPC Stream</strong>, or edit 40B structs live in <strong>Packet Crafter</strong>.</li><li><strong>AI Kernel Forensics:</strong> Open the <strong>AI Forensics</strong> tab to translate natural-language queries into validated Wireshark filters, inspect cited <code>#packet</code> causal chains, and copy <code>.secpol</code> / C11 remediation patches.</li></ul>
-<p><a href="../index.html">Open Live AegisQNX Static Web App</a></p>
+<p><a href="../index.html">Open Live AegisQNX Static Web App</a> (when viewing source on GitHub rather than <code>docs/codelab/</code>, run <code>npm run build:pages &amp;&amp; npx serve docs</code> locally).</p>
       </section>
     </main>
   </div>

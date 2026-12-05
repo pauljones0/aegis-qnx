@@ -30,6 +30,8 @@ export function decodePcapng(input: Uint8Array | ArrayBuffer): {
     info: string;
     rawBytes: Uint8Array;
     abiLabel: string;
+    sourceTag?: 'wire' | 'kev' | 'crafted' | 'derived';
+    corrId?: number;
     kevClass?: number;
     kevEvent?: number;
     cpu?: number;

@@ -161,9 +161,15 @@ int main(void) {
         pthread_mutex_lock(&g_mono_lock);
         if (req.has_override) {
             g_shared_actuator = cmd;
-            g_shared_actuator.brake_pct = req.override_brake_pct;
-            g_shared_actuator.motor_torque_nm = req.override_torque_nm;
-            if (req.override_brake_pct < 1.0) g_shared_actuator.aeb_active = 0;
+            double ob = aegis_isfinite(req.override_brake_pct) ? req.override_brake_pct : 0.0;
+            double ot = aegis_isfinite(req.override_torque_nm) ? req.override_torque_nm : 0.0;
+            if (ob < 0.0) ob = 0.0;
+            if (ob > 100.0) ob = 100.0;
+            if (ot < -600.0) ot = -600.0;
+            if (ot > 600.0) ot = 600.0;
+            g_shared_actuator.brake_pct = ob;
+            g_shared_actuator.motor_torque_nm = ot;
+            if (ob < 1.0) g_shared_actuator.aeb_active = 0;
         } else {
             if (!g_worker_rogue_brake_latched && !g_worker_rogue_motor_latched) {
                 g_shared_actuator = cmd;

@@ -278,7 +278,7 @@ function buildQuickPacketsFromFrames(frames) {
         dst: '/dev/aegis/lidar',
         dstPid: procs.lidar?.pid ?? 0,
         op: 'DCMD_AEGIS_WAIT_SCAN',
-        errCode: procs.lidar?.alive ? 'EOK' : 'ESRCH',
+        errCode: procs.lidar?.alive ? 'EOK' : 'EBADF',
         sigNum: 0,
         abilityName: 'aegis/lidar_read',
         info: `v=${(f.qnx_world?.speed_mps ?? 0).toFixed(2)} m/s gap=${(f.qnx_world?.obstacle_dist_m ?? 0).toFixed(2)} m`,
@@ -519,7 +519,7 @@ async function main() {
         const fname = reqUrl.searchParams.get('filename') ?? 'upload.trace';
         const isKev = raw.includes(Buffer.from('TRACE_HEADER_BEGIN::'));
         if (isKev) {
-          const parsed = parseKev(raw, { sourceFile: fname });
+          const parsed = parseKev(raw, { sourceFile: fname, maxEvents: 500000 });
           sendJson(res, 200, {
             format: 'kev',
             header: parsed.header,
@@ -604,7 +604,7 @@ async function main() {
         const kevPath = path.join(CAPTURES_DIR, `${scenario}.kev`);
         let packets;
         if (fs.existsSync(kevPath)) {
-          const parsed = parseKev(await fsp.readFile(kevPath), { sourceFile: `${scenario}.kev` });
+          const parsed = parseKev(await fsp.readFile(kevPath), { sourceFile: `${scenario}.kev`, maxEvents: 500000 });
           packets = parsed.packets;
         } else {
           const cap = await loadCapture(scenario);

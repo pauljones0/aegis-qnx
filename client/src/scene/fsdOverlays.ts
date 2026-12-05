@@ -48,7 +48,26 @@ export class FsdOverlays {
   private readonly lidarCloudGeo: THREE.BufferGeometry | null = null;
   private readonly lidarCloudMat: THREE.PointsMaterial | null = null;
   private readonly lidarCloudPoints: THREE.Points | null = null;
+  private readonly lidarDotTex: THREE.Texture | null = null;
   private hasInitializedLidarCloud = false;
+
+  private static createRoundDotTexture(): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    c.width = 32;
+    c.height = 32;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    const grad = ctx.createRadialGradient(16, 16, 2, 16, 16, 15);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.65, 'rgba(255,255,255,0.92)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 32, 32);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+  }
 
   constructor(scene: THREE.Scene, isQnx: boolean) {
     this.isQnx = isQnx;
@@ -329,8 +348,11 @@ export class FsdOverlays {
       const cloudCol = new Float32Array(LIDAR_POINT_COUNT * 3);
       this.lidarCloudGeo.setAttribute('position', new THREE.BufferAttribute(cloudPos, 3));
       this.lidarCloudGeo.setAttribute('color', new THREE.BufferAttribute(cloudCol, 3));
+      this.lidarDotTex = FsdOverlays.createRoundDotTexture();
       this.lidarCloudMat = new THREE.PointsMaterial({
-        size: 0.21,
+        size: 0.20,
+        map: this.lidarDotTex ?? undefined,
+        alphaTest: 0.14,
         vertexColors: true,
         transparent: true,
         opacity: 0.88,
@@ -555,12 +577,12 @@ export class FsdOverlays {
           }
         }
 
-        // Guardrail intersections |x| = 7.4
+        // Guardrail intersections |x| = 5.85 (aligned to visible road edges)
         if (Math.abs(dx) > 0.05) {
-          const rx = dx > 0 ? 7.4 : -7.4;
+          const rx = dx > 0 ? 5.85 : -5.85;
           const tr = (rx - ox) / dx;
           const hy = oy + tr * dySlope;
-          if (tr > 2.0 && tr < bestT && hy >= 0.04 && hy <= 1.6) {
+          if (tr > 2.0 && tr < bestT && hy >= 0.04 && hy <= 1.55) {
             bestT = tr;
             hitKind = 2;
           }
@@ -599,28 +621,29 @@ export class FsdOverlays {
         posArr[ptIdx * 3 + 1] = hy;
         posArr[ptIdx * 3 + 2] = hz;
 
+        const isLight = this.theme === 'light';
         if (!lidarAlive) {
-          colArr[ptIdx * 3 + 0] = 0.94;
-          colArr[ptIdx * 3 + 1] = 0.28;
-          colArr[ptIdx * 3 + 2] = 0.24;
+          colArr[ptIdx * 3 + 0] = isLight ? 0.78 : 0.94;
+          colArr[ptIdx * 3 + 1] = isLight ? 0.15 : 0.28;
+          colArr[ptIdx * 3 + 2] = isLight ? 0.15 : 0.24;
         } else if (hitKind === 3) {
           if (bestT < 18) {
-            colArr[ptIdx * 3 + 0] = 0.98;
-            colArr[ptIdx * 3 + 1] = 0.42;
-            colArr[ptIdx * 3 + 2] = 0.16;
+            colArr[ptIdx * 3 + 0] = isLight ? 0.82 : 0.98;
+            colArr[ptIdx * 3 + 1] = isLight ? 0.30 : 0.42;
+            colArr[ptIdx * 3 + 2] = isLight ? 0.05 : 0.16;
           } else {
-            colArr[ptIdx * 3 + 0] = 0.22;
-            colArr[ptIdx * 3 + 1] = 0.95;
-            colArr[ptIdx * 3 + 2] = 0.85;
+            colArr[ptIdx * 3 + 0] = isLight ? 0.04 : 0.22;
+            colArr[ptIdx * 3 + 1] = isLight ? 0.56 : 0.95;
+            colArr[ptIdx * 3 + 2] = isLight ? 0.50 : 0.85;
           }
         } else if (hitKind === 2) {
-          colArr[ptIdx * 3 + 0] = 0.28;
-          colArr[ptIdx * 3 + 1] = 0.65;
-          colArr[ptIdx * 3 + 2] = 0.94;
+          colArr[ptIdx * 3 + 0] = isLight ? 0.04 : 0.28;
+          colArr[ptIdx * 3 + 1] = isLight ? 0.42 : 0.65;
+          colArr[ptIdx * 3 + 2] = isLight ? 0.74 : 0.94;
         } else {
-          colArr[ptIdx * 3 + 0] = 0.08;
-          colArr[ptIdx * 3 + 1] = 0.62;
-          colArr[ptIdx * 3 + 2] = 0.56;
+          colArr[ptIdx * 3 + 0] = isLight ? 0.06 : 0.08;
+          colArr[ptIdx * 3 + 1] = isLight ? 0.44 : 0.62;
+          colArr[ptIdx * 3 + 2] = isLight ? 0.40 : 0.56;
         }
         ptIdx += 1;
       }
@@ -640,5 +663,6 @@ export class FsdOverlays {
     this.targetArcMat?.dispose();
     this.lidarCloudGeo?.dispose();
     this.lidarCloudMat?.dispose();
+    this.lidarDotTex?.dispose();
   }
 }

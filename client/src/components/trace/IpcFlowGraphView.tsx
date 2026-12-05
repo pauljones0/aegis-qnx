@@ -47,13 +47,13 @@ function resolveColumnIndex(endpoint: string, fallbackArch: 'qnx' | 'mono'): num
 function colorForSeverity(sev: TraceSeverity): string {
   switch (sev) {
     case 'crit':
-      return '#ef4444';
+      return 'var(--accent-coral)';
     case 'warn':
-      return '#d97706';
+      return 'var(--accent-amber)';
     case 'allow':
-      return '#0f766e';
+      return 'var(--accent-teal)';
     default:
-      return '#64748b';
+      return 'var(--ink-secondary)';
   }
 }
 
@@ -274,7 +274,11 @@ export function IpcFlowGraphView({
                         : pkt.op.replace(/\s*\(Reply\)/, '');
 
             const labelW = Math.min(248, Math.max(114, shortLabel.length * 6.8 + 20));
-            const midX = isSelf ? Math.min(svgW - labelW / 2 - 12, x1 + 66) : (x1 + x2) / 2;
+            const rawMid = (x1 + x2) / 2;
+            const epermShift = isEperm && Math.abs(x2 - x1) < labelW + 46 ? (x1 < x2 ? -22 : 22) : 0;
+            const midX = isSelf
+              ? Math.min(svgW - labelW / 2 - 12, x1 + 48 + labelW / 2)
+              : Math.max(88 + labelW / 2, Math.min(svgW - labelW / 2 - 12, rawMid + epermShift));
 
             return (
               <g

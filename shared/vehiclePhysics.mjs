@@ -203,10 +203,14 @@ export function placeRoadHazard(world, { laneX = 0, distM = 42.0, kind = 'cone' 
   const clampedDist = Math.max(12, Math.min(95, Number(distM) || 42));
   const id = world.nextHazardId ?? world.roadHazards.length + 1;
   world.nextHazardId = id + 1;
+  const qnxWorldZ = (world.qnx?.posM ?? 0) + clampedDist;
+  const monoWorldZ = (world.mono?.posM ?? 0) + clampedDist;
   world.roadHazards.push({
     id,
     laneX: Math.max(-3.8, Math.min(3.8, Number(laneX) || 0)),
-    worldZ: (world.qnx?.posM ?? 0) + clampedDist,
+    worldZ: qnxWorldZ,
+    qnxWorldZ,
+    monoWorldZ,
     relZ: clampedDist,
     monoRelZ: clampedDist,
     kind,
@@ -253,23 +257,28 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
   }
 
   world.roadHazards = (world.roadHazards ?? []).filter(
-    (h) => h.worldZ - Math.min(world.qnx.posM, world.mono.posM) > -14,
+    (h) => (h.qnxWorldZ ?? h.worldZ) - world.qnx.posM > -14 || (h.monoWorldZ ?? h.worldZ) - world.mono.posM > -14,
   );
 
-  const findInLaneRoadHazard = (laneObj) => {
+  const manual = options.manualInput;
+  const manualBraking = Boolean(manual?.active && (world.qnx.speedMps < 1.5 || manual.brake > 0));
+
+  const findInLaneRoadHazard = (laneObj, isMono) => {
     const lx = laneObj.laneX ?? 0;
     let best = null;
     for (const h of world.roadHazards) {
       if (Math.abs(h.laneX - lx) < 1.35) {
-        const d = h.worldZ - laneObj.posM;
+        const wz = isMono ? (h.monoWorldZ ?? h.worldZ) : (h.qnxWorldZ ?? h.worldZ);
+        const d = wz - laneObj.posM;
         if (d > -2 && (best === null || d < best)) best = d;
       }
     }
     for (const v of world.vehicles) {
       if (v.isCutInTarget && world.hazard) continue;
+      if (isMono && manualBraking && Math.abs(v.laneX) < 1.35) continue;
       if (Math.abs(v.laneX - lx) < 1.35) {
-        const d = v.relZ + (world.qnx.posM - laneObj.posM);
-        if (d > -1.0 && d < 32.0 && (best === null || d < best)) {
+        const d = isMono ? v.relZ : v.relZ;
+        if (d > 0.5 && d < 32.0 && (best === null || d < best)) {
           best = d;
         }
       }
@@ -287,7 +296,7 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
     }
   }
   for (const h of world.roadHazards) {
-    const hd = h.worldZ - world.qnx.posM;
+    const hd = (h.qnxWorldZ ?? h.worldZ) - world.qnx.posM;
     if (hd > -4 && hd <= 120) {
       const clearD = Math.max(0, hd);
       if (h.laneX < -1.5 && clearD < qnxAdjLeft) qnxAdjLeft = round2(clearD);
@@ -298,7 +307,6 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
   let effectiveQnxAct = { ...qnxAct };
   let effectiveMonoAct = { ...monoAct };
 
-  const manual = options.manualInput;
   const motorFunctional = options.qnxMotorAlive !== false && !options.qnxWatchdogTripped;
   if (manual?.active) {
     const steerDelta = (manual.steer ?? 0) * 4.5 * dt;
@@ -313,8 +321,12 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
     } else if (manual.throttle > 0) {
       effectiveQnxAct.torqueNm = 165 * manual.throttle;
       effectiveQnxAct.brakePct = 0;
+    } else {
+      // Neutral coast/hold when no pedal key is pressed so braking to 0 stays stopped
+      effectiveQnxAct.torqueNm = 0;
+      effectiveQnxAct.brakePct = world.qnx.speedMps < 0.8 ? 35 : 0;
     }
-    const qnxRoadHazard = findInLaneRoadHazard(world.qnx);
+    const qnxRoadHazard = findInLaneRoadHazard(world.qnx, false);
     const inLaneThreat =
       (world.hazard && Math.abs(world.qnx.laneX ?? 0) < 1.35 && world.qnx.obstacleDistM < 22) ||
       (qnxRoadHazard !== null && qnxRoadHazard < 22);
@@ -323,8 +335,8 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
       effectiveQnxAct.torqueNm = 0;
       effectiveQnxAct.brakePct = 100;
     }
-  } else if (options.evasiveEnabled) {
-    const qnxRoadHazard = findInLaneRoadHazard(world.qnx);
+  } else if (options.evasiveEnabled && motorFunctional) {
+    const qnxRoadHazard = findInLaneRoadHazard(world.qnx, false);
     const blockedHere =
       (world.hazard && Math.abs(world.qnx.laneX ?? 0) < 1.35 && world.qnx.obstacleDistM < 42) ||
       (qnxRoadHazard !== null && qnxRoadHazard < 42);
@@ -334,8 +346,8 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
     }
   }
 
-  const qnxRoadDist = findInLaneRoadHazard(world.qnx);
-  const monoRoadDist = findInLaneRoadHazard(world.mono);
+  const qnxRoadDist = findInLaneRoadHazard(world.qnx, false);
+  const monoRoadDist = findInLaneRoadHazard(world.mono, true);
 
   world.qnx = stepEvLane(world.qnx, effectiveQnxAct, {
     hazard: world.hazard,
@@ -351,8 +363,8 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
   });
 
   for (const h of world.roadHazards) {
-    h.relZ = round2(h.worldZ - world.qnx.posM);
-    h.monoRelZ = round2(h.worldZ - world.mono.posM);
+    h.relZ = round2((h.qnxWorldZ ?? h.worldZ) - world.qnx.posM);
+    h.monoRelZ = round2((h.monoWorldZ ?? h.worldZ) - world.mono.posM);
   }
 
   const qnxVel = world.qnx.speedMps;
@@ -367,11 +379,11 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
       v.speedMps = world.cutInLeadSpeedMps;
     } else {
       v.relZ += (v.speedMps - qnxVel) * dt;
-      // Smoothly wrap cars in side/front lanes so highway traffic feels endless
+      // Smoothly wrap cars in side/front lanes ahead of ego (never teleport behind stopped car)
       if (v.relZ < -18) {
         v.relZ = 145 + (v.id % 4) * 18;
       } else if (v.relZ > 185) {
-        v.relZ = -10;
+        v.relZ = 155 + (v.id % 4) * 14;
       }
       // Subtle speed wave on adjacent cars
       if (v.laneX !== 0) {

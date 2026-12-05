@@ -32,22 +32,48 @@ Examples:
 function parseCliArgs(argv) {
   const positionals = [];
   const flags = {};
+  const valueFlags = new Set(['filter', 'limit', 'max-events', 'mode', 'seconds', 'out', 'port', 'user']);
+  const boolFlags = new Set(['help', 'json', 'stdout']);
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--help' || a === '-h') {
       flags.help = true;
-    } else if (a === '--json') {
-      flags.json = true;
-    } else if (a === '--stdout') {
-      flags.stdout = true;
-    } else if (a.startsWith('--') && i + 1 < argv.length) {
+    } else if (a.startsWith('--')) {
+      const eqIdx = a.indexOf('=');
+      if (eqIdx > 2) {
+        const k = a.slice(2, eqIdx);
+        const v = a.slice(eqIdx + 1);
+        if (!valueFlags.has(k)) {
+          throw new Error(`Unknown flag '--${k}'. Run with --help for usage.`);
+        }
+        flags[k] = v;
+        continue;
+      }
       const k = a.slice(2);
-      flags[k] = argv[++i];
+      if (boolFlags.has(k)) {
+        flags[k] = true;
+      } else if (valueFlags.has(k)) {
+        if (i + 1 >= argv.length) {
+          throw new Error(`Flag '--${k}' requires a value.`);
+        }
+        flags[k] = argv[++i];
+      } else {
+        throw new Error(`Unknown flag '--${k}'. Run with --help for usage.`);
+      }
     } else {
       positionals.push(a);
     }
   }
   return { positionals, flags };
+}
+
+function parseNonNegIntFlag(val, name, fallback) {
+  if (val === undefined) return fallback;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
+    throw new Error(`Invalid --${name} value '${val}': expected a non-negative integer.`);
+  }
+  return n;
 }
 
 function loadTracePackets(filePath, maxEvents = 500000) {
@@ -80,7 +106,9 @@ function filterPackets(packets, filterExpr) {
 }
 
 function runDiagnoseReport(filePath, loaded) {
-  const r = analyzeQnxTrace(loaded.packets, { sourceLabel: path.basename(filePath) });
+  const base = path.basename(filePath);
+  const scenario = base.replace(/\.(kev|pcapng|jsonl)$/i, '');
+  const r = analyzeQnxTrace(loaded.packets, { sourceLabel: base, scenario });
   return {
     file: path.basename(filePath),
     kind: loaded.kind,
@@ -102,8 +130,8 @@ function runDiagnoseReport(filePath, loaded) {
 
 async function cmdInspect(positionals, flags) {
   const filePath = positionals[0];
-  const maxEvents = Number(flags['max-events'] ?? 500000);
-  const limit = Number(flags.limit ?? 40);
+  const maxEvents = parseNonNegIntFlag(flags['max-events'], 'max-events', 500000);
+  const limit = parseNonNegIntFlag(flags.limit, 'limit', 40);
   const loaded = loadTracePackets(filePath, maxEvents);
   const matched = filterPackets(loaded.packets, flags.filter);
   const slice = matched.slice(0, Math.max(0, limit));
@@ -157,11 +185,11 @@ async function cmdInspect(positionals, flags) {
 
 async function cmdConvert(positionals, flags) {
   const inPath = positionals[0];
-  const outPath = positionals[1];
+  const outPath = flags.out ?? positionals[1] ?? (flags.stdout ? '-' : '');
   if (!outPath) {
-    throw new Error('Missing output path: qnxshark convert <in.kev> <out.pcapng|->');
+    throw new Error('Missing output path: qnxshark convert <in.kev> <out.pcapng|-> (or --out <path> / --stdout)');
   }
-  const maxEvents = Number(flags['max-events'] ?? 500000);
+  const maxEvents = parseNonNegIntFlag(flags['max-events'], 'max-events', 500000);
   const loaded = loadTracePackets(inPath, maxEvents);
   const matched = filterPackets(loaded.packets, flags.filter);
   const pcapBytes = encodePcapng(matched, {
@@ -214,6 +242,7 @@ async function cmdAttach(positionals, flags) {
         process.stdout.write(Buffer.from(pcapBytes));
         return;
       }
+      fs.mkdirSync(path.dirname(path.resolve(flags.out)), { recursive: true });
       fs.writeFileSync(flags.out, pcapBytes);
       console.log(`Captured ${matched.length.toLocaleString()} live QNX events -> ${flags.out}`);
     } else if (flags.json) {

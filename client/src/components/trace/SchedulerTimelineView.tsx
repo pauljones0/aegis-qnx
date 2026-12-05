@@ -62,7 +62,8 @@ export function SchedulerTimelineView({
   const [dragCurIdx, setDragCurIdx] = useState<number | null>(null);
 
   const schedW = 860;
-  const schedH = 204;
+  const rowStep = 23;
+  const schedH = TRACKS.length * rowStep + 22;
   const labelW = 196;
   const plotLeft = labelW + 8;
   const plotRight = schedW - 14;
@@ -186,12 +187,12 @@ export function SchedulerTimelineView({
           }}
         >
           {TRACKS.map((tr, rIdx) => {
-            const y = 10 + rIdx * 29;
-            const barH = 16;
+            const y = 7 + rIdx * rowStep;
+            const barH = 13;
             return (
               <g key={tr.key}>
-                <text x={8} y={y + 8} className="sched-proc-name mono">{tr.label}</text>
-                <text x={8} y={y + 18} className="sched-proc-sub mono">{tr.prioLabel}</text>
+                <text x={8} y={y + 7} className="sched-proc-name mono">{tr.label}</text>
+                <text x={8} y={y + 16} className="sched-proc-sub mono">{tr.prioLabel}</text>
                 {frames.map((fr, i) => {
                   const colW = schedPlotW / Math.max(1, frames.length);
                   const x = plotLeft + i * colW;
@@ -218,7 +219,7 @@ export function SchedulerTimelineView({
                         opacity={tr.key === 'infotainment' && state === 'SLEEP' ? 0.45 : 0.88}
                       />
                       {restarted && (
-                        <circle cx={x + colW / 2} cy={y + 2 + barH / 2} r={4.2} fill="#ffffff" stroke="#0f172a" strokeWidth={1.2} />
+                        <circle cx={x + colW / 2} cy={y + 2 + barH / 2} r={4.0} fill="#ffffff" stroke="#0f172a" strokeWidth={1.2} />
                       )}
                     </g>
                   );
@@ -277,6 +278,7 @@ export function SchedulerTimelineView({
           <span><i className="swatch state-sleep" /> SLEEP</span>
           <span><i className="swatch state-mutex" /> MUTEX / STALLED</span>
           <span><i className="swatch state-dead" /> DEAD / COLLIDED</span>
+          <span><i className="swatch-dot state-respawn" /> RESPAWN (Guardian)</span>
         </div>
       </div>
 

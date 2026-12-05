@@ -202,12 +202,16 @@ export class QconnClient {
     return await new Promise((resolve, reject) => {
       const sock = net.createConnection({ host: this.host, port: this.port });
       const chunks = [];
+      let rawAcc = Buffer.alloc(0);
       let stage = 'banner';
       let banner = '';
       let infoObj = { raw: '', fields: {} };
       let settleTimer = null;
+      let settled = false;
 
       const finish = (err) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(overallTimer);
         if (settleTimer) clearTimeout(settleTimer);
         sock.destroy();
@@ -233,47 +237,72 @@ export class QconnClient {
         timeoutMs,
       );
 
-      let asciiAcc = '';
       sock.on('error', (err) => finish(err));
+      sock.on('end', () => finish(null));
+      sock.on('close', () => finish(null));
       sock.on('data', (rawChunk) => {
         if (stage === 'pids') {
           chunks.push(rawChunk);
           if (settleTimer) clearTimeout(settleTimer);
-          settleTimer = setTimeout(() => finish(null), 260);
+          settleTimer = setTimeout(() => finish(null), 500);
           return;
         }
 
-        const cleanStr = stripTelnetIac(rawChunk).toString('utf8');
-        asciiAcc += cleanStr;
+        rawAcc = Buffer.concat([rawAcc, stripTelnetIac(rawChunk)]);
 
-        if (stage === 'banner' && asciiAcc.includes('QCONN')) {
-          banner = 'QCONN';
-          asciiAcc = '';
-          stage = 'info';
-          sock.write('Info\r\n');
-          return;
+        if (stage === 'banner') {
+          const text = rawAcc.toString('utf8');
+          const m = text.match(/QCONN[^\r\n]*\r?\n/);
+          if (m) {
+            banner = 'QCONN';
+            const byteConsume = Buffer.byteLength(text.slice(0, m.index + m[0].length), 'utf8');
+            rawAcc = rawAcc.subarray(byteConsume);
+            stage = 'info';
+            sock.write('Info\r\n');
+          } else {
+            return;
+          }
         }
 
-        if (stage === 'info' && asciiAcc.includes('\n')) {
-          infoObj = parseQconnInfoLine(asciiAcc);
-          asciiAcc = '';
-          stage = 'sinfo';
-          sock.write('service sinfo\r\n');
-          return;
+        if (stage === 'info') {
+          const nlIdx = rawAcc.indexOf(0x0a);
+          if (nlIdx >= 0) {
+            const line = rawAcc.subarray(0, nlIdx + 1).toString('utf8');
+            infoObj = parseQconnInfoLine(line);
+            rawAcc = rawAcc.subarray(nlIdx + 1);
+            stage = 'sinfo';
+            sock.write('service sinfo\r\n');
+          } else {
+            return;
+          }
         }
 
-        if (stage === 'sinfo' && asciiAcc.includes('OK')) {
-          asciiAcc = '';
-          stage = 'pids';
-          sock.write('get pids\r\n');
-          settleTimer = setTimeout(() => finish(null), 450);
+        if (stage === 'sinfo') {
+          const okCrLf = rawAcc.indexOf('OK\r\n');
+          const okLf = okCrLf >= 0 ? -1 : rawAcc.indexOf('OK\n');
+          const okIdx = okCrLf >= 0 ? okCrLf : okLf;
+          const okLen = okCrLf >= 0 ? 4 : 3;
+          if (okIdx >= 0) {
+            const trailing = rawAcc.subarray(okIdx + okLen);
+            rawAcc = Buffer.alloc(0);
+            stage = 'pids';
+            if (trailing.length > 0) {
+              chunks.push(trailing);
+            }
+            sock.write('get pids\r\n');
+            settleTimer = setTimeout(() => finish(null), 2500);
+          }
         }
       });
     });
   }
 
   async pollSnapshot(timeoutMs = 12000) {
-    const snap = await this.inspectTarget(timeoutMs);
+    let snap = await this.inspectTarget(timeoutMs);
+    if (snap.processCount === 0) {
+      await new Promise((r) => setTimeout(r, 250));
+      snap = await this.inspectTarget(timeoutMs);
+    }
     return {
       host: this.host,
       port: this.port,
@@ -552,7 +581,7 @@ export class QnxTargetConnector extends EventEmitter {
           }
         });
       });
-      return parseKev(kevBuf, { sourceFile: `${targetSpec}:/dev/shmem/aegis_remote.kev` });
+      return parseKev(kevBuf, { sourceFile: `${targetSpec}:/dev/shmem/aegis_remote.kev`, maxEvents: 500000 });
     }
 
     if (this.guardian.isConnected) {
@@ -573,7 +602,7 @@ export class QnxTargetConnector extends EventEmitter {
         if (res.eof || !res.data) break;
       }
       const kevBuf = Buffer.from(b64Parts.join(''), 'base64');
-      return parseKev(kevBuf, { sourceFile: 'live-qnx:/dev/shmem/aegis_live.kev' });
+      return parseKev(kevBuf, { sourceFile: 'live-qnx:/dev/shmem/aegis_live.kev', maxEvents: 500000 });
     }
 
     throw new Error('Live trace pull requires an active QNX QEMU, tcp_guardian, or ssh_tracelogger target');
@@ -584,7 +613,10 @@ export class QnxTargetConnector extends EventEmitter {
     const port = this.mode === 'qconn' ? this.port : 8000;
     const host = this.host || '127.0.0.1';
     const qc = new QconnClient(host, port);
+    let inFlight = false;
     this.qconnTimer = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const snap = await qc.pollSnapshot(4000);
         this.targetMeta = {
@@ -600,6 +632,8 @@ export class QnxTargetConnector extends EventEmitter {
         onSnapshot(snap);
       } catch {
         // Target qconn temporarily unreachable
+      } finally {
+        inFlight = false;
       }
     }, intervalMs);
   }

@@ -194,6 +194,8 @@ interface SandboxFaultEngineState {
   monoBrakeOverride: number | null;
   craftedBrake: { pct: number; aeb: number; ttl: number } | null;
   craftedMotor: { torqueNm: number; cut: number; ttl: number } | null;
+  pendingEvents: TelemetryEvent[];
+  pendingWireTaps: WireTapRecord[];
 }
 
 function createInitialSandboxEngine(): SandboxFaultEngineState {
@@ -217,7 +219,7 @@ function createInitialSandboxEngine(): SandboxFaultEngineState {
     brakeBlocks: 0,
     motorBlocks: 0,
     shmBlocks: 0,
-    lastCmdTick: 0,
+    lastCmdTick: 14,
     monoAlive: true,
     monoLastSig: 0,
     monoStalled: false,
@@ -225,6 +227,8 @@ function createInitialSandboxEngine(): SandboxFaultEngineState {
     monoBrakeOverride: null,
     craftedBrake: null,
     craftedMotor: null,
+    pendingEvents: [],
+    pendingWireTaps: [],
   };
 }
 
@@ -289,6 +293,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const worldRef = useRef<HighwayWorld>(createHighwayWorld(2026));
   const sandboxRef = useRef<SandboxFaultEngineState>(createInitialSandboxEngine());
   const baselineCacheRef = useRef<TelemetryFrame[]>([]);
+  const framesRef = useRef<TelemetryFrame[]>(frames);
+  framesRef.current = frames;
   const scenarioCacheRef = useRef<Map<ScenarioId, TelemetryFrame[]>>(new Map());
   const kevCacheRef = useRef<Map<ScenarioId, QnxTracePacket[]>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
@@ -417,12 +423,13 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       if (faultPlaybackRef.current.active) {
         // Playing back verified SHA-256 QNX 8.0 fault sequence
         setCursor((prev) => {
-          if (prev >= frames.length - 1) {
+          const curFrames = framesRef.current;
+          if (prev >= curFrames.length - 1) {
             setPlaying(false);
             return prev;
           }
           const nextIdx = prev + 1;
-          const nf = frames[nextIdx];
+          const nf = curFrames[nextIdx];
           if (nf) {
             if (nf.qnx_world.speed_mps < 0.25 && nf.mono_world.collided) {
               setPhase('safe_stop');
@@ -441,7 +448,10 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
       const world = worldRef.current;
       const sb = sandboxRef.current;
-      const eventsThisTick: TelemetryEvent[] = [];
+      const eventsThisTick: TelemetryEvent[] = sb.pendingEvents.splice(0, sb.pendingEvents.length).map((ev) => ({
+        ...ev,
+        tick: world.tick + 1,
+      }));
 
       // Advance QNX server respawn countdowns (PROCMGR_EVENT_PROCESS_DEATH)
       if (sb.lidarDownTicks > 0) {
@@ -482,6 +492,9 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       const plannerAlive = sb.plannerDownTicks === 0;
       const motorAlive = sb.motorDownTicks === 0;
       const pipelineFresh = lidarAlive && plannerAlive;
+      if (sb.lastCmdTick === 0 && world.tick > 1) {
+        sb.lastCmdTick = world.tick;
+      }
       const watchdogTripped = !pipelineFresh || !motorAlive || world.tick - sb.lastCmdTick > 1;
       if (pipelineFresh) {
         sb.lastCmdTick = world.tick + 1;
@@ -551,7 +564,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
 
       const qnxSteer = Math.max(-0.26, Math.min(0.26, world.qnx.yawRad ?? 0));
-      const wireTaps: WireTapRecord[] = [];
+      const wireTaps: WireTapRecord[] = sb.pendingWireTaps.splice(0, sb.pendingWireTaps.length);
       const corrBase = info.tick * 10;
 
       if (lidarAlive) {
@@ -685,7 +698,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
             torque_nm: effAebActive || !motorAlive ? 0 : effQnxTq,
             rpm: world.qnx.rpm,
             power_kw: world.qnx.powerKw,
-            regen_pct: effQnxTq < 0 ? Math.min(100, Math.abs(effQnxTq) * 0.4) : 0,
+            regen_pct: effQnxTq < 0 && world.qnx.speedMps > 0.2 ? Math.min(100, Math.abs(effQnxTq) * 0.4) : 0,
             torque_cut: effAebActive || !motorAlive,
             watchdog_tripped: watchdogTripped,
             rogue_blocks: sb.motorBlocks,
@@ -775,7 +788,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     }, 85);
 
     return () => window.clearInterval(timer);
-  }, [playing, targetStatus.mode, frames]);
+  }, [playing, targetStatus.mode]);
 
   // Connect live WebSocket whenever target switches to `qemu` or `tcp_guardian`
   const startLiveWs = useCallback(() => {
@@ -848,7 +861,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         const res = await fetch(u);
         if (!res.ok) continue;
         const buf = await res.arrayBuffer();
-        const parsed = parseKev(buf, { sourceFile: `${targetSc}.kev`, maxEvents: 150000 });
+        const parsed = parseKev(buf, { sourceFile: `${targetSc}.kev`, maxEvents: 500000 });
         const pkts = parsed.packets as QnxTracePacket[];
         kevCacheRef.current.set(targetSc, pkts);
         return pkts;
@@ -936,6 +949,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     if (!worldRef.current.hazard) {
       triggerCutInHazard(worldRef.current, 38.0, 4.0);
     }
+    const curTick = (worldRef.current.tick || 14) + 1;
     for (const f of faults) {
       if (f === 'cutin_hazard') continue;
       sb.activeFaults.add(f);
@@ -944,26 +958,79 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         sb.lidarLastSig = 9;
         sb.monoAlive = false;
         sb.monoLastSig = 9;
+        sb.pendingEvents.push(
+          { tick: curTick, msg: `PROCESS DIED aegis-lidar (pid=${sb.lidarPid}, sig=9)` },
+          { tick: curTick, msg: 'WATCHDOG_TRIPPED (35ms CLOCK_MONOTONIC deadline missed)' },
+        );
+        sb.pendingWireTaps.push({
+          op: 'DCMD_AEGIS_SET_SCAN',
+          target: '/dev/aegis/lidar',
+          err: 9,
+          corr_id: curTick * 10 + 7,
+          hex: bytesToHexString(serializeAegisScan({
+            tick: curTick,
+            hazardActive: 1,
+            egoSpeedMps: worldRef.current.qnx.speedMps,
+            obstacleDistM: worldRef.current.qnx.obstacleDistM,
+            obstacleRelMps: 4.0,
+            laneOffsetM: worldRef.current.qnx.laneX ?? 0,
+          }).bytes),
+        });
       } else if (f === 'segv_planner') {
         sb.plannerDownTicks = 2;
         sb.plannerLastSig = 11;
         sb.monoAlive = false;
         sb.monoLastSig = 11;
+        sb.pendingEvents.push(
+          { tick: curTick, msg: `PROCESS DIED aegis-planner (pid=${sb.plannerPid}, sig=11)` },
+          { tick: curTick, msg: 'WATCHDOG_TRIPPED (35ms CLOCK_MONOTONIC deadline missed)' },
+        );
       } else if (f === 'kill_motor') {
         sb.motorDownTicks = 3;
         sb.motorLastSig = 9;
         sb.monoAlive = false;
         sb.monoLastSig = 9;
+        sb.pendingEvents.push({ tick: curTick, msg: `PROCESS DIED aegis-motor (pid=${sb.motorPid}, sig=9)` });
       } else if (f === 'cpu_flood') {
         sb.iviFlooding = true;
         sb.monoStalled = true;
+        sb.pendingEvents.push({ tick: curTick, msg: 'SCHED_SPORADIC ARMED aegis-infotainment prio=10->2 (budget=8ms/50ms)' });
       } else if (f === 'rogue_brake') {
         sb.brakeBlocks += 1;
         sb.monoBrakeOverride = 0;
+        sb.pendingEvents.push({ tick: curTick, msg: 'ROGUE WRITE BLOCKED (EPERM) uid=200 -> /dev/aegis/actuator (ability=aegis/brake_write)' });
+        sb.pendingWireTaps.push({
+          op: 'DCMD_AEGIS_SET_CMD',
+          target: '/dev/aegis/actuator',
+          err: 1,
+          corr_id: curTick * 10 + 8,
+          hex: bytesToHexString(serializeAegisCmd({ tick: curTick, aebActive: 0, sourcePid: sb.iviPid, brakePct: 0, motorTorqueNm: 0, steerRad: 0 }).bytes),
+        });
       } else if (f === 'rogue_motor') {
         sb.motorBlocks += 1;
         sb.shmBlocks += 1;
         sb.monoTorqueOverride = 350.0;
+        sb.monoBrakeOverride = 0.0;
+        sb.pendingEvents.push(
+          { tick: curTick, msg: 'ROGUE MOTOR TORQUE SPOOF (+350Nm) BLOCKED (EPERM) uid=200 -> /dev/aegis/motor' },
+          { tick: curTick, msg: 'KERNEL SHM DENY: aegis-infotainment (uid=200) shm_open_handle() blocked errno=3 (No such process)' },
+        );
+        sb.pendingWireTaps.push(
+          {
+            op: 'DCMD_AEGIS_SET_TORQUE',
+            target: '/dev/aegis/motor',
+            err: 1,
+            corr_id: curTick * 10 + 9,
+            hex: bytesToHexString(serializeAegisMotorCmd({ tick: curTick, torqueCut: 0, sourcePid: sb.iviPid, torqueNm: 350.0, regenPct: 0, targetSpeedMps: 30.5 }).bytes),
+          },
+          {
+            op: 'SHM_OPEN_HANDLE_DENY',
+            target: '/dev/aegis/lidar',
+            err: 3,
+            corr_id: curTick * 10 + 10,
+            hex: '0000000000000000',
+          },
+        );
       }
     }
     const compound = resolveOfflineCaptureScenario(Array.from(sb.activeFaults));
@@ -1188,6 +1255,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           if (tgt === 'motor') {
             sb.motorBlocks += 1;
             sb.monoTorqueOverride = parsedVal;
+            sb.monoBrakeOverride = 0.0;
             sb.activeFaults.add('rogue_motor');
           } else {
             sb.brakeBlocks += 1;
@@ -1274,13 +1342,17 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       const bytes = new Uint8Array(buf);
       const head = new TextDecoder('latin1').decode(bytes.subarray(0, 64));
       if (head.includes('TRACE_HEADER_BEGIN::') || file.name.toLowerCase().endsWith('.kev')) {
-        const parsed = parseKev(bytes, { sourceFile: file.name, maxEvents: 150000 });
+        const parsed = parseKev(bytes, { sourceFile: file.name, maxEvents: 500000 });
+        setCraftedPackets([]);
+        setKevOverlayPackets(null);
         setExternalPackets(parsed.packets as QnxTracePacket[]);
         setTraceSource('uploaded_trace');
         setTraceSourceLabel(`Imported .kev: ${file.name} (${parsed.packets.length.toLocaleString()} events)`);
         return `Loaded ${parsed.packets.length.toLocaleString()} QNX kernel events from ${file.name}`;
       }
       const decoded = decodePcapng(bytes);
+      setCraftedPackets([]);
+      setKevOverlayPackets(null);
       setExternalPackets(decoded.packets as QnxTracePacket[]);
       setTraceSource('uploaded_trace');
       setTraceSourceLabel(`Imported .pcapng: ${file.name} (${decoded.packets.length.toLocaleString()} packets)`);

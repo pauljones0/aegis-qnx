@@ -42,6 +42,6 @@ aegis-qnx/
 ## Guardrails
 1. **Strict Scope:** Edit ONLY inside `aegis-qnx/`. NEVER modify parent SecPolForge files.
 2. **Section 4.6(i) Compliance:** NEVER compare QNX vs Linux/other OSes or publish raw OS performance benchmarks.
-3. **Zero Automaker Trademarks:** Zero occurrences of trademarked automaker brand names (`! rg -i "tesla|waymo|rivian|mercedes"`).
+3. **Zero Automaker Trademarks:** Never mention trademarked consumer EV or robotaxi brand/model names anywhere in code, assets, captions, or docs.
 4. **Zero Facades:** Track every remaining gap in `FACADE_AUDIT.md` and close each item only with executed command proof.
 5. **Disposable QEMU & Clean Processes:** Never mutate golden images in place; clean up any stray QEMU/bridge/Chromium processes using bracket-quoted `pkill -f "[q]emu"`.

@@ -23,6 +23,7 @@ local STRUCT_NAMES = {
   [7] = "QNX traceevent_t (.kev)",
   [8] = "aegis_lidar_shm_t"
 }
+local SOURCE_TAG_NAMES = { [1] = "wire", [2] = "kev", [3] = "crafted", [4] = "derived" }
 
 local f_magic     = ProtoField.string("aegis_qnx.magic",      "Envelope Magic")
 local f_version   = ProtoField.uint8 ("aegis_qnx.version",    "Version",       base.DEC)
@@ -31,6 +32,7 @@ local f_proto     = ProtoField.uint8 ("aegis_qnx.proto",      "Trace Class",   b
 local f_severity  = ProtoField.uint8 ("aegis_qnx.severity",   "Severity",      base.DEC, SEV_NAMES)
 local f_tick      = ProtoField.uint32("aegis_qnx.tick",       "Simulation Tick", base.DEC)
 local f_cpu       = ProtoField.uint16("aegis_qnx.cpu",        "CPU",           base.DEC)
+local f_src_tag   = ProtoField.uint16("aegis_qnx.source_tag", "Source Tag",    base.DEC, SOURCE_TAG_NAMES, 0x000e)
 local f_src_pid   = ProtoField.int32 ("aegis_qnx.pid",        "Source PID",    base.DEC)
 local f_dst_pid   = ProtoField.int32 ("aegis_qnx.dst_pid",    "Target PID",    base.DEC)
 local f_src_uid   = ProtoField.uint32("aegis_qnx.uid",        "Caller UID",    base.DEC)
@@ -68,7 +70,7 @@ local f_c_pulse_val = ProtoField.uint32("aegis_qnx.c.pulse_sival", "value.sival_
 local f_c_cycle_lsb = ProtoField.uint32("aegis_qnx.c.cycle_lsb",   "cycle_lsb",        base.HEX)
 
 proto_qnx.fields = {
-  f_magic, f_version, f_arch, f_proto, f_severity, f_tick, f_cpu,
+  f_magic, f_version, f_arch, f_proto, f_severity, f_tick, f_cpu, f_src_tag,
   f_src_pid, f_dst_pid, f_src_uid, f_src_prio, f_sig, f_errno, f_dcmd,
   f_kev_cls, f_kev_ev, f_struct_id, f_src, f_dst, f_op, f_ability, f_status, f_info,
   f_c_tick, f_c_speed, f_c_dist, f_c_rel, f_c_brake, f_c_torque, f_c_steer,
@@ -91,6 +93,7 @@ function proto_qnx.dissector(tvb, pinfo, tree)
   subtree:add_le(f_severity, tvb(7, 1))
   subtree:add_le(f_tick, tvb(8, 4))
   subtree:add_le(f_cpu, tvb(12, 2))
+  subtree:add_le(f_src_tag, tvb(14, 2))
   subtree:add_le(f_src_pid, tvb(16, 4))
   subtree:add_le(f_dst_pid, tvb(20, 4))
   subtree:add_le(f_src_uid, tvb(24, 4))
@@ -112,12 +115,24 @@ function proto_qnx.dissector(tvb, pinfo, tree)
   subtree:add_le(f_struct_id, tvb(56, 2))
 
   local pos = 60
-  local src_str = ""; if src_len > 0 and pos + src_len <= len then src_str = tvb(pos, src_len):string(); subtree:add(f_src, tvb(pos, src_len)); pos = pos + src_len end
-  local dst_str = ""; if dst_len > 0 and pos + dst_len <= len then dst_str = tvb(pos, dst_len):string(); subtree:add(f_dst, tvb(pos, dst_len)); pos = pos + dst_len end
-  if op_len  > 0 and pos + op_len  <= len then subtree:add(f_op,      tvb(pos, op_len));  pos = pos + op_len  end
-  if ab_len  > 0 and pos + ab_len  <= len then subtree:add(f_ability, tvb(pos, ab_len));  pos = pos + ab_len  end
-  if err_len > 0 and pos + err_len <= len then subtree:add(f_status,  tvb(pos, err_len)); pos = pos + err_len end
-  local info_str = ""; if inf_len > 0 and pos + inf_len <= len then info_str = tvb(pos, inf_len):string(); subtree:add(f_info, tvb(pos, inf_len)); pos = pos + inf_len end
+  local src_str = ""
+  if src_len > 0 then
+    if pos + src_len > len then return len end
+    src_str = tvb(pos, src_len):string(); subtree:add(f_src, tvb(pos, src_len)); pos = pos + src_len
+  end
+  local dst_str = ""
+  if dst_len > 0 then
+    if pos + dst_len > len then return len end
+    dst_str = tvb(pos, dst_len):string(); subtree:add(f_dst, tvb(pos, dst_len)); pos = pos + dst_len
+  end
+  if op_len  > 0 then if pos + op_len  > len then return len end subtree:add(f_op,      tvb(pos, op_len));  pos = pos + op_len  end
+  if ab_len  > 0 then if pos + ab_len  > len then return len end subtree:add(f_ability, tvb(pos, ab_len));  pos = pos + ab_len  end
+  if err_len > 0 then if pos + err_len > len then return len end subtree:add(f_status,  tvb(pos, err_len)); pos = pos + err_len end
+  local info_str = ""
+  if inf_len > 0 then
+    if pos + inf_len > len then return len end
+    info_str = tvb(pos, inf_len):string(); subtree:add(f_info, tvb(pos, inf_len)); pos = pos + inf_len
+  end
 
   pinfo.cols.src = src_str
   pinfo.cols.dst = dst_str

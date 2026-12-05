@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AegisQNX — Demo Teleprompter (2:04)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; background: #090d16; color: #e2e8f0; }
+    header { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; padding: 14px 24px; background: rgba(9,13,22,0.94); border-bottom: 1px solid rgba(255,255,255,0.12); z-index: 10; }
+    .clock { font: 700 22px/1 ui-monospace, monospace; color: #2dd4bf; }
+    .controls { display: flex; gap: 10px; align-items: center; }
+    button { background: #152236; color: #f8fafc; border: 1px solid rgba(45,212,191,0.4); border-radius: 8px; padding: 7px 14px; font-weight: 600; cursor: pointer; }
+    main { max-width: 900px; margin: 28px auto; padding: 0 20px 64px; display: flex; flex-direction: column; gap: 16px; }
+    .beat { padding: 18px 22px; border-radius: 12px; background: #101724; border: 1px solid rgba(255,255,255,0.08); transition: border-color 160ms, background 160ms; }
+    .beat.active { border-color: #2dd4bf; background: #11222c; box-shadow: 0 0 0 1px rgba(45,212,191,0.35); }
+    .beat-meta { font: 600 12px/1.3 ui-monospace, monospace; color: #2dd4bf; margin-bottom: 8px; }
+    .beat-text { font-size: 21px; line-height: 1.5; color: #f8fafc; }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>AegisQNX Pitch Teleprompter</strong> · Space = Start/Pause · R = Reset</div>
+    <div class="controls">
+      <span class="clock" id="clock">00:00.0 / 02:04</span>
+      <button onclick="toggle()">Play / Pause</button>
+      <button onclick="resetPrompt()">Reset</button>
+    </div>
+  </header>
+  <main>
+    <section class="beat" id="beat-1" data-start="0" data-end="22">
+      <div class="beat-meta">01 · LIVE 5-ECU EV HIGHWAY & 3D LIDAR (00:00 -> 00:22)</div>
+      <div class="beat-text">AegisQNX pairs a live multi-lane autonomous EV simulation directly with a docked Wireshark-grade QNX 8.0 kernel trace debugger. Right now both EVs cruise through highway traffic under identical C11 control math: monolithic single-process on the left, five least-privilege QNX 8.0 microkernel resource managers on the right with a live 180-ray 3D LiDAR point cloud.</div>
+    </section>
+<section class="beat" id="beat-2" data-start="22" data-end="46">
+      <div class="beat-meta">02 · UNINTENDED TORQUE SPOOF BLOCKED (EPERM) (00:22 -> 00:46)</div>
+      <div class="beat-text">Suppose compromised UID-200 infotainment fires an unauthorized plus-350 Newton-meter traction torque command during a highway cut-in. Monolithic shared state obeys the rogue torque and surges to 30.5 meters per second into a collision. On QNX 8.0, aegis-motor rejects UID 200 with EPERM via iofunc_client_info_able, clamps 0 Newton-meters, and stops safely at 12.65 meters.</div>
+    </section>
+<section class="beat" id="beat-3" data-start="46" data-end="74">
+      <div class="beat-meta">03 · COMPOUND CHAOS STORM & SCHED_SPORADIC (00:46 -> 01:14)</div>
+      <div class="beat-text">In a compound Chaos Storm — simultaneous LiDAR SIGKILL, Planner SIGSEGV, brake and motor EPERM spoofs, unauthorized shared-memory handle hijack, and CPU flood — 35 millisecond CLOCK_MONOTONIC watchdogs hold 100% braking and zero traction torque while SCHED_SPORADIC demotes infotainment from priority 10 down to 2 and Guardian respawns crashed servers cleanly.</div>
+    </section>
+<section class="beat" id="beat-4" data-start="74" data-end="102">
+      <div class="beat-meta">04 · FUSED WIRESHARK DISSECTOR & AI COPILOT (01:14 -> 01:42)</div>
+      <div class="beat-text">Switch to Fused mode to inspect C11 wire structs side-by-side with raw tracelogger kernel events, filter by EPERM or ESRCH with live autocomplete, and dissect clickable hex slices. Then open AI Forensics to review the cited ISO 26262 root-cause chain, copyable secpol patches, and one-click jumps back to exact packet rows.</div>
+    </section>
+<section class="beat" id="beat-5" data-start="102" data-end="124">
+      <div class="beat-meta">05 · IMMUTABLE SECPOL, QCONN CLI & QNX CODELAB (01:42 -> 02:04)</div>
+      <div class="beat-text">Every trace is backed by an immutable QNX security policy, live qconn inspection, standalone qnxshark CLI, Wireshark extcap and Lua dissector, 14 SHA-256 verified QEMU captures, and our reproducible QNX 8.0 Codelab. That is AegisQNX — Wireshark for QNX 8.0.</div>
+    </section>
+  </main>
+  <script>
+    let elapsed = 0, running = false, lastTs = 0;
+    const total = 124;
+    function render() {
+      const m = String(Math.floor(elapsed / 60)).padStart(2, '0');
+      const s = (elapsed % 60).toFixed(1).padStart(4, '0');
+      document.getElementById('clock').textContent = m + ':' + s + ' / 02:04';
+      document.querySelectorAll('.beat').forEach((el) => {
+        const st = Number(el.dataset.start), en = Number(el.dataset.end);
+        const on = elapsed >= st && elapsed < en;
+        el.classList.toggle('active', on);
+      });
+    }
+    function tick(ts) {
+      if (running) {
+        if (lastTs) elapsed = Math.min(total, elapsed + (ts - lastTs) / 1000);
+        lastTs = ts;
+        render();
+        if (elapsed >= total) running = false;
+      } else { lastTs = 0; }
+      requestAnimationFrame(tick);
+    }
+    function toggle() { running = !running; lastTs = 0; }
+    function resetPrompt() { elapsed = 0; running = false; lastTs = 0; render(); }
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') { e.preventDefault(); toggle(); }
+      if (e.key.toLowerCase() === 'r') resetPrompt();
+    });
+    render();
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>

@@ -64,16 +64,24 @@ function parseCodelabMarkdown(raw) {
       i += 1;
       continue;
     }
-    if (line.startsWith('```')) {
-      const lang = line.slice(3).trim() || 'text';
+    if (line.trim().startsWith('```')) {
+      const lang = line.trim().slice(3).trim() || 'text';
       const codeLines = [];
       i += 1;
-      while (i < lines.length && !lines[i].startsWith('```')) {
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
         codeLines.push(lines[i]);
         i += 1;
       }
       i += 1;
-      cur.blocks.push({ type: 'code', lang, text: codeLines.join('\n') });
+      const nonEmpty = codeLines.filter((l) => l.trim().length > 0);
+      const minIndent = nonEmpty.reduce((m, l) => {
+        const ind = l.match(/^ */)?.[0].length ?? 0;
+        return Math.min(m, ind);
+      }, Infinity);
+      const dedented = Number.isFinite(minIndent) && minIndent > 0
+        ? codeLines.map((l) => l.slice(Math.min(minIndent, l.length)))
+        : codeLines;
+      cur.blocks.push({ type: 'code', lang, text: dedented.join('\n') });
       continue;
     }
     if (line === 'Positive' && i + 1 < lines.length && lines[i + 1].startsWith(':')) {
@@ -86,14 +94,16 @@ function parseCodelabMarkdown(raw) {
       i += 1;
       continue;
     }
-    if (/^\d+\.\s+/.test(line.trim()) || line.trim().startsWith('- ')) {
-      const ordered = /^\d+\.\s+/.test(line.trim());
+    const firstNumMatch = line.trim().match(/^(\d+)\.\s+/);
+    if (firstNumMatch || line.trim().startsWith('- ')) {
+      const ordered = Boolean(firstNumMatch);
+      const start = ordered ? Number(firstNumMatch[1]) : 1;
       const items = [];
       while (i < lines.length && (/^\d+\.\s+/.test(lines[i].trim()) || lines[i].trim().startsWith('- '))) {
         items.push(lines[i].trim().replace(/^\d+\.\s+|-\s+/, ''));
         i += 1;
       }
-      cur.blocks.push({ type: ordered ? 'ol' : 'ul', items });
+      cur.blocks.push({ type: ordered ? 'ol' : 'ul', items, start });
       continue;
     }
     const paraLines = [line];
@@ -102,8 +112,8 @@ function parseCodelabMarkdown(raw) {
       i < lines.length &&
       lines[i].trim() !== '' &&
       !lines[i].startsWith('## ') &&
-      !lines[i].startsWith('```') &&
-      !lines[i].startsWith('- ') &&
+      !lines[i].trim().startsWith('```') &&
+      !lines[i].trim().startsWith('- ') &&
       !/^\d+\.\s+/.test(lines[i].trim()) &&
       lines[i] !== 'Positive'
     ) {
@@ -138,7 +148,8 @@ function buildCodelabHtml() {
             }
             if (b.type === 'ol' || b.type === 'ul') {
               const tag = b.type;
-              return `<${tag}>${b.items.map((it) => `<li>${renderInline(it)}</li>`).join('')}</${tag}>`;
+              const startAttr = tag === 'ol' && (b.start ?? 1) > 1 ? ` start="${b.start}"` : '';
+              return `<${tag}${startAttr}>${b.items.map((it) => `<li>${renderInline(it)}</li>`).join('')}</${tag}>`;
             }
             return `<p>${renderInline(b.text)}</p>`;
           })

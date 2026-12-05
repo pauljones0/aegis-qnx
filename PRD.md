@@ -24,6 +24,6 @@ It pairs:
 
 ## Hard Constraints
 1. **QNX Non-Commercial License Section 4.6(i):** NEVER compare QNX OS against Linux or any other OS, and NEVER publish raw QNX OS latency, throughput, or performance benchmarks.
-2. **Zero Trademarked Automaker Brand Names:** Never mention automaker trademarks (`! rg -i "tesla|waymo|rivian|mercedes"`).
+2. **Zero Automaker Trademarks:** Never include consumer EV or robotaxi brand/model names in code, assets, or docs.
 3. **100% Offline Static Bundle:** Zero runtime CDN/network fetches.
 4. **Zero Fake QNX Evidence:** All `.kev`/`.jsonl`/`pidin`/`secpol -Q`/`slog2info` claims originate strictly from real QNX 8.0.0 QEMU runs with SHA-256 verification.

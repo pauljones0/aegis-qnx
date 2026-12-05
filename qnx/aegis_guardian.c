@@ -380,6 +380,8 @@ static pid_t spawn_ecu_posix(const char *bin, uid_t uid, gid_t gid, const char *
         }
         if (t0 >= 0) (void)posix_spawn_file_actions_adddup2(&fact, t0, dup0_dst);
         if (t1 >= 0) (void)posix_spawn_file_actions_adddup2(&fact, t1, dup1_dst);
+        if (dup0_src >= 0 && dup0_src != dup0_dst) (void)posix_spawn_file_actions_addclose(&fact, dup0_src);
+        if (dup1_src >= 0 && dup1_src != dup1_dst) (void)posix_spawn_file_actions_addclose(&fact, dup1_src);
         if (close0 >= 0) (void)posix_spawn_file_actions_addclose(&fact, close0);
         if (close1 >= 0) (void)posix_spawn_file_actions_addclose(&fact, close1);
     }
@@ -395,13 +397,29 @@ static pid_t spawn_ecu_posix(const char *bin, uid_t uid, gid_t gid, const char *
 
     if (secpol_type != NULL) {
         int trc = secpol_posix_spawnattr_settypeid(NULL, &attr, secpol_type, SECPOL_TYPE_NAME);
-        if (trc != 0 && g_slog != NULL) {
-            slog2f(g_slog, 0, SLOG2_WARNING, "secpol_posix_spawnattr_settypeid(%s) rc=%d", secpol_type, trc);
+        if (trc != 0) {
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_ERROR, "secpol_posix_spawnattr_settypeid(%s) failed rc=%d", secpol_type, trc);
+            }
+            if (g_secpol_active) {
+                if (t0 >= 0) close(t0);
+                if (t1 >= 0) close(t1);
+                if (use_fact) posix_spawn_file_actions_destroy(&fact);
+                posix_spawnattr_destroy(&attr);
+                return -1;
+            }
         }
     }
     int crc = posix_spawnattr_setcred(&attr, uid, gid);
-    if (crc != 0 && g_slog != NULL) {
-        slog2f(g_slog, 0, SLOG2_WARNING, "posix_spawnattr_setcred(%u:%u) rc=%d", (unsigned)uid, (unsigned)gid, crc);
+    if (crc != 0) {
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_ERROR, "posix_spawnattr_setcred(%u:%u) failed rc=%d", (unsigned)uid, (unsigned)gid, crc);
+        }
+        if (t0 >= 0) close(t0);
+        if (t1 >= 0) close(t1);
+        if (use_fact) posix_spawn_file_actions_destroy(&fact);
+        posix_spawnattr_destroy(&attr);
+        return -1;
     }
     uint32_t xf = 0;
     (void)posix_spawnattr_getxflags(&attr, &xf);
@@ -733,7 +751,11 @@ static int parse_double(const char *line, const char *key, double *out) {
     snprintf(pat, sizeof(pat), "\"%s\":", key);
     const char *p = strstr(line, pat);
     if (!p) return 0;
-    *out = strtod(p + strlen(pat), NULL);
+    const char *start = p + strlen(pat);
+    char *endp = NULL;
+    double v = strtod(start, &endp);
+    if (endp == start || !aegis_isfinite(v)) return 0;
+    *out = v;
     return 1;
 }
 
@@ -832,6 +854,7 @@ static void attempt_shm_hijack_test(void) {
             drain_ivi_stats();
             if (g_shm_hijack_blocks != before) break;
         }
+        (void)shm_delete_handle((shm_handle_t)req.shm_handle);
     }
 }
 
@@ -1518,7 +1541,13 @@ int main(int argc, char *argv[]) {
     if (secpol_get_policy_id(&g_secpol_id) == 0 && g_secpol_id != SECPOL_POLICY_ID_NO_POLICY) {
         g_secpol_active = 1;
         g_secpol_immutable = ((g_secpol_id & SECPOL_POLICY_ID_IMMUTABLE) != 0) ? 1 : 0;
-        (void)secpol_transition_type(NULL, "aegis_guardian_t", SECPOL_TYPE_NAME);
+        if (secpol_transition_type(NULL, "aegis_guardian_t", SECPOL_TYPE_NAME) != 0) {
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_ERROR, "secpol_transition_type(aegis_guardian_t) failed: %s", strerror(errno));
+            }
+            fprintf(stderr, "secpol_transition_type(aegis_guardian_t) failed: %s\n", strerror(errno));
+            return EXIT_FAILURE;
+        }
     }
 
     g_brake_ability = create_or_lookup_ability(AEGIS_ABILITY_BRAKE_WRITE);

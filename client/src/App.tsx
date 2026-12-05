@@ -410,13 +410,13 @@ export function App() {
             title="Switch between continuous Interactive Sandbox and exact SHA-256 Verified QEMU Captures"
           >
             <option value="">Interactive Sandbox</option>
-            <option value="baseline_cruise">SHA-256: Cruise</option>
-            <option value="kill_lidar">SHA-256: Kill LiDAR</option>
-            <option value="segv_planner">SHA-256: SEGV Planner</option>
-            <option value="cpu_flood">SHA-256: CPU Flood</option>
-            <option value="rogue_brake">SHA-256: Rogue Brake</option>
-            <option value="rogue_motor">SHA-256: Rogue Motor</option>
-            <option value="chaos_storm">SHA-256: Chaos Storm</option>
+            <option value="baseline_cruise">Baseline Cruise</option>
+            <option value="kill_lidar">Kill LiDAR</option>
+            <option value="segv_planner">SEGV Planner</option>
+            <option value="cpu_flood">CPU Flood</option>
+            <option value="rogue_brake">Rogue Brake</option>
+            <option value="rogue_motor">Rogue Motor</option>
+            <option value="chaos_storm">Chaos Storm</option>
           </select>
 
           <span className={`phase-pill phase-${phase} mono`} title={statusBanner}>
@@ -525,6 +525,9 @@ export function App() {
             className={`pill-btn ${manualDriveEnabled || manualDrive.active ? 'active-pill' : ''}`}
             onClick={() => {
               const next = !manualDriveEnabled;
+              if (next && sessionMode === 'verified_replay') {
+                void injectCustomCommand({ action: 'reset' });
+              }
               setManualDriveEnabled(next);
               setManualDrive({ active: next, throttle: 0, brake: 0, steer: 0 });
             }}

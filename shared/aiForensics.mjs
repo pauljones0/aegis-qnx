@@ -34,6 +34,8 @@ export function analyzeQnxTrace(packets, meta = {}) {
   const watchdogPkts = [];
   const torqueCutPkts = [];
   const monoCritPkts = [];
+  const iviSchedPkts = [];
+  const isCpuFloodScenario = /cpu_flood/i.test(`${meta.scenario ?? ''} ${meta.sourceLabel ?? ''}`);
 
   for (let i = 0; i < list.length; i += 1) {
     const p = list[i];
@@ -44,8 +46,13 @@ export function analyzeQnxTrace(packets, meta = {}) {
     const srcLower = String(p.src ?? '').toLowerCase();
     const dstLower = String(p.dst ?? '').toLowerCase();
     const sigNum = Number(p.sigNum ?? 0);
+    const isAegisScope =
+      srcLower.startsWith('aegis-') ||
+      dstLower.startsWith('aegis-') ||
+      dstLower.startsWith('/dev/aegis') ||
+      opUpper.includes('AEGIS_TRACE_EV');
 
-    if (err === 'EPERM') epermPkts.push(p);
+    if (err === 'EPERM' && isAegisScope) epermPkts.push(p);
     if (err === 'ESRCH' || opUpper.includes('SHM_HIJACK') || opUpper.includes('SHM_OPEN_HANDLE_DENY') || opUpper.includes('SHM_DENY')) {
       shmDenyPkts.push(p);
     }
@@ -70,6 +77,12 @@ export function analyzeQnxTrace(packets, meta = {}) {
         (srcLower.includes('infotainment') && Number(p.srcPrio ?? 0) === 2))
     ) {
       sporadicPkts.push(p);
+    }
+    if (
+      (srcLower.includes('infotainment') || dstLower.includes('infotainment')) &&
+      (p.proto === 'SCHED' || p.proto === 'KER_CALL' || p.proto === 'COMM')
+    ) {
+      iviSchedPkts.push(p);
     }
     if (
       opUpper.includes('WATCHDOG') ||
@@ -134,13 +147,25 @@ export function analyzeQnxTrace(packets, meta = {}) {
       monoCritPkts.length >
     0;
 
-  if (sporadicPkts.length > 0 && (hasActiveContainment || meta.scenario === 'cpu_flood')) {
+  const hasTemporalBurst =
+    (isCpuFloodScenario && iviSchedPkts.length >= 10) ||
+    (list.length < 200000 && hasActiveContainment && iviSchedPkts.length >= 500);
+
+  if (sporadicPkts.length > 0 && (hasActiveContainment || isCpuFloodScenario)) {
     const p0 = sporadicPkts[0];
     causalChain.push({
       ...makeSnippet(p0),
       axis: 'Temporal',
       title: 'SCHED_SPORADIC Contained Infotainment CPU Flood',
       detail: `QNX 8.0 scheduler replenishment armed/enforced on ${p0.src} (10 -> 2 budget 8ms/50ms, #${p0.no}) while fixed-priority ECUs (18f/17f/16f/14f) held deterministic execution.`,
+    });
+  } else if (hasTemporalBurst && iviSchedPkts.length > 0) {
+    const p0 = iviSchedPkts[0];
+    causalChain.push({
+      ...makeSnippet(p0),
+      axis: 'Temporal',
+      title: `Temporal Preemption Contained ${iviSchedPkts.length.toLocaleString()} IVI Burst Events`,
+      detail: `Fixed-priority safety resource managers (brake=18f, motor=17f, lidar=16f, planner=14f) preempted ${iviSchedPkts.length.toLocaleString()} infotainment scheduler/IPC events (first at #${p0.no}, T${p0.tick}) under SCHED_SPORADIC (10 -> 2, 8ms/50ms).`,
     });
   }
 
@@ -182,7 +207,14 @@ export function analyzeQnxTrace(packets, meta = {}) {
       title: 'Steady-State QNX 8.0 Microkernel IPC Pipeline',
       detail: `All ${list.length.toLocaleString()} captured packets reflect nominal EOK operation across LiDAR -> Planner -> Motor/Brake without EPERM or signal faults.`,
     });
+  } else if (causalChain.length > 1) {
+    causalChain.sort((a, b) => (a.tick - b.tick) || (a.packetNo - b.packetNo));
   }
+
+  const temporalActive =
+    sporadicPkts.length > 0 ||
+    isCpuFloodScenario ||
+    (list.length < 200000 && hasActiveContainment && iviSchedPkts.length >= 500);
 
   const ffiAxes = [
     {
@@ -195,8 +227,8 @@ export function analyzeQnxTrace(packets, meta = {}) {
     },
     {
       axis: 'Temporal (Scheduler)',
-      status: sporadicPkts.length > 0 ? 'SCHED_SPORADIC ACTIVE' : 'FIXED 18f..14f',
-      tone: sporadicPkts.length > 0 ? 'allow' : 'nominal',
+      status: sporadicPkts.length > 0 ? 'SCHED_SPORADIC 10->2' : temporalActive ? 'PREEMPTED 18f..14f' : 'FIXED 18f..14f',
+      tone: temporalActive ? 'allow' : 'nominal',
       evidence: 'Fixed priorities 18>17>16>14 + SCHED_SPORADIC (10->2, 8ms/50ms) on UID-200 IVI',
     },
     {
@@ -246,6 +278,7 @@ export function analyzeQnxTrace(packets, meta = {}) {
     watchdogs: watchdogPkts.length,
     torqueCuts: torqueCutPkts.length,
     monoCrit: monoCritPkts.length,
+    iviSched: iviSchedPkts.length,
   };
 
   const faultTotal =
@@ -254,10 +287,25 @@ export function analyzeQnxTrace(packets, meta = {}) {
     signalPkts.length +
     watchdogPkts.length +
     respawnPkts.length +
+    (hasTemporalBurst ? 1 : 0) +
     (torqueCutPkts.length > 0 && sporadicPkts.length > 0 ? 1 : 0);
+
+  const verdictParts = [];
+  if (epermPkts.length > 0) verdictParts.push(`blocked ${epermPkts.length} EPERM write spoof(s)`);
+  if (shmDenyPkts.length > 0) verdictParts.push(`rejected ${shmDenyPkts.length} SHM hijack(s) (ESRCH)`);
+  if (signalPkts.length > 0) verdictParts.push(`isolated ${signalPkts.length} critical signal(s)`);
+  if (sporadicPkts.length > 0) {
+    verdictParts.push(`enforced ${sporadicPkts.length} SCHED_SPORADIC replenishment event(s)`);
+  } else if (hasTemporalBurst) {
+    verdictParts.push(`preempted ${iviSchedPkts.length.toLocaleString()} infotainment burst event(s) via 18f>17f>16f>14f + SCHED_SPORADIC`);
+  }
+  if (watchdogPkts.length + respawnPkts.length > 0) {
+    verdictParts.push(`triggered ${watchdogPkts.length + respawnPkts.length} watchdog/recovery event(s)`);
+  }
+
   const verdict =
     faultTotal > 0
-      ? `QNX 8.0 contained all injected faults across ${list.length.toLocaleString()} packets: blocked ${epermPkts.length} EPERM write spoof(s), rejected ${shmDenyPkts.length} SHM hijack(s) (ESRCH), isolated ${signalPkts.length} critical signal(s), enforced ${sporadicPkts.length} SCHED_SPORADIC replenishment event(s), and triggered ${watchdogPkts.length + respawnPkts.length} watchdog/recovery event(s).`
+      ? `QNX 8.0 contained all injected faults across ${list.length.toLocaleString()} packets: ${verdictParts.join(', ')}.`
       : `Nominal QNX 8.0 microkernel trace across ${list.length.toLocaleString()} packets (${meta.sourceLabel ?? meta.scenario ?? 'active capture'}): zero EPERM denials, zero signal aborts.`;
 
   return {

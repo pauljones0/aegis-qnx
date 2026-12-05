@@ -690,11 +690,12 @@ export function parseKev(input, options = {}) {
         op = 'AEGIS_SHM_HANDLE_GRANT';
         info = `shm_create_handle scoped 180-ray point cloud to pid=${r.d1 >>> 0} tick=${r.d2 >>> 0}`;
       } else if (userId === 15) {
+        const d2 = r.d2 >>> 0;
         proto = 'SEC';
         severity = 'crit';
-        errCode = 'ESRCH';
+        errCode = d2 === 1 ? 'EPERM' : d2 === 3 ? 'ESRCH' : `ERR_${d2}`;
         op = 'AEGIS_SHM_HIJACK_DENIED';
-        info = `Kernel rejected unauthorized shm_open_handle() from uid=${r.d1 >>> 0} errno=${r.d2 >>> 0}`;
+        info = `Kernel rejected unauthorized shm_open_handle() from ${d2 === 1 ? 'pid' : 'uid'}=${r.d1 >>> 0} errno=${d2} (${errCode})`;
       } else if (userId === 16) {
         proto = 'SCHED';
         severity = 'allow';

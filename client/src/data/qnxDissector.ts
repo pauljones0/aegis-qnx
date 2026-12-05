@@ -135,9 +135,9 @@ function parseEvidenceMetadata(evidence: EvidenceData | null): EvidenceIndex {
         continue;
       }
       if (!cur) continue;
-      const prioMatch = line.match(/^\s*priority\s+\S+(?:\s+-N\(([^)]+)\))?/);
-      if (prioMatch) {
-        cur.prioCap = prioMatch[1] ? `${prioMatch[1]} lock` : 'root (unrestricted)';
+      if (/^\s*priority\b/.test(line)) {
+        const prioMatch = line.match(/-N\(([^)]+)\)/);
+        cur.prioCap = prioMatch ? `${prioMatch[1]} lock` : 'root (unrestricted)';
         continue;
       }
       const pathMatch = line.match(/^\s*pathspace\s+(\S+)/);
@@ -1709,8 +1709,13 @@ export function fuseKernelAndWireTraces(
 
   const highSignalKev: QnxTracePacket[] = [];
   const tickToFrameIdx = new Map<number, number>();
+  const tickStartUs = new Map<number, number>();
   for (const wp of wirePackets) {
     if (!tickToFrameIdx.has(wp.tick)) tickToFrameIdx.set(wp.tick, wp.frameIndex);
+    const wu = wp.tUs ?? Math.round((wp.tSec ?? 0) * 1_000_000);
+    if (!tickStartUs.has(wp.tick) || wu < tickStartUs.get(wp.tick)!) {
+      tickStartUs.set(wp.tick, wu);
+    }
   }
   const maxWireFrameIdx = wirePackets.reduce((m, w) => Math.max(m, w.frameIndex), 0);
   const nominalBudget = 2400;
@@ -1743,11 +1748,14 @@ export function fuseKernelAndWireTraces(
     }
 
     const relKevRatio = ((kp.tUs ?? 0) - (kevPackets[0]?.tUs ?? 0)) / kevSpanUs;
-    const mappedUs = Math.round(wireStartUs + relKevRatio * wireSpanUs);
-    const mappedTick =
-      kp.op === 'AEGIS_WIRE_TAP_CORR' && kp.rawBytes.length >= 12
-        ? new DataView(kp.rawBytes.buffer, kp.rawBytes.byteOffset, kp.rawBytes.byteLength).getUint32(8, true) || kp.tick
-        : Math.max(minWireTick, Math.min(maxWireTick, Math.round(minWireTick + relKevRatio * Math.max(1, maxWireTick - minWireTick))));
+    const isCorrMarker = kp.op === 'AEGIS_WIRE_TAP_CORR' && kp.rawBytes.length >= 12;
+    const mappedTick = isCorrMarker
+      ? new DataView(kp.rawBytes.buffer, kp.rawBytes.byteOffset, kp.rawBytes.byteLength).getUint32(8, true) || kp.tick
+      : Math.max(minWireTick, Math.min(maxWireTick, Math.round(minWireTick + relKevRatio * Math.max(1, maxWireTick - minWireTick))));
+    const mappedUs =
+      isCorrMarker && tickStartUs.has(mappedTick)
+        ? tickStartUs.get(mappedTick)! + 5
+        : Math.round(wireStartUs + relKevRatio * wireSpanUs);
 
     const frameIndex =
       tickToFrameIdx.get(mappedTick) ??

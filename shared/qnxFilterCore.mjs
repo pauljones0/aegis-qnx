@@ -243,12 +243,14 @@ function evalComparison(pkt, field, op, rhsLower, rhsNum) {
 
   const lhsLower = String(raw).toLowerCase();
   if (op === '==') {
+    if (rhsLower === '') return lhsLower === '';
     if (field === 'src' || field === 'dst') {
       return lhsLower === rhsLower || lhsLower.includes(rhsLower);
     }
     return lhsLower === rhsLower;
   }
   if (op === '!=') {
+    if (rhsLower === '') return lhsLower !== '';
     if (field === 'src' || field === 'dst') {
       return !lhsLower.includes(rhsLower);
     }
@@ -386,7 +388,7 @@ export function compileDisplayFilter(expr) {
 export function getFilterCompletions(expr, packets = [], limit = 9) {
   const input = expr ?? '';
   // Extract the trailing clause after the last logical combinator
-  const clauseMatch = input.match(/(?:^|(?:\&\&|\|\||!|\(|\band\b|\bor\b)\s*)([^()&|!]*)$/i);
+  const clauseMatch = input.match(/(?:^|(?:\&\&|\|\||!|\(|\band\b|\bor\b|\bnot\b)\s*)([^()&|!]*)$/i);
   const tailRaw = clauseMatch ? clauseMatch[1] : input;
   const clauseStart = input.length - tailRaw.length;
   const tail = tailRaw.trimStart();
@@ -394,7 +396,7 @@ export function getFilterCompletions(expr, packets = [], limit = 9) {
   const activeStart = clauseStart + leadSpaces;
 
   // 1. Completing "field op value_prefix"
-  const valMatch = tail.match(/^([a-zA-Z_]+)\s*(==|!=|>=|<=|>|<|contains|~)\s*([^\s]*)$/);
+  const valMatch = tail.match(/^([a-zA-Z_]+)\s*(==|!=|>=|<=|>|<|contains|~)\s*("[^"]*"|[^\s]*)$/);
   if (valMatch) {
     const field = valMatch[1].toLowerCase();
     const partialVal = valMatch[3].replace(/^["']/, '').toLowerCase();
@@ -458,7 +460,7 @@ export function getFilterCompletions(expr, packets = [], limit = 9) {
   }
 
   // 3. Completing full clause end ("err == EPERM " -> suggest combinators)
-  const doneClause = tail.match(/^([a-zA-Z_]+)\s*(==|!=|>=|<=|>|<|contains|~)\s*\S+\s+$/);
+  const doneClause = tail.match(/^([a-zA-Z_]+)\s*(==|!=|>=|<=|>|<|contains|~)\s*(?:"[^"]*"|\S+)\s+$/);
   if (doneClause) {
     return [
       { kind: 'logic', label: '&&', detail: 'Logical AND', insertText: '&& ', replaceStart: input.length, replaceEnd: input.length },

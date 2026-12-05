@@ -10,8 +10,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 const ASSETS_DIR = path.join(ROOT, 'assets');
+const GALLERY_DIR = path.join(ASSETS_DIR, 'gallery');
 const QA_DIR = path.join(ROOT, '.run', 'qa-screens');
-const FRAMES_DIR = path.join(ROOT, '.run', 'demo-frames');
 const CHROME_USER_DATA = '/tmp/aegis-chr-cap';
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -136,10 +136,13 @@ async function openUrlReady(cdp, url, width, height) {
             ? Boolean(document.querySelector('.ws-flow-svg'))
             : tv === 'sched'
               ? Boolean(document.querySelector('.ws-sched-svg'))
-              : tv === 'proof'
-                ? document.querySelectorAll('.digest-row').length >= 10
-                : document.querySelectorAll('.ws-pkt-row').length >= 1 &&
-                  document.querySelectorAll('.ws-hex-row').length >= 1;
+              : tv === 'copilot'
+                ? document.querySelectorAll('.copilot-chain-item').length >= 1 &&
+                  document.querySelectorAll('.copilot-patch-card').length >= 1
+                : tv === 'proof'
+                  ? document.querySelectorAll('.digest-row').length >= 10
+                  : document.querySelectorAll('.ws-pkt-row').length >= 1 &&
+                    document.querySelectorAll('.ws-hex-row').length >= 1;
         const hasTraceOk = !${expectTrace} || (hasWorkbench && hasViewContent);
         const hasXray = !${expectXray} || document.querySelectorAll('.xray-sandbox-card').length === 5;
         if (!modelsLoaded || !readyCanvas || !tickMatch || !hasHeader || !hasRails || !hasTraceOk || !hasXray) {
@@ -191,27 +194,96 @@ async function capturePng(cdp, outPath) {
   await fsp.writeFile(outPath, Buffer.from(data, 'base64'));
 }
 
-async function scrubToIndex(cdp, idx) {
+async function waitForTraceFilterReady(cdp, expr) {
   await cdp.call('Runtime.evaluate', {
     returnByValue: true,
     expression: `(() => {
-      const input = document.querySelector('input.scrubber-range');
-      if (!input) throw new Error('Missing input.scrubber-range');
+      const inp = document.querySelector('.ws-filter-input');
+      if (!inp) return false;
+      inp.focus();
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-      setter.call(input, '${idx}');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
+      setter.call(inp, ${JSON.stringify(expr)});
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
       return true;
     })()`,
   });
-  await delay(95);
+  await delay(100);
+  await cdp.call('Runtime.evaluate', {
+    returnByValue: true,
+    expression: `(() => {
+      const inp = document.querySelector('.ws-filter-input');
+      if (!inp) return;
+      inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      inp.blur();
+    })()`,
+  });
+  await delay(220);
+  const check = await cdp.call('Runtime.evaluate', {
+    returnByValue: true,
+    expression: `(() => {
+      document.querySelector('tr.ws-pkt-row')?.click();
+      return { dropdownOpen: document.querySelector('.ws-ac-dropdown') !== null };
+    })()`,
+  });
+  await delay(140);
+  const finalCheck = await cdp.call('Runtime.evaluate', {
+    returnByValue: true,
+    expression: `document.querySelector('.ws-ac-dropdown') !== null`,
+  });
+  if (check?.result?.value?.dropdownOpen || finalCheck?.result?.value) {
+    throw new Error(`Autocomplete dropdown (.ws-ac-dropdown) remained open after Escape + blur for filter: ${expr}`);
+  }
+}
+
+async function injectGalleryBanner(cdp, { badge, title, subtitle, placement = 'bottom-right' }) {
+  await cdp.call('Runtime.evaluate', {
+    returnByValue: true,
+    expression: `(() => {
+      const old = document.getElementById('aegis-gallery-banner');
+      if (old) old.remove();
+      const box = document.createElement('div');
+      box.id = 'aegis-gallery-banner';
+      const posStyles =
+        ${JSON.stringify(placement)} === 'bottom-left'
+          ? ['left:18px', 'bottom:16px', 'max-width:560px']
+          : ${JSON.stringify(placement)} === 'top-left-asphalt'
+            ? ['left:16px', 'top:178px', 'max-width:345px']
+            : ['right:18px', 'bottom:16px', 'max-width:560px'];
+      box.style.cssText = [
+        'position:fixed',
+        ...posStyles,
+        'z-index:99999',
+        'pointer-events:none',
+        'padding:10px 14px',
+        'border-radius:10px',
+        'background:rgba(10,15,24,0.92)',
+        'border:1px solid rgba(45,212,191,0.42)',
+        'border-left:4px solid #2dd4bf',
+        'box-shadow:0 12px 32px rgba(0,0,0,0.55)',
+        'color:#eef4fb',
+        'font-family:-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif',
+        'backdrop-filter:blur(10px)'
+      ].join(';');
+      box.innerHTML =
+        '<div style="font:600 10px/1.2 JetBrains Mono,ui-monospace,monospace;letter-spacing:0.08em;color:#2dd4bf;text-transform:uppercase;margin-bottom:3px;">' +
+        ${JSON.stringify(badge)} +
+        '</div>' +
+        '<div style="font:700 13.5px/1.25 Inter,sans-serif;color:#f8fafc;margin-bottom:2px;">' +
+        ${JSON.stringify(title)} +
+        '</div>' +
+        '<div style="font:400 11.5px/1.35 Inter,sans-serif;color:#b8c7da;">' +
+        ${JSON.stringify(subtitle)} +
+        '</div>';
+      document.body.appendChild(box);
+    })()`,
+  });
+  await delay(140);
 }
 
 async function main() {
   await fsp.mkdir(ASSETS_DIR, { recursive: true });
+  await fsp.mkdir(GALLERY_DIR, { recursive: true });
   await fsp.mkdir(QA_DIR, { recursive: true });
-  await fsp.rm(FRAMES_DIR, { recursive: true, force: true });
-  await fsp.mkdir(FRAMES_DIR, { recursive: true });
   await fsp.rm(CHROME_USER_DATA, { recursive: true, force: true });
   await fsp.mkdir(CHROME_USER_DATA, { recursive: true });
 
@@ -244,6 +316,7 @@ async function main() {
         '--use-gl=angle',
         '--use-angle=swiftshader',
         '--enable-unsafe-swiftshader',
+        '--ignore-gpu-blocklist',
         '--disable-background-timer-throttling',
         '--disable-renderer-backgrounding',
         '--disable-backgrounding-occluded-windows',
@@ -268,6 +341,7 @@ async function main() {
     await cdp.connect();
     await cdp.call('Page.enable');
     await cdp.call('Runtime.enable');
+    await cdp.call('Emulation.setFocusEmulationEnabled', { enabled: true });
 
     const allConsoleErrors = [];
     const allExceptions = [];
@@ -306,6 +380,7 @@ async function main() {
         await e2eCdp.connect();
         await e2eCdp.call('Page.enable');
         await e2eCdp.call('Runtime.enable');
+        await e2eCdp.call('Emulation.setFocusEmulationEnabled', { enabled: true });
         await openUrlReady(e2eCdp, `${baseUrl}/`, 1440, 900);
 
         const initInfo = await e2eCdp.call('Runtime.evaluate', {
@@ -523,6 +598,38 @@ async function main() {
           throw new Error('Debugger toggle OFF/ON did not restore workbench cleanly');
         }
         console.log('[e2e] Debugger toggle OFF/ON passed with 0 hook errors');
+
+        // Verify Fused C11 Wire + .kev & AI Forensics #pkt citation jump
+        await openUrlReady(
+          e2eCdp,
+          `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&traceSource=raw_kev&traceView=copilot`,
+          1440,
+          900,
+        );
+        const aiCheck = await e2eCdp.call('Runtime.evaluate', {
+          returnByValue: true,
+          expression: `(() => ({
+            steps: document.querySelectorAll('.copilot-chain-item').length,
+            patches: document.querySelectorAll('.copilot-patch-card').length,
+          }))()`,
+        });
+        if (aiCheck.result.value.steps < 4 || aiCheck.result.value.patches < 3) {
+          throw new Error(`AI Forensics checks failed: ${JSON.stringify(aiCheck.result.value)}`);
+        }
+        await e2eCdp.call('Runtime.evaluate', {
+          returnByValue: true,
+          expression: `document.querySelector('.copilot-chain-item .ws-pkt-cite')?.click()`,
+        });
+        await delay(250);
+        const postJump = await e2eCdp.call('Runtime.evaluate', {
+          returnByValue: true,
+          expression: `Boolean(document.querySelector('.ws-packet-list-wrap') && document.querySelector('tr.ws-pkt-row.selected'))`,
+        });
+        if (!postJump.result.value) {
+          throw new Error('AI Forensics #pkt citation jump failed in E2E');
+        }
+        console.log('[e2e] AI Forensics copilot + citation jump verified');
+
         if (e2eCdp.consoleErrors.length) allConsoleErrors.push(...e2eCdp.consoleErrors);
         if (e2eCdp.exceptions.length) allExceptions.push(...e2eCdp.exceptions);
       } finally {
@@ -569,6 +676,12 @@ async function main() {
         w: 1440,
         h: 900,
       },
+      {
+        file: path.join(ASSETS_DIR, 'hero-ai-forensics.png'),
+        url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&traceSource=fused&traceLayout=full&traceView=copilot`,
+        w: 1440,
+        h: 900,
+      },
     ];
 
     for (const shot of heroShots) {
@@ -576,6 +689,82 @@ async function main() {
       console.log(
         `[capture] Wrote ${path.relative(ROOT, shot.file)} (${check.tickText}, headerOverflow=${check.headerOverflow}, wbHeadOverflow=${check.wbHeadOverflow})`,
       );
+    }
+
+    // 1b. Five Annotated 16:9 (1920x1080) Devpost Gallery Showcase PNGs
+    const gallerySpecs = [
+      {
+        file: path.join(GALLERY_DIR, '01-hero-cockpit.png'),
+        url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&traceSource=fused&traceLayout=split`,
+        banner: {
+          badge: '01 · DOCKED EV + QNX 8.0 KERNEL TRACE COCKPIT',
+          title: '5-ECU QNX 8.0 Microkernel Halts Cleanly at 12.76m While Monolithic Crashes',
+          subtitle: 'Split 180-ray 3D LiDAR point cloud, immutable secpol id:e98c034c, & fused .kev + C11 wire stream',
+        },
+      },
+      {
+        file: path.join(GALLERY_DIR, '02-fused-wireshark-dissector.png'),
+        url: `${baseUrl}/?scenario=chaos_storm&tick=22&paused=1&traceSource=fused&traceLayout=full&traceView=packets`,
+        filter: 'err == EPERM || err == ESRCH || op contains SHM_OPEN',
+        banner: {
+          badge: '02 · WIRESHARK-GRADE C11 + .KEV PACKET DISSECTOR',
+          title: 'Correlated C11 Wire Taps & Raw tracelogger Kernel Events Over One Timeline',
+          subtitle: 'Interactive display filter autocomplete, EPERM ability block, ESRCH SHM hijack denial, & byte hex slices',
+        },
+      },
+      {
+        file: path.join(GALLERY_DIR, '03-chaos-storm-xray-sched.png'),
+        url: `${baseUrl}/?scenario=chaos_storm&tick=26&paused=1&xray=1&traceView=sched&traceLayout=split`,
+        banner: {
+          placement: 'top-left-asphalt',
+          badge: '03 · 5-ECU ISOLATION X-RAY & SCHED_SPORADIC',
+          title: 'Compound Faults Trigger 35ms Watchdogs, Torque-Cut & SCHED_SPORADIC (10 -> 2)',
+          subtitle: 'PROCMGR_EVENT_PROCESS_DEATH respawns LiDAR & Planner while IVI budget is demoted (8ms / 50ms)',
+        },
+      },
+      {
+        file: path.join(GALLERY_DIR, '04-ai-forensics-copilot.png'),
+        url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&traceSource=fused&traceLayout=full&traceView=copilot`,
+        banner: {
+          badge: '04 · DETERMINISTIC AI KERNEL FORENSICS COPILOT',
+          title: 'Cited Chronological Causal Chain Across Fused C11 Wire & 118,415 .kev Events',
+          subtitle: 'NL-to-Wireshark filter compiler, 4-axis ISO 26262 FFI scorecard & copyable secpol / C11 patches',
+        },
+      },
+      {
+        file: path.join(GALLERY_DIR, '05-codelab-wireshark-cli.png'),
+        url: `${baseUrl}/?scenario=chaos_storm&tick=22&paused=1&traceLayout=full&traceView=proof`,
+        banner: {
+          placement: 'bottom-left',
+          badge: '05 · CRYPTOGRAPHIC TARGET PROOF, qnxshark CLI & QNX CODELAB',
+          title: 'secpol -Q (immutable), qconn Live Snapshot, PCAPNG + qnx_ipc.lua & 14 SHA256SUMS',
+          subtitle: 'Pair with standalone bin/qnxshark.mjs CLI, desktop Wireshark extcap plugin, & static docs/codelab/',
+        },
+      },
+    ];
+
+    for (const g of gallerySpecs) {
+      const created = await cdp.call('Target.createTarget', { url: 'about:blank' });
+      const tid = created?.targetId;
+      const tab = new CdpClient(`ws://127.0.0.1:${cdpPort}/devtools/page/${tid}`);
+      try {
+        await tab.connect();
+        await tab.call('Page.enable');
+        await tab.call('Runtime.enable');
+        await tab.call('Emulation.setFocusEmulationEnabled', { enabled: true });
+        await openUrlReady(tab, g.url, 1920, 1080);
+        if (g.filter) {
+          await waitForTraceFilterReady(tab, g.filter);
+        }
+        await injectGalleryBanner(tab, g.banner);
+        await capturePng(tab, g.file);
+        console.log(`[gallery] Wrote ${path.relative(ROOT, g.file)} (1920x1080)`);
+        if (tab.consoleErrors.length) allConsoleErrors.push(...tab.consoleErrors);
+        if (tab.exceptions.length) allExceptions.push(...tab.exceptions);
+      } finally {
+        tab.close();
+        await cdp.call('Target.closeTarget', { targetId: tid }).catch(() => {});
+      }
     }
 
     // 2. Multi-viewport QA screenshots (1280x800, 1440x900, 1920x1080) & Studio + Wireshark Modes
@@ -600,80 +789,7 @@ async function main() {
       );
     }
 
-    // 3. Animated Chaos Storm MP4 + GIF (1280x720) inside an active fresh tab
-    const animCreated = await cdp.call('Target.createTarget', { url: 'about:blank' });
-    const animTargetId = animCreated?.targetId;
-    if (!animTargetId) throw new Error('Failed to create CDP tab for animation');
-    const animCdp = new CdpClient(`ws://127.0.0.1:${cdpPort}/devtools/page/${animTargetId}`);
-    let frameNum = 0;
-    try {
-      await animCdp.connect();
-      await animCdp.call('Page.enable');
-      await animCdp.call('Runtime.enable');
-      await openUrlReady(animCdp, `${baseUrl}/?scenario=chaos_storm&tick=1&paused=1`, 1280, 720);
-      const indices = [];
-      for (let i = 0; i <= 74; i += 3) indices.push(i);
-      for (const idx of indices) {
-        await scrubToIndex(animCdp, idx);
-        const fname = path.join(FRAMES_DIR, `frame-${String(frameNum++).padStart(3, '0')}.png`);
-        await capturePng(animCdp, fname);
-      }
-      const lastFrame = path.join(FRAMES_DIR, `frame-${String(frameNum - 1).padStart(3, '0')}.png`);
-      for (let k = 0; k < 8; k += 1) {
-        const fname = path.join(FRAMES_DIR, `frame-${String(frameNum++).padStart(3, '0')}.png`);
-        await fsp.copyFile(lastFrame, fname);
-      }
-      if (animCdp.consoleErrors.length) allConsoleErrors.push(...animCdp.consoleErrors);
-      if (animCdp.exceptions.length) allExceptions.push(...animCdp.exceptions);
-    } finally {
-      animCdp.close();
-      await cdp.call('Target.closeTarget', { targetId: animTargetId }).catch(() => {});
-    }
-
-    const mp4Path = path.join(ASSETS_DIR, 'aegis-qnx-demo.mp4');
-    const gifPath = path.join(ASSETS_DIR, 'aegis-qnx-demo.gif');
-
-    execFileSync(
-      '/usr/bin/ffmpeg',
-      [
-        '-y',
-        '-framerate',
-        '10',
-        '-i',
-        path.join(FRAMES_DIR, 'frame-%03d.png'),
-        '-c:v',
-        'libx264',
-        '-pix_fmt',
-        'yuv420p',
-        '-movflags',
-        '+faststart',
-        mp4Path,
-      ],
-      { stdio: 'pipe' },
-    );
-
-    execFileSync(
-      '/usr/bin/ffmpeg',
-      [
-        '-y',
-        '-framerate',
-        '10',
-        '-i',
-        path.join(FRAMES_DIR, 'frame-%03d.png'),
-        '-vf',
-        'fps=10,scale=960:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=bayer',
-        '-loop',
-        '0',
-        gifPath,
-      ],
-      { stdio: 'pipe' },
-    );
-
-    const mp4Stat = fs.statSync(mp4Path);
-    const gifStat = fs.statSync(gifPath);
-    console.log(
-      `[capture] Built demo MP4 (${(mp4Stat.size / 1024).toFixed(1)} KB) & GIF (${(gifStat.size / 1024 / 1024).toFixed(2)} MB)`,
-    );
+    console.log('[capture] Hero + QA + 5 Devpost 16:9 gallery PNGs complete (demo video built via npm run build:video).');
 
     if (allConsoleErrors.length || cdp.consoleErrors.length || allExceptions.length || cdp.exceptions.length) {
       throw new Error(
@@ -686,7 +802,6 @@ async function main() {
     if (chrome && !chrome.killed) chrome.kill('SIGTERM');
     if (bridge && !bridge.killed) bridge.kill('SIGTERM');
     await delay(400);
-    await fsp.rm(FRAMES_DIR, { recursive: true, force: true });
     await fsp.rm(CHROME_USER_DATA, { recursive: true, force: true });
   }
 }

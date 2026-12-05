@@ -100,6 +100,7 @@ export function PacketDissectorView({
   // Display filter autocomplete state
   const [acOpen, setAcOpen] = useState(false);
   const [acIdx, setAcIdx] = useState(0);
+  const [acUserNavigated, setAcUserNavigated] = useState(false);
 
   // Wireshark Packet Diff & Follow IPC Stream modals
   const [diffBasePkt, setDiffBasePkt] = useState<QnxTracePacket | null>(null);
@@ -127,12 +128,14 @@ export function PacketDissectorView({
   );
   useEffect(() => {
     setAcIdx(0);
+    setAcUserNavigated(false);
   }, [filterExpr]);
 
   const applyCompletion = (item: FilterCompletionItem) => {
     const next = filterExpr.slice(0, item.replaceStart) + item.insertText + filterExpr.slice(item.replaceEnd);
     onFilterChange(next);
     setAcOpen(true);
+    setAcUserNavigated(false);
     requestAnimationFrame(() => filterInputRef.current?.focus());
   };
 
@@ -151,7 +154,11 @@ export function PacketDissectorView({
   const diffRows = useMemo(() => {
     if (!diffBasePkt || !diffTargetPkt) return [];
     const normLayer = (title: string, id: string) =>
-      `${id}:${title.replace(/\s*\(Frame #\d+\)/gi, '').replace(/\s*\[Verified Guest Wire Tap\]/gi, '')}`;
+      `${id}:${title
+        .replace(/\bFrame #\d+\b/gi, 'Frame')
+        .replace(/\s*\(Frame #\d+\)/gi, '')
+        .replace(/\s*\[Verified Guest Wire Tap\]/gi, '')
+        .replace(/\s*\(\d+B\s*LE.*\)/gi, '')}`;
     const aFields = new Map<string, string>();
     for (const l of diffBasePkt.layers) {
       for (const f of l.fields) aFields.set(`${normLayer(l.title, l.id)}:${f.name}`, f.value);
@@ -240,12 +247,12 @@ export function PacketDissectorView({
   useEffect(() => {
     const maxScroll = Math.max(0, sortedPackets.length * ROW_HEIGHT - viewportHeight + 28);
     if (scrollTop > maxScroll) {
-      setScrollTop(0);
-      if (listWrapRef.current) listWrapRef.current.scrollTop = 0;
+      setScrollTop(maxScroll);
+      if (listWrapRef.current) listWrapRef.current.scrollTop = maxScroll;
     }
   }, [sortedPackets.length, viewportHeight, scrollTop]);
 
-  // Keep selected packet scrolled into virtual viewport when moved by 3D playhead or arrows
+  // Keep selected packet scrolled into virtual viewport when moved by 3D playhead, arrows, filter clear, sort, or trace switch
   useEffect(() => {
     const el = listWrapRef.current;
     if (!el || selectedIndex < 0) return;
@@ -261,7 +268,7 @@ export function PacketDissectorView({
       el.scrollTop = target;
       setScrollTop(el.scrollTop);
     }
-  }, [selectedIndex]);
+  }, [selectedIndex, filterExpr, sortCol, sortAsc, packets.length]);
 
   // Live tail: scroll to bottom cleanly and keep virtualizer synced with DOM offset
   useEffect(() => {
@@ -289,13 +296,14 @@ export function PacketDissectorView({
     setActiveSlice(pkt.defaultSlice ?? null);
   }, [selectedPacket?.no]);
 
-  // Clear Diff state if the trace shrinks/replaces packets cleanly
+  // Clear stale Diff & byte slice when switching traces cleanly
+  const traceSignature = `${packets.length}:${packets[0]?.op ?? ''}:${packets[0]?.tUs ?? 0}`;
   useEffect(() => {
-    if (diffBasePkt && !packets.some((p) => p.no === diffBasePkt.no)) {
-      setDiffBasePkt(null);
-      setDiffTargetPkt(null);
-    }
-  }, [packets, diffBasePkt]);
+    setDiffBasePkt(null);
+    setDiffTargetPkt(null);
+    setStreamCenterPkt(null);
+    setActiveSlice(selectedPktRef.current?.defaultSlice ?? null);
+  }, [traceSignature]);
 
   // Close open Packet Diff or Follow IPC Stream modal cleanly on Escape before workbench resize
   useEffect(() => {
@@ -537,29 +545,45 @@ export function PacketDissectorView({
             type="text"
             className="ws-filter-input mono"
             value={filterExpr}
-            onClick={() => setAcOpen(true)}
-            onFocus={() => setAcOpen(true)}
+            onClick={() => {
+              setAcUserNavigated(false);
+              setAcOpen(true);
+            }}
+            onFocus={() => {
+              setAcUserNavigated(false);
+              setAcOpen(true);
+            }}
             onBlur={() => setTimeout(() => setAcOpen(false), 140)}
             onChange={(e) => {
               onFilterChange(e.target.value);
+              setAcUserNavigated(false);
               setAcOpen(true);
             }}
             onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setAcOpen(false);
+                setAcUserNavigated(false);
+                return;
+              }
+              if (e.key === 'Enter' && (!acOpen || !acUserNavigated || completions.length === 0)) {
+                setAcOpen(false);
+                return;
+              }
               if (!acOpen || completions.length === 0) return;
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
+                setAcUserNavigated(true);
                 setAcIdx((i) => (i + 1) % completions.length);
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
+                setAcUserNavigated(true);
                 setAcIdx((i) => (i - 1 + completions.length) % completions.length);
-              } else if (e.key === 'Tab' || (e.key === 'Enter' && completions[acIdx])) {
+              } else if (e.key === 'Tab' || (e.key === 'Enter' && acUserNavigated && completions[acIdx])) {
                 const chosen = completions[acIdx];
                 if (chosen) {
                   e.preventDefault();
                   applyCompletion(chosen);
                 }
-              } else if (e.key === 'Escape') {
-                setAcOpen(false);
               }
             }}
             placeholder="Display filter (Ctrl+F)… err == EPERM || proto == PULSE || (uid == 200 && tick >= 20)"
@@ -771,7 +795,10 @@ export function PacketDissectorView({
                         key={pkt.no}
                         style={{ height: ROW_HEIGHT }}
                         className={`ws-pkt-row sev-${pkt.severity} ${isSel ? 'selected' : ''}`}
-                        onClick={() => onSelectPacket(pkt)}
+                        onClick={() => {
+                          setAcOpen(false);
+                          onSelectPacket(pkt);
+                        }}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           onSelectPacket(pkt);

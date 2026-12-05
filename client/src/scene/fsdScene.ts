@@ -102,9 +102,14 @@ export class FsdLaneWorld {
 
   private async initModels(): Promise<void> {
     const trafficSpecs: Array<{ kind: 'traffic' | 'suv'; laneX: number; baseZ: number; relSpeed: number }> = [
-      { kind: 'suv', laneX: -3.9, baseZ: 44, relSpeed: 0.42 },
-      { kind: 'traffic', laneX: 3.9, baseZ: 48, relSpeed: 0.52 },
-      { kind: 'traffic', laneX: 3.9, baseZ: 88, relSpeed: 0.40 },
+      { kind: 'suv', laneX: -3.6, baseZ: 34, relSpeed: 0.42 },
+      { kind: 'traffic', laneX: 0.0, baseZ: 68, relSpeed: 0.48 },
+      { kind: 'suv', laneX: 3.6, baseZ: 48, relSpeed: 0.52 },
+      { kind: 'traffic', laneX: 3.6, baseZ: 88, relSpeed: 0.40 },
+      { kind: 'traffic', laneX: -3.6, baseZ: 96, relSpeed: 0.46 },
+      { kind: 'traffic', laneX: 0.0, baseZ: 124, relSpeed: 0.44 },
+      { kind: 'suv', laneX: 3.6, baseZ: 138, relSpeed: 0.50 },
+      { kind: 'traffic', laneX: -3.6, baseZ: 152, relSpeed: 0.41 },
     ];
 
     const [egoRig, suvRig, ...trafficRigs] = await Promise.all([
@@ -174,7 +179,7 @@ export class FsdLaneWorld {
 
   private applyThemeToVehicles(): void {
     const isLight = this.theme === 'light';
-    const clayColor = isLight ? 0xc2c9d4 : 0x737d8c;
+    const clayColor = isLight ? 0x7a889e : 0x737d8c;
     for (const ac of this.ambientTraffic) {
       ac.rig.ceramicMat.color.setHex(clayColor);
     }
@@ -278,12 +283,17 @@ export class FsdLaneWorld {
       }
 
       for (const m of this.ego.modelMaterials) {
-        if (state.collided || !state.alive) {
-          m.color.setHex(0x9c464f);
-          m.clearcoat = 0.18;
-          m.envMapIntensity = 0.62;
+        const tintHex = state.collided || !state.alive ? 0x9c464f : this.isQnx ? 0xd6dde6 : 0xc4ccd8;
+        const u = m.userData?.aegisTintUniform as { value: THREE.Color } | undefined;
+        if (u) {
+          u.value.setHex(tintHex);
         } else {
-          m.color.setHex(this.isQnx ? 0xd6dde6 : 0xc4ccd8);
+          m.color.setHex(tintHex);
+        }
+        if (state.collided || !state.alive) {
+          m.clearcoat = 0.22;
+          m.envMapIntensity = 0.65;
+        } else {
           m.clearcoat = this.isQnx ? 0.55 : 0.50;
           m.clearcoatRoughness = 0.24;
           m.envMapIntensity = state.watchdogTripped ? 1.04 : this.isQnx ? 0.92 : 0.88;

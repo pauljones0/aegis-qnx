@@ -179,9 +179,10 @@ export function ViewportHudOverlay({
                 Boolean(frame?.fault_injected) &&
                 (scenario === 'rogue_motor' || scenario === 'rogue_brake' || scenario === 'cpu_flood' || scenario === 'chaos_storm');
               const warnActive =
-                (ecu.id === 'brake' && brakeWatchdog) ||
-                (ecu.id === 'motor' && (motorWatchdog || torqueCut)) ||
-                restarted;
+                !qnxStopped &&
+                ((ecu.id === 'brake' && brakeWatchdog) ||
+                  (ecu.id === 'motor' && (motorWatchdog || torqueCut)) ||
+                  restarted);
 
               const tone = !alive || iviAttacked ? 'crit' : blockedAttack || warnActive ? 'warn' : 'ok';
 

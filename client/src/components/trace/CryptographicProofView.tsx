@@ -10,6 +10,10 @@ import {
 } from 'lucide-react';
 import type { EvidenceData, TargetConnectionMode, TargetConnectionStatus } from '../../types';
 
+const IS_STATIC_PAGES = Boolean(
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_STATIC_PAGES === '1',
+);
+
 interface CryptographicProofViewProps {
   evidence: EvidenceData | null;
   targetStatus: TargetConnectionStatus;
@@ -122,9 +126,9 @@ function parseAbilityRows(raw: string): ParsedAbilityRow[] {
       continue;
     }
     if (!cur) continue;
-    const prioMatch = line.match(/^\s*priority\s+\S+(?:\s+-N\(([^)]+)\))?/);
-    if (prioMatch) {
-      cur.prioCap = prioMatch[1] ? `${prioMatch[1]} lock` : 'root';
+    if (/^\s*priority\b/.test(line)) {
+      const prioMatch = line.match(/-N\(([^)]+)\)/);
+      cur.prioCap = prioMatch ? `${prioMatch[1]} lock` : 'root';
       continue;
     }
     const pathMatch = line.match(/^\s*pathspace\s+(\S+)/);
@@ -256,19 +260,29 @@ export function CryptographicProofView({
                 ['qconn', 'QNX qconn (:8000)'],
                 ['ssh_tracelogger', 'SSH tracelogger'],
               ] as Array<[TargetConnectionMode, string]>
-            ).map(([m, label]) => (
-              <button
-                key={m}
-                type="button"
-                className={`pill-btn subtle ${attachMode === m ? 'active-pill' : ''}`}
-                onClick={() => handleModePick(m)}
-              >
-                {label}
-              </button>
-            ))}
+            ).map(([m, label]) => {
+              const disabledLive = IS_STATIC_PAGES && m !== 'offline';
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={disabledLive}
+                  className={`pill-btn subtle ${attachMode === m ? 'active-pill' : ''}`}
+                  title={disabledLive ? 'Requires local npm run live bridge (disabled on static bundle)' : label}
+                  onClick={() => handleModePick(m)}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
+          {IS_STATIC_PAGES && (
+            <div className="muted-caption mono" style={{ marginTop: 6 }}>
+              Static GitHub Pages Mode — live QEMU / qconn / SSH attach disabled; run `npm run live` locally or drop `.kev`/`.pcapng` files below.
+            </div>
+          )}
 
-          {attachMode !== 'offline' && (
+          {attachMode !== 'offline' && !IS_STATIC_PAGES && (
             <div className="target-form-row">
               <label className="target-input-lbl mono">
                 Host

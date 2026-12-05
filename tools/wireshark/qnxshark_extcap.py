@@ -86,17 +86,29 @@ def run_capture(args):
     assert proc.stdout is not None
     assert proc.stderr is not None
 
-    with open(args.fifo, "wb") as fifo_out:
-        while True:
-            chunk = proc.stdout.read(65536)
-            if not chunk:
-                break
-            fifo_out.write(chunk)
-            fifo_out.flush()
+    try:
+        try:
+            with open(args.fifo, "wb") as fifo_out:
+                while True:
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    fifo_out.write(chunk)
+                    fifo_out.flush()
+        except BrokenPipeError:
+            pass
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
     stderr_txt = proc.stderr.read().decode("utf-8", errors="replace")
-    rc = proc.wait()
-    if rc != 0:
+    rc = proc.returncode if proc.returncode is not None else proc.wait()
+    if rc not in (0, None, -15, 143):
         sys.stderr.write(stderr_txt or f"qnxshark exited with status {rc}\n")
         sys.exit(rc)
 
