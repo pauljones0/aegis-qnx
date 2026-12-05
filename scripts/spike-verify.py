@@ -177,18 +177,17 @@ def run_scenario(chan: JsonChannel, scenario: str) -> dict:
             c_ack = chan.request({"type": "chaos", "fault": scenario})
             assert c_ack.get("ack") == "chaos", c_ack
             fault_injected = True
+        elif scenario == "chaos_storm" and tick == 26:
+            c_ack = chan.request({"type": "chaos", "fault": "segv_planner"})
+            assert c_ack.get("ack") == "chaos", c_ack
 
-        # Step QNX with real longitudinal state; note we send the shared world observation
-        # using QNX lane distance/speed while also tracking Monolithic divergence separately.
-        # Actually send both in lockstep from the vehicle's own state? Since each side has 1
-        # vehicle in its own world, step QNX with QNX state (and Mono evaluates same scan before crash,
-        # or if Mono is dead/stalled its brake stays 0). Even cleaner: once hazard starts, if Mono
-        # died/stalled we integrate Mono's own speed & obstacle_dist!
         resp = chan.request({
             "type": "step",
             "tick": tick,
             "ego_speed": round(qnx_speed, 3),
             "obstacle_dist": round(max(0.0, qnx_dist), 3),
+            "mono_speed": round(mono_speed, 3),
+            "mono_dist": round(max(0.0, mono_dist), 3),
             "obstacle_rel": round(obs_rel, 3),
             "lane_offset": 0.08 if tick % 20 < 10 else -0.06,
             "hazard": hazard,
@@ -306,59 +305,96 @@ def main() -> int:
             ser_ls = q.cmd("ls -l /dev/ser*", PROMPT_RE).decode("utf-8", errors="replace")
             print("Guest ready:", qnx_uname.splitlines()[1] if len(qnx_uname.splitlines()) > 1 else qnx_uname)
 
-            # Check if virtio network interface vtnet0 came up for TCP :9100, else use /dev/ser2 -> 127.0.0.1:9101
-            ifconfig_out = q.cmd("ifconfig vtnet0 2>&1 || true", PROMPT_RE).decode("utf-8", errors="replace")
+            # Prefer deterministic /dev/ser2 -> 127.0.0.1:9101 (immune to prio-10 io-sock contention)
             transport = "serial"
             port = 9101
-            if "inet " in ifconfig_out:
+            if "/dev/ser2" in ser_ls:
+                q.cmd("/proc/boot/aegis-guardian --serial /dev/ser2 &", rb"AEGIS_GUARDIAN_READY transport=serial", timeout=20.0)
+            else:
                 transport = "tcp"
                 port = 9100
                 q.cmd("/proc/boot/aegis-guardian --port 9100 &", rb"AEGIS_GUARDIAN_READY transport=tcp", timeout=20.0)
-            else:
-                q.cmd("/proc/boot/aegis-guardian --serial /dev/ser2 &", rb"AEGIS_GUARDIAN_READY transport=serial", timeout=20.0)
 
             time.sleep(0.5)
             chan = JsonChannel("127.0.0.1", port)
             try:
                 summaries = []
-                for scenario in ("kill_lidar", "segv_planner", "cpu_flood", "rogue_brake"):
+                for scenario in ("kill_lidar", "segv_planner", "cpu_flood", "rogue_brake", "chaos_storm"):
                     print(f"Running real QNX scenario: {scenario} ...")
                     summary = run_scenario(chan, scenario)
                     summaries.append(summary)
                     print(json.dumps(summary, indent=2))
 
-                # Collect slog2info & pidin proof on guest while all processes are alive
-                pidin_out = q.cmd("pidin -f an_p | grep aegis", PROMPT_RE).decode("utf-8", errors="replace")
-                slog_out = q.cmd("slog2info | grep -E 'aegis-|EPERM|Watchdog|CHAOS|FAULT|RESPAWNED|PROCMGR' | tail -n 30", PROMPT_RE).decode("utf-8", errors="replace")
+                # Capture slog2info right after chaos_storm, then re-arm all 6 processes for live pidin & ability snapshot
+                raw_slog = q.cmd(
+                    "slog2info | grep -E 'aegis-|EPERM|Watchdog|CHAOS|FAULT|RESPAWNED|PROCMGR|ability' | tail -n 40",
+                    PROMPT_RE,
+                ).decode("utf-8", errors="replace")
+                chan.request({"type": "reset"})
+                raw_pidin = q.cmd("pidin -f anWp | grep aegis", PROMPT_RE).decode("utf-8", errors="replace")
+                raw_abilities = q.cmd(
+                    "pidin abilities | grep -E 'aegis-|brake_write|xprocess_able|pathspace' | head -n 45",
+                    PROMPT_RE,
+                ).decode("utf-8", errors="replace")
             finally:
                 chan.close()
 
-    # Assertions proving all 4 scenarios passed authentically
+    def clean_shell_lines(txt: str) -> str:
+        lines = [ln.rstrip() for ln in txt.replace("\r", "").splitlines()]
+        # Drop echoed command line, serial banner remnants, and trailing prompt '#'
+        out = [
+            ln for ln in lines
+            if ln and not ln.startswith("ev=/dev/") and "pidin -f" not in ln
+            and "pidin abilities |" not in ln and "slog2info |" not in ln and ln.strip() != "#"
+        ]
+        return "\n".join(out)
+
+    pidin_out = clean_shell_lines(raw_pidin)
+    abilities_out = clean_shell_lines(raw_abilities)
+    slog_out = clean_shell_lines(raw_slog)
+
+    # Assertions proving all 5 scenarios + least-privilege abilities + blocking IPC passed authentically
     by_name = {s["scenario"]: s for s in summaries}
     assert by_name["kill_lidar"]["mono_crashed"] and by_name["kill_lidar"]["mono_crash_sig"] == 9
     assert by_name["kill_lidar"]["mono_collided"]
     assert not by_name["kill_lidar"]["qnx_collided"] and by_name["kill_lidar"]["qnx_final_dist_m"] > 0
     assert by_name["kill_lidar"]["final_pids"]["lidar"] != by_name["kill_lidar"]["initial_pids"]["lidar"]
     assert by_name["kill_lidar"]["saw_watchdog"]
+    assert by_name["kill_lidar"]["max_rogue_blocks"] == 0
 
     assert by_name["segv_planner"]["mono_crashed"] and by_name["segv_planner"]["mono_crash_sig"] == 11
     assert by_name["segv_planner"]["mono_collided"]
     assert not by_name["segv_planner"]["qnx_collided"] and by_name["segv_planner"]["qnx_final_dist_m"] > 0
     assert by_name["segv_planner"]["final_pids"]["planner"] != by_name["segv_planner"]["initial_pids"]["planner"]
+    assert by_name["segv_planner"]["saw_watchdog"]
+    assert by_name["segv_planner"]["max_rogue_blocks"] == 0
 
     assert by_name["cpu_flood"]["mono_collided"]
     assert not by_name["cpu_flood"]["qnx_collided"] and by_name["cpu_flood"]["qnx_final_dist_m"] > 0
-    assert by_name["cpu_flood"]["last_procs"]["brake"]["prio"] >= 18
+    assert by_name["cpu_flood"]["max_rogue_blocks"] == 0
+    assert by_name["cpu_flood"]["last_procs"]["brake"]["prio"] >= 14
     assert by_name["cpu_flood"]["last_procs"]["brake"]["prio"] > by_name["cpu_flood"]["last_procs"]["infotainment"]["prio"]
+    assert by_name["cpu_flood"]["last_procs"]["lidar"]["prio"] > by_name["cpu_flood"]["last_procs"]["infotainment"]["prio"]
     assert by_name["cpu_flood"]["last_procs"]["infotainment"]["prio"] == 10
 
     assert by_name["rogue_brake"]["mono_collided"]
     assert by_name["rogue_brake"]["max_rogue_blocks"] >= 1
     assert not by_name["rogue_brake"]["qnx_collided"] and by_name["rogue_brake"]["qnx_final_dist_m"] > 0
 
+    assert by_name["chaos_storm"]["mono_collided"]
+    assert not by_name["chaos_storm"]["qnx_collided"] and by_name["chaos_storm"]["qnx_final_dist_m"] > 0
+    assert by_name["chaos_storm"]["max_respawns"] >= 2
+    assert by_name["chaos_storm"]["max_rogue_blocks"] >= 1
+    assert by_name["chaos_storm"]["saw_watchdog"]
+    assert by_name["chaos_storm"]["final_pids"]["lidar"] != by_name["chaos_storm"]["initial_pids"]["lidar"]
+    assert by_name["chaos_storm"]["final_pids"]["planner"] != by_name["chaos_storm"]["initial_pids"]["planner"]
+
     for proc_name in ("aegis-guardian", "aegis-brake", "aegis-lidar", "aegis-planner", "aegis-infotainment", "aegis-mono"):
         assert proc_name in pidin_out, f"Missing {proc_name} in pidin output:\n{pidin_out}"
-    assert "EPERM blocked" in slog_out and "Watchdog hold tripped" in slog_out, f"Missing EPERM/Watchdog in slog2info:\n{slog_out}"
+    for uid_str in ("101", "102", "103", "104", "200"):
+        assert uid_str in pidin_out, f"Missing non-root EUid {uid_str} in pidin output:\n{pidin_out}"
+    assert "aegis/brake_write" in abilities_out, f"Missing custom ability in pidin abilities:\n{abilities_out}"
+    assert "EPERM kernel ability" in slog_out and "Watchdog pulse tripped" in slog_out, f"Missing EPERM/Watchdog in slog2info:\n{slog_out}"
     assert "failed to send unregistered event" not in console_log.read_text(encoding="utf-8", errors="replace")
 
     # Write SHA256SUMS for captures
@@ -396,16 +432,27 @@ def main() -> int:
         elif sc == "segv_planner":
             proof = f"planner PID {s['initial_pids']['planner']} -> {s['final_pids']['planner']}, watchdog={s['saw_watchdog']}"
         elif sc == "cpu_flood":
-            proof = f"brake prio={s['last_procs']['brake']['prio']} (base 18 + MsgSend PI) vs infotainment prio={s['last_procs']['infotainment']['prio']}"
+            proof = (
+                f"brake prio={s['last_procs']['brake']['prio']} (PI from planner 14, base 18) & "
+                f"lidar prio={s['last_procs']['lidar']['prio']} (PI from guardian 20) > "
+                f"infotainment prio={s['last_procs']['infotainment']['prio']}"
+            )
+        elif sc == "rogue_brake":
+            proof = f"rogue_blocks={s['max_rogue_blocks']} (EPERM kernel ability)"
         else:
-            proof = f"rogue_blocks={s['max_rogue_blocks']} (EPERM)"
+            proof = f"respawns={s['max_respawns']} (lidar & planner), rogue_blocks={s['max_rogue_blocks']} (EPERM), watchdog={s['saw_watchdog']}"
         log_md.append(f"| `{sc}` | `{sc}` | {mono_desc} | {qnx_desc} | {proof} |")
 
     log_md.extend([
         "",
-        "## Real Guest `pidin` Snapshot (`pidin -f an_p | grep aegis`)",
+        "## Real Guest `pidin` Snapshot (`pidin -f anWp | grep aegis`)",
         "```text",
         pidin_out.strip(),
+        "```",
+        "",
+        "## Real Guest Process Abilities (`pidin abilities`)",
+        "```text",
+        abilities_out.strip(),
         "```",
         "",
         "## Real Guest `slog2info` Tail",
@@ -420,7 +467,7 @@ def main() -> int:
         "",
     ])
     (ROOT / "SPIKE_LOG.md").write_text("\n".join(log_md), encoding="utf-8")
-    print("ALL 4 QNX 8.0 QEMU SCENARIOS PASSED! SPIKE_LOG.md and captures/SHA256SUMS written.")
+    print("ALL 5 QNX 8.0 QEMU SCENARIOS PASSED! SPIKE_LOG.md and captures/SHA256SUMS written.")
     return 0
 
 

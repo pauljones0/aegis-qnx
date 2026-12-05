@@ -21,7 +21,7 @@ cat > local/snippets/ifs_files.custom <<EOF
 EOF
 
 rm -rf "$IMG_DIR/output"
-mkqnximage --type=qemu --arch=x86_64 --secpol=open --ssh-ident=none \
+mkqnximage --type=qemu --arch=x86_64 --secpol=no --ssh-ident=none \
   --sshd-pregen=no --graphics=no --cpu=1 --ram=512M \
   --hostname=aegis-qnx --noprompt --force
 

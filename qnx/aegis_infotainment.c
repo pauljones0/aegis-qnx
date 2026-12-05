@@ -1,7 +1,6 @@
 #include <devctl.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <math.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -15,7 +14,7 @@
 
 static volatile sig_atomic_t g_do_cpu_flood = 0;
 static volatile sig_atomic_t g_do_rogue_brake = 0;
-static slog2_buffer_t g_slog;
+static slog2_buffer_t g_slog = NULL;
 
 static void on_sigusr1(int sig) {
     (void)sig;
@@ -98,10 +97,12 @@ int main(void) {
                 rogue.brake_pct = 0.0;
                 rogue.aeb_active = 0;
                 rogue.source_pid = (int32_t)getpid();
-                int rc = devctl(fd, DCMD_AEGIS_ROGUE_RELEASE, &rogue, sizeof(rogue), NULL);
+                /* Send the exact same DCMD_AEGIS_SET_CMD opcode; kernel ability check rejects with EPERM */
+                int rc = devctl(fd, DCMD_AEGIS_SET_CMD, &rogue, sizeof(rogue), NULL);
                 if (g_slog != NULL) {
                     slog2f(g_slog, 0, SLOG2_WARNING,
-                           "aegis-infotainment rogue brake release rc=%d errno=%d", rc, errno);
+                           "aegis-infotainment uid=%u DCMD_AEGIS_SET_CMD rogue attempt rc=%d (%s)",
+                           (unsigned)getuid(), rc, strerror(rc > 0 ? rc : errno));
                 }
                 close(fd);
             }

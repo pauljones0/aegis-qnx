@@ -51,29 +51,34 @@ enum {
 };
 
 static proc_entry_t g_procs[NUM_QNX_PROCS] = {
-    {"brake",        "/proc/boot/aegis-brake",        -1, 0, 0, 0, PRIO_BRAKE,        PRIO_BRAKE,        0, -1, 0, 0},
-    {"lidar",        "/proc/boot/aegis-lidar",        -1, 0, 0, 0, PRIO_LIDAR,        PRIO_LIDAR,        0, -1, 0, 0},
-    {"planner",      "/proc/boot/aegis-planner",      -1, 0, 0, 0, PRIO_PLANNER,      PRIO_PLANNER,      0, -1, 0, 0},
+    {"brake",        "/proc/boot/aegis-brake",        -1, 0, 0, 0, PRIO_BRAKE,        PRIO_BRAKE,        0, -1, AEGIS_BRAKE_UID,        AEGIS_BRAKE_GID},
+    {"lidar",        "/proc/boot/aegis-lidar",        -1, 0, 0, 0, PRIO_LIDAR,        PRIO_LIDAR,        0, -1, AEGIS_LIDAR_UID,        AEGIS_LIDAR_GID},
+    {"planner",      "/proc/boot/aegis-planner",      -1, 0, 0, 0, PRIO_PLANNER,      PRIO_PLANNER,      0, -1, AEGIS_PLANNER_UID,      AEGIS_PLANNER_GID},
     {"infotainment", "/proc/boot/aegis-infotainment", -1, 0, 0, 0, PRIO_INFOTAINMENT, PRIO_INFOTAINMENT, 0, -1, AEGIS_INFOTAINMENT_UID, AEGIS_INFOTAINMENT_GID},
 };
 
-static pid_t g_mono_pid = -1;
-static int   g_mono_alive = 0;
-static int   g_mono_last_sig = 0;
-static int   g_mono_in_fd = -1;
-static int   g_mono_out_fd = -1;
+static pid_t    g_mono_pid = -1;
+static int      g_mono_alive = 0;
+static int      g_mono_last_sig = 0;
+static int      g_mono_in_fd = -1;
+static int      g_mono_out_fd = -1;
+static uint32_t g_mono_pending_fault = MONO_FAULT_NONE;
 
-static int   g_lidar_fd = -1;
-static int   g_brake_fd = -1;
+static int      g_lidar_fd = -1;
+static int      g_brake_fd = -1;
 static uint32_t g_tick = 0;
 static uint32_t g_total_respawns = 0;
 static uint32_t g_prev_rogue_blocks = 0;
+static uint32_t g_prev_watchdog = 0;
+static int      g_respawn_window = 0;
+static int      g_brake_ability = -1;
+static int      g_in_reset = 0;
 static slog2_buffer_t g_slog = NULL;
 
 static int g_chid = -1;
 static int g_notify_id = -1;
 
-#define MAX_EVENTS 12
+#define MAX_EVENTS 16
 typedef struct {
     uint32_t tick;
     char msg[160];
@@ -119,9 +124,53 @@ static void init_slog(void) {
     }
 }
 
+static void configure_child_abilities(uid_t uid) {
+    unsigned prio_grant = PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_SUBRANGE |
+                          PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_PRIORITY;
+    int rc = 0;
+
+    if (uid == AEGIS_BRAKE_UID) {
+        rc = procmgr_ability(0,
+            PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_PATHSPACE,
+            PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_PUBLIC_CHANNEL,
+            PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_XPROCESS_ABLE,
+            prio_grant, (uint64_t)1, (uint64_t)25,
+            PROCMGR_AID_EOL);
+    } else if (uid == AEGIS_LIDAR_UID) {
+        rc = procmgr_ability(0,
+            PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_PATHSPACE,
+            PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_PUBLIC_CHANNEL,
+            prio_grant, (uint64_t)1, (uint64_t)25,
+            PROCMGR_AID_EOL);
+    } else {
+        rc = procmgr_ability(0,
+            prio_grant, (uint64_t)1, (uint64_t)25,
+            PROCMGR_AID_EOL);
+    }
+
+    if (rc == 0 && g_brake_ability >= 0) {
+        if (uid == AEGIS_PLANNER_UID) {
+            rc = procmgr_ability(0,
+                PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | (unsigned)g_brake_ability,
+                PROCMGR_ADN_NONROOT | PROCMGR_AOP_LOCK  | PROCMGR_AOP_INHERIT_YES | (unsigned)g_brake_ability,
+                PROCMGR_AID_EOL);
+        } else {
+            rc = procmgr_ability(0,
+                PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_INHERIT_YES | (unsigned)g_brake_ability,
+                PROCMGR_ADN_NONROOT | PROCMGR_AOP_LOCK  | PROCMGR_AOP_INHERIT_YES | (unsigned)g_brake_ability,
+                PROCMGR_AID_EOL);
+        }
+    }
+    if (rc != 0) {
+        fprintf(stderr, "procmgr_ability(uid=%u) rc=%d errno=%d (%s) able_id=%d\n",
+                (unsigned)uid, rc, errno, strerror(errno), g_brake_ability);
+    }
+}
+
 static pid_t spawn_simple(const char *bin, uid_t uid, gid_t gid) {
     pid_t pid = fork();
     if (pid == 0) {
+        configure_child_abilities(uid);
         if (gid != 0) setgid(gid);
         if (uid != 0) setuid(uid);
         char *const argv[] = {(char *)bin, NULL};
@@ -132,7 +181,7 @@ static pid_t spawn_simple(const char *bin, uid_t uid, gid_t gid) {
 }
 
 static void wait_for_path(const char *path) {
-    for (int i = 0; i < 100; i++) {
+    for (int i = 0; i < 120; i++) {
         if (access(path, F_OK) == 0) return;
         sleep_ms(5);
     }
@@ -159,9 +208,11 @@ static void start_qnx_proc(int idx, int is_respawn) {
             g_lidar_fd = open(AEGIS_LIDAR_PATH, O_RDWR);
         }
         if (is_respawn) {
-            push_event("RESPAWNED %s new_pid=%d (restart #%d)", p->name, (int)pid, p->restarts);
+            push_event("RESPAWNED %s new_pid=%d uid=%u (restart #%d)",
+                       p->name, (int)pid, (unsigned)p->uid, p->restarts);
         } else {
-            push_event("STARTED %s pid=%d prio=%d", p->name, (int)pid, p->prio);
+            push_event("STARTED %s pid=%d uid=%u prio=%d",
+                       p->name, (int)pid, (unsigned)p->uid, p->prio);
         }
     }
 }
@@ -179,6 +230,9 @@ static void start_mono(void) {
 
     pid_t pid = fork();
     if (pid == 0) {
+        configure_child_abilities(AEGIS_MONO_UID);
+        setgid(AEGIS_MONO_GID);
+        setuid(AEGIS_MONO_UID);
         dup2(p2c[0], STDIN_FILENO);
         dup2(c2p[1], STDOUT_FILENO);
         close(p2c[0]); close(p2c[1]);
@@ -194,7 +248,8 @@ static void start_mono(void) {
     g_mono_pid = pid;
     g_mono_alive = 1;
     g_mono_last_sig = 0;
-    push_event("STARTED mono pid=%d prio=%d", (int)pid, PRIO_MONO);
+    g_mono_pending_fault = MONO_FAULT_NONE;
+    push_event("STARTED mono pid=%d uid=%u prio=%d", (int)pid, AEGIS_MONO_UID, PRIO_MONO);
 }
 
 static void query_tid_status(pid_t pid, int *prio, int *real_prio, int *state) {
@@ -225,13 +280,13 @@ static const char *state_name(int alive, int st) {
     }
 }
 
-static void drain_pulses_and_reap(void) {
+static void drain_pulses_and_reap(int allow_respawn) {
     if (g_chid >= 0) {
         struct _pulse pulse;
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 16; i++) {
             TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, NULL, NULL);
             if (MsgReceivePulse(g_chid, &pulse, sizeof(pulse), NULL) == -1) break;
-            if (pulse.code == PULSE_PROC_DEATH && g_slog != NULL) {
+            if (!g_in_reset && pulse.code == PULSE_PROC_DEATH && g_slog != NULL) {
                 slog2f(g_slog, 0, SLOG2_INFO,
                        "PROCMGR_EVENT_PROCESS_DEATH pulse received (value=%d)",
                        pulse.value.sival_int);
@@ -246,26 +301,30 @@ static void drain_pulses_and_reap(void) {
         if (dead == g_mono_pid) {
             g_mono_alive = 0;
             g_mono_last_sig = sig;
-            push_event("CRASH mono pid=%d signal=%d (single-process control lost)", (int)dead, sig);
+            if (!g_in_reset) {
+                push_event("CRASH mono pid=%d signal=%d (single-process control lost)", (int)dead, sig);
+            }
             continue;
         }
         for (int i = 0; i < NUM_QNX_PROCS; i++) {
             if (g_procs[i].pid == dead) {
                 g_procs[i].alive = 0;
                 g_procs[i].last_signal = sig;
-                /* Hold brief 3-tick window so HUD + brake watchdog hold are unmistakably observable,
-                   then respawn cleanly with a new PID. */
-                g_procs[i].respawn_at_tick = (int)g_tick + 3;
+                g_procs[i].respawn_at_tick = (int)g_tick + g_respawn_window;
                 if (i == IDX_LIDAR && g_lidar_fd >= 0) {
                     close(g_lidar_fd);
                     g_lidar_fd = -1;
                 }
-                push_event("FAULT %s pid=%d signal=%d — isolated (other servers unaffected)",
-                           g_procs[i].name, (int)dead, sig);
+                if (!g_in_reset) {
+                    push_event("FAULT %s pid=%d signal=%d — isolated (other servers unaffected)",
+                               g_procs[i].name, (int)dead, sig);
+                }
                 break;
             }
         }
     }
+
+    if (!allow_respawn || g_in_reset) return;
 
     for (int i = 0; i < NUM_QNX_PROCS; i++) {
         if (!g_procs[i].alive && g_procs[i].respawn_at_tick >= 0 &&
@@ -307,26 +366,40 @@ static void handle_chaos(const char *line) {
         if (g_procs[IDX_PLANNER].alive) kill(g_procs[IDX_PLANNER].pid, SIGUSR1);
         if (g_mono_alive) kill(g_mono_pid, SIGUSR1);
     } else if (strstr(line, "\"cpu_flood\"")) {
-        push_event("CHAOS INJECTED: CPU flood (prio %d infotainment)", PRIO_INFOTAINMENT);
+        push_event("CHAOS INJECTED: CPU flood (prio %d infotainment & mono worker)", PRIO_INFOTAINMENT);
         if (g_procs[IDX_INFOTAINMENT].alive) kill(g_procs[IDX_INFOTAINMENT].pid, SIGUSR1);
+        g_mono_pending_fault |= MONO_FAULT_CPU_FLOOD;
     } else if (strstr(line, "\"rogue_brake\"")) {
-        push_event("CHAOS INJECTED: Rogue brake release from uid=%d & mono plugin", AEGIS_INFOTAINMENT_UID);
+        push_event("CHAOS INJECTED: Rogue DCMD_AEGIS_SET_CMD from uid=%u & mono thread",
+                   AEGIS_INFOTAINMENT_UID);
         if (g_procs[IDX_INFOTAINMENT].alive) kill(g_procs[IDX_INFOTAINMENT].pid, SIGUSR2);
-        if (g_mono_alive) kill(g_mono_pid, SIGUSR2);
+        g_mono_pending_fault |= MONO_FAULT_ROGUE_BRAKE;
         sleep_ms(12);
+    } else if (strstr(line, "\"chaos_storm\"")) {
+        push_event("CHAOS STORM INJECTED: CPU flood + UID-200 rogue SET_CMD + SIGKILL lidar & mono");
+        if (g_procs[IDX_INFOTAINMENT].alive) {
+            kill(g_procs[IDX_INFOTAINMENT].pid, SIGUSR2);
+            sleep_ms(12);
+            kill(g_procs[IDX_INFOTAINMENT].pid, SIGUSR1);
+        }
+        if (g_procs[IDX_LIDAR].alive) kill(g_procs[IDX_LIDAR].pid, SIGKILL);
+        g_mono_pending_fault |= (MONO_FAULT_CPU_FLOOD | MONO_FAULT_ROGUE_BRAKE);
+        if (g_mono_alive) kill(g_mono_pid, SIGKILL);
     }
-    sleep_ms(6);
-    drain_pulses_and_reap();
 }
 
 static void handle_reset(void) {
     static const int k_base_prios[NUM_QNX_PROCS] = {
         PRIO_BRAKE, PRIO_LIDAR, PRIO_PLANNER, PRIO_INFOTAINMENT
     };
+    g_in_reset = 1;
     g_tick = 0;
     g_total_respawns = 0;
     g_prev_rogue_blocks = 0;
+    g_prev_watchdog = 0;
     g_event_count = 0;
+    g_mono_pending_fault = MONO_FAULT_NONE;
+
     for (int i = 0; i < NUM_QNX_PROCS; i++) {
         if (g_procs[i].alive && g_procs[i].pid > 0) {
             kill(g_procs[i].pid, SIGKILL);
@@ -343,32 +416,47 @@ static void handle_reset(void) {
     if (g_lidar_fd >= 0) { close(g_lidar_fd); g_lidar_fd = -1; }
     if (g_brake_fd >= 0) { close(g_brake_fd); g_brake_fd = -1; }
 
+    drain_pulses_and_reap(0);
+    g_in_reset = 0;
+
     start_qnx_proc(IDX_BRAKE, 0);
     start_qnx_proc(IDX_LIDAR, 0);
     start_qnx_proc(IDX_PLANNER, 0);
     start_qnx_proc(IDX_INFOTAINMENT, 0);
     start_mono();
-    push_event("RESET COMPLETE — Monolithic and QNX Microkernel lanes armed");
+    push_event("RESET COMPLETE — QNX least-privilege pipeline & Monolithic baseline armed");
 }
 
 static void handle_step(const char *line, int reply_fd) {
-    aegis_scan_t scan;
-    memset(&scan, 0, sizeof(scan));
-    parse_uint(line, "tick", &scan.tick);
-    parse_uint(line, "hazard", &scan.hazard_active);
-    parse_double(line, "ego_speed", &scan.ego_speed_mps);
-    parse_double(line, "obstacle_dist", &scan.obstacle_dist_m);
-    parse_double(line, "obstacle_rel", &scan.obstacle_rel_mps);
-    parse_double(line, "lane_offset", &scan.lane_offset_m);
-    g_tick = scan.tick;
+    aegis_scan_t qnx_scan;
+    memset(&qnx_scan, 0, sizeof(qnx_scan));
+    parse_uint(line, "tick", &qnx_scan.tick);
+    parse_uint(line, "hazard", &qnx_scan.hazard_active);
+    parse_double(line, "ego_speed", &qnx_scan.ego_speed_mps);
+    parse_double(line, "obstacle_dist", &qnx_scan.obstacle_dist_m);
+    parse_double(line, "obstacle_rel", &qnx_scan.obstacle_rel_mps);
+    parse_double(line, "lane_offset", &qnx_scan.lane_offset_m);
 
-    drain_pulses_and_reap();
+    /* Independent world observation for Monolithic lane (identical before divergence) */
+    aegis_scan_t mono_scan = qnx_scan;
+    double m_speed = mono_scan.ego_speed_mps;
+    double m_dist = mono_scan.obstacle_dist_m;
+    if (parse_double(line, "mono_speed", &m_speed)) mono_scan.ego_speed_mps = m_speed;
+    if (parse_double(line, "mono_dist", &m_dist)) mono_scan.obstacle_dist_m = m_dist;
 
-    /* 1. Step Monolithic baseline */
+    g_tick = qnx_scan.tick;
+
+    /* 1. Step Monolithic baseline with its own scan */
     aegis_cmd_t mono_cmd;
     memset(&mono_cmd, 0, sizeof(mono_cmd));
     if (g_mono_alive && g_mono_in_fd >= 0 && g_mono_out_fd >= 0) {
-        if (write(g_mono_in_fd, &scan, sizeof(scan)) != (ssize_t)sizeof(scan)) {
+        aegis_mono_req_t req;
+        memset(&req, 0, sizeof(req));
+        req.scan = mono_scan;
+        req.fault_cmd = g_mono_pending_fault;
+        g_mono_pending_fault = MONO_FAULT_NONE;
+
+        if (write(g_mono_in_fd, &req, sizeof(req)) != (ssize_t)sizeof(req)) {
             g_mono_alive = 0;
         } else {
             for (int tries = 0; tries < 8; tries++) {
@@ -380,23 +468,22 @@ static void handle_step(const char *line, int reply_fd) {
                         memset(&mono_cmd, 0, sizeof(mono_cmd));
                         break;
                     }
-                    if (tmp.tick == scan.tick) {
+                    if (tmp.tick == mono_scan.tick) {
                         mono_cmd = tmp;
                         break;
                     }
                 } else {
-                    drain_pulses_and_reap();
                     break;
                 }
             }
         }
     }
 
-    /* 2. Step QNX Microkernel pipeline via /dev/aegis/lidar -> planner -> /dev/aegis/actuator */
+    /* 2. Step QNX Microkernel pipeline via blocking event-driven IPC */
     if (g_procs[IDX_LIDAR].alive) {
         if (g_lidar_fd < 0) g_lidar_fd = open(AEGIS_LIDAR_PATH, O_RDWR);
         if (g_lidar_fd >= 0) {
-            if (devctl(g_lidar_fd, DCMD_AEGIS_SET_SCAN, &scan, sizeof(scan), NULL) != EOK) {
+            if (devctl(g_lidar_fd, DCMD_AEGIS_SET_SCAN, &qnx_scan, sizeof(qnx_scan), NULL) != EOK) {
                 close(g_lidar_fd);
                 g_lidar_fd = -1;
             }
@@ -405,27 +492,34 @@ static void handle_step(const char *line, int reply_fd) {
 
     aegis_actuator_status_t st;
     memset(&st, 0, sizeof(st));
-    for (int wait_iter = 0; wait_iter < 6; wait_iter++) {
-        sleep_ms(3);
-        if (g_brake_fd < 0) g_brake_fd = open(AEGIS_ACTUATOR_PATH, O_RDWR);
-        if (g_brake_fd >= 0) {
-            st.current_tick = scan.tick;
-            st.hazard_active = scan.hazard_active;
-            if (devctl(g_brake_fd, DCMD_AEGIS_GET_STATUS, &st, sizeof(st), NULL) == EOK) {
-                if (st.last_cmd_tick == scan.tick) break;
-            } else {
-                close(g_brake_fd);
-                g_brake_fd = -1;
-            }
+    if (g_brake_fd < 0) g_brake_fd = open(AEGIS_ACTUATOR_PATH, O_RDWR);
+    if (g_brake_fd >= 0) {
+        st.current_tick = qnx_scan.tick;
+        st.hazard_active = qnx_scan.hazard_active;
+        if (devctl(g_brake_fd, DCMD_AEGIS_WAIT_STATUS, &st, sizeof(st), NULL) != EOK) {
+            close(g_brake_fd);
+            g_brake_fd = -1;
         }
     }
 
-    /* Refresh real DCMD_PROC_TIDSTATUS kernel metrics */
+    if (st.watchdog_tripped && !g_prev_watchdog) {
+        push_event("WATCHDOG AEB HOLD tripped tick=%u last_cmd_tick=%u (brake=100%%)",
+                   qnx_scan.tick, st.last_cmd_tick);
+    } else if (!st.watchdog_tripped && g_prev_watchdog) {
+        push_event("WATCHDOG CLEARED — planner/lidar IPC loop restored tick=%u", qnx_scan.tick);
+    }
+    g_prev_watchdog = st.watchdog_tripped;
+
+    /* Reap death notifications & spawn recovery after actuator status commit */
+    drain_pulses_and_reap(1);
+
     if (st.rogue_blocks > g_prev_rogue_blocks) {
-        push_event("EPERM BLOCKED rogue brake release from uid=%d (total_blocks=%u)",
-                   AEGIS_INFOTAINMENT_UID, st.rogue_blocks);
+        push_event("EPERM kernel ability '%s' denied pid=%d uid=%u (blocks=%u)",
+                   AEGIS_ABILITY_BRAKE_WRITE, (int)st.ability_denied_pid,
+                   (unsigned)st.ability_denied_uid, st.rogue_blocks);
         g_prev_rogue_blocks = st.rogue_blocks;
     }
+
     int mono_prio = PRIO_MONO, mono_rprio = PRIO_MONO, mono_state = 0;
     if (g_mono_alive) query_tid_status(g_mono_pid, &mono_prio, &mono_rprio, &mono_state);
     for (int i = 0; i < NUM_QNX_PROCS; i++) {
@@ -438,25 +532,26 @@ static void handle_step(const char *line, int reply_fd) {
     int pos = 0;
     pos += snprintf(out + pos, sizeof(out) - (size_t)pos,
         "{\"tick\":%u,"
-        "\"mono\":{\"alive\":%s,\"pid\":%d,\"last_signal\":%d,\"brake_pct\":%.1f,"
+        "\"mono\":{\"alive\":%s,\"pid\":%d,\"uid\":%u,\"last_signal\":%d,\"brake_pct\":%.1f,"
         "\"steer_rad\":%.4f,\"aeb_active\":%s,\"prio\":%d,\"state\":\"%s\"},"
         "\"qnx\":{\"brake_pct\":%.1f,\"steer_rad\":%.4f,\"aeb_active\":%s,"
         "\"watchdog_tripped\":%s,\"rogue_blocks\":%u,\"respawn_count\":%u,\"last_cmd_tick\":%u,"
-        "\"procs\":{",
-        scan.tick,
-        g_mono_alive ? "true" : "false", (int)g_mono_pid, g_mono_last_sig,
+        "\"ability\":\"%s\",\"procs\":{",
+        qnx_scan.tick,
+        g_mono_alive ? "true" : "false", (int)g_mono_pid, AEGIS_MONO_UID, g_mono_last_sig,
         mono_cmd.brake_pct, mono_cmd.steer_rad, mono_cmd.aeb_active ? "true" : "false",
         mono_prio, state_name(g_mono_alive, mono_state),
         st.brake_pct, st.steer_rad, st.aeb_active ? "true" : "false",
-        st.watchdog_tripped ? "true" : "false", st.rogue_blocks, g_total_respawns, st.last_cmd_tick);
+        st.watchdog_tripped ? "true" : "false", st.rogue_blocks, g_total_respawns, st.last_cmd_tick,
+        AEGIS_ABILITY_BRAKE_WRITE);
 
     for (int i = 0; i < NUM_QNX_PROCS; i++) {
         proc_entry_t *p = &g_procs[i];
         pos += snprintf(out + pos, sizeof(out) - (size_t)pos,
-            "%s\"%s\":{\"alive\":%s,\"pid\":%d,\"prio\":%d,\"real_prio\":%d,"
+            "%s\"%s\":{\"alive\":%s,\"pid\":%d,\"uid\":%u,\"prio\":%d,\"real_prio\":%d,"
             "\"state\":\"%s\",\"restarts\":%d,\"last_signal\":%d}",
             i > 0 ? "," : "",
-            p->name, p->alive ? "true" : "false", (int)p->pid,
+            p->name, p->alive ? "true" : "false", (int)p->pid, (unsigned)p->uid,
             p->prio, p->real_prio, state_name(p->alive, p->state),
             p->restarts, p->last_signal);
     }
@@ -541,10 +636,13 @@ int main(int argc, char *argv[]) {
             tcp_port = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--serial") == 0 && i + 1 < argc) {
             serial_dev = argv[++i];
+        } else if (strcmp(argv[i], "--respawn-window") == 0 && i + 1 < argc) {
+            g_respawn_window = atoi(argv[++i]);
+            if (g_respawn_window < 0) g_respawn_window = 0;
         }
     }
     if (tcp_port <= 0 && serial_dev == NULL) {
-        fprintf(stderr, "Usage: %s --port PORT | --serial /dev/ser2\n", argv[0]);
+        fprintf(stderr, "Usage: %s --port PORT | --serial /dev/ser2 [--respawn-window N]\n", argv[0]);
         return EXIT_FAILURE;
     }
 
@@ -556,6 +654,15 @@ int main(int argc, char *argv[]) {
     sched_setparam(0, &sp);
 
     init_slog();
+
+    g_brake_ability = procmgr_ability_create(AEGIS_ABILITY_BRAKE_WRITE, PROCMGR_ADN_ROOT);
+    if (g_brake_ability < 0) {
+        g_brake_ability = procmgr_ability_lookup(AEGIS_ABILITY_BRAKE_WRITE);
+    }
+    if (g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_INFO, "Registered custom QNX ability '%s' id=%d",
+               AEGIS_ABILITY_BRAKE_WRITE, g_brake_ability);
+    }
 
     g_chid = ChannelCreate(_NTO_CHF_PRIVATE);
     if (g_chid >= 0) {
@@ -576,7 +683,8 @@ int main(int argc, char *argv[]) {
             perror("open serial");
             return EXIT_FAILURE;
         }
-        printf("AEGIS_GUARDIAN_READY transport=serial dev=%s pid=%d\n", serial_dev, (int)getpid());
+        printf("AEGIS_GUARDIAN_READY transport=serial dev=%s pid=%d ability=%d\n",
+               serial_dev, (int)getpid(), g_brake_ability);
         fflush(stdout);
         serve_stream(sfd);
         close(sfd);
@@ -600,7 +708,8 @@ int main(int argc, char *argv[]) {
         close(srv);
         return EXIT_FAILURE;
     }
-    printf("AEGIS_GUARDIAN_READY transport=tcp port=%d pid=%d\n", tcp_port, (int)getpid());
+    printf("AEGIS_GUARDIAN_READY transport=tcp port=%d pid=%d ability=%d\n",
+           tcp_port, (int)getpid(), g_brake_ability);
     fflush(stdout);
     for (;;) {
         int cli = accept(srv, NULL, NULL);
