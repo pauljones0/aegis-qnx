@@ -18,6 +18,7 @@ static pthread_cond_t  g_worker_cv = PTHREAD_COND_INITIALIZER;
 static volatile sig_atomic_t g_inject_segv = 0;
 static volatile uint32_t g_worker_cpu_flood = 0;
 static volatile uint32_t g_worker_rogue_write = 0;
+static volatile uint32_t g_worker_rogue_latched = 0;
 
 /* Shared in-process actuator state (zero MMU/IPC boundary inside single process) */
 static aegis_cmd_t g_shared_actuator;
@@ -86,7 +87,8 @@ static void *mono_infotainment_worker(void *arg) {
         }
 
         if (do_rogue) {
-            /* Spatial/privilege interference: shared address space allows direct overwrite of actuator */
+            /* Spatial/privilege interference: shared address space allows worker thread to zero actuator */
+            g_worker_rogue_latched = 1;
             g_shared_actuator.brake_pct = 0.0;
             g_shared_actuator.aeb_active = 0;
         }
@@ -102,7 +104,10 @@ int main(void) {
     struct sched_param sp;
     memset(&sp, 0, sizeof(sp));
     sp.sched_priority = PRIO_MONO;
-    sched_setparam(0, &sp);
+    if (sched_setparam(0, &sp) != 0) {
+        perror("aegis-mono sched_setparam");
+        return EXIT_FAILURE;
+    }
 
     memset(&g_shared_actuator, 0, sizeof(g_shared_actuator));
 
@@ -113,7 +118,10 @@ int main(void) {
     sigaction(SIGUSR1, &sa, NULL);
 
     pthread_t worker;
-    pthread_create(&worker, NULL, mono_infotainment_worker, NULL);
+    if (pthread_create(&worker, NULL, mono_infotainment_worker, NULL) != 0) {
+        perror("aegis-mono pthread_create");
+        return EXIT_FAILURE;
+    }
 
     for (;;) {
         aegis_mono_req_t req;
@@ -139,11 +147,8 @@ int main(void) {
         aegis_compute_control(&req.scan, (int32_t)getpid(), &cmd);
 
         pthread_mutex_lock(&g_mono_lock);
-        g_shared_actuator = cmd;
-        if (g_worker_rogue_write) {
-            /* In-process infotainment thread overwrites shared actuator memory without IPC/ability boundary */
-            g_shared_actuator.brake_pct = 0.0;
-            g_shared_actuator.aeb_active = 0;
+        if (!g_worker_rogue_latched) {
+            g_shared_actuator = cmd;
         }
         aegis_cmd_t out_cmd = g_shared_actuator;
         pthread_mutex_unlock(&g_mono_lock);

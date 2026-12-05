@@ -1,7 +1,7 @@
-# Design Tokens — AegisQNX (FSD v15 × Safety-Critical Telemetry Cockpit)
+# Design Tokens — AegisQNX (FSD-Style Vector Safety Cockpit)
 
 ## Aesthetic Statement
-Industrial safety-critical dark telemetry meets Tesla FSD v15 vector perception: razor-sharp dark slate canvases with glowing cyan-teal drive corridors, high-contrast amber recovery states, and unmistakable crimson fault alerts. Signature visual detail: synchronized split-screen 3D vector roadbeds where each vehicle mirrors live QNX kernel process pills (`PID · Prio · State`) hovering cleanly beside the chassis.
+Industrial safety-critical dark telemetry meets production ADAS vector perception: razor-sharp dark slate canvases with glowing cyan-teal drive corridors, glowing 480-point 3D LiDAR point clouds, high-contrast amber recovery states, and unmistakable crimson fault alerts. Signature visual detail: synchronized split-screen 3D vector roadbeds paired with live IPC packet flow strips and QNX kernel process telemetry (`PID · UID · Prio · State`) docked cleanly below.
 
 ## Color System
 - Background (`--bg-canvas`): `#070B10`

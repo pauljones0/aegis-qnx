@@ -14,18 +14,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cp --reflink=auto "$IMG_OUT/"{ifs.bin,disk-qemu,disk-qemu.vmdk} "$COPY_DIR/"
+cp "$IMG_OUT/"{ifs.bin,disk-qemu,disk-qemu.vmdk} "$COPY_DIR/"
 
-QEMU_ARGS=()
-if command -v qemu-system-x86_64 >/dev/null 2>&1; then
+if [[ -z "${AEGIS_QEMU_RUNTIME_DIR:-}" && -f "$ROOT/.run/qemu.env" ]]; then
+  # shellcheck disable=SC1091
+  source "$ROOT/.run/qemu.env"
+fi
+
+if [[ -n "${AEGIS_QEMU_BIN:-}" ]]; then
+  QEMU_CMD=("$AEGIS_QEMU_BIN")
+elif command -v qemu-system-x86_64 >/dev/null 2>&1; then
   QEMU_CMD=(qemu-system-x86_64)
-else
-  RT="$HOME/omarchy-migration-2026-11-30/verification/qnx-runtime-check"
-  LOADER="$(cat "$RT/loader.path")"
+elif [[ -n "${AEGIS_QEMU_RUNTIME_DIR:-}" && -f "$AEGIS_QEMU_RUNTIME_DIR/loader.path" ]]; then
+  LOADER="$(cat "$AEGIS_QEMU_RUNTIME_DIR/loader.path")"
   QEMU_CMD=(
-    "$LOADER" --library-path "$RT/toolchain/usr/lib:$RT/toolchain/lib64"
-    "$RT/toolchain/usr/bin/qemu-system-x86_64" -L "$RT/toolchain/usr/share/qemu"
+    "$LOADER" --library-path "$AEGIS_QEMU_RUNTIME_DIR/toolchain/usr/lib:$AEGIS_QEMU_RUNTIME_DIR/toolchain/lib64"
+    "$AEGIS_QEMU_RUNTIME_DIR/toolchain/usr/bin/qemu-system-x86_64" -L "$AEGIS_QEMU_RUNTIME_DIR/toolchain/usr/share/qemu"
   )
+else
+  echo "qemu-system-x86_64 not found in PATH; install QEMU x86-64, set AEGIS_QEMU_BIN, or use Option A Verified Replay (npm start)." >&2
+  exit 1
 fi
 
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then

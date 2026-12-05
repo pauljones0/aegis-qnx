@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "description": "AegisQNX — QNX 8.0 Microkernel vs. Monolithic ADAS Fault-Isolation Cockpit",
   "scripts": {
     "sync:data": "mkdir -p client/public/data && cp captures/*.jsonl captures/SHA256SUMS SPIKE_LOG.md client/public/data/",

@@ -177,25 +177,40 @@ async function loadEvidence() {
     const match = sub.match(/```text\r?\n([\s\S]*?)```/);
     return match ? match[1].trim() : '';
   };
+  const checksums = await Promise.all(
+    Array.from(shaMap.entries()).map(async ([file, expectedSha]) => {
+      try {
+        const buf = await fsp.readFile(path.join(CAPTURES_DIR, file));
+        const actualSha = createHash('sha256').update(buf).digest('hex').toLowerCase();
+        return {
+          file,
+          sha256: expectedSha,
+          verified: actualSha === expectedSha,
+        };
+      } catch {
+        return { file, sha256: expectedSha, verified: false };
+      }
+    }),
+  );
   return {
     uname: extractFence('## Guest Environment & Serial Devices'),
     pidin: extractFence('## Real Guest `pidin` Snapshot'),
     abilities: extractFence('## Real Guest Process Abilities'),
     slog2info: extractFence('## Real Guest `slog2info` Tail'),
-    checksums: Array.from(shaMap.entries()).map(([file, sha256]) => ({ file, sha256 })),
+    checksums,
     rawMarkdown,
   };
 }
 
 const QNX_API_INVENTORY = [
-  { api: 'procmgr_ability_create / procmgr_ability', role: 'Registers custom kernel ability aegis/brake_write & grants least-privilege capabilities per UID', file: 'qnx/aegis_guardian.c' },
-  { api: 'iofunc_client_info_able + iofunc_client_info_ext_free', role: 'Kernel-verified client ability inspection enforcing EPERM on DCMD_AEGIS_SET_CMD', file: 'qnx/aegis_brake.c' },
-  { api: '_RESMGR_NOREPLY + MsgReply + unblock/close_ocb', role: 'Event-driven blocking IPC without polling loops across LiDAR & Brake resource managers', file: 'qnx/aegis_lidar.c' },
-  { api: 'pulse_attach + message_connect + timer_create', role: 'Deterministic 35ms kernel timer pulse Watchdog AEB hold on upstream planner/sensor stall', file: 'qnx/aegis_brake.c' },
-  { api: 'MsgRegisterEvent(&ev, SYSMGR_COID) + procmgr_event_notify_add', role: 'Registered PROCMGR_EVENT_PROCESS_DEATH pulse trigger for Guardian respawn', file: 'qnx/aegis_guardian.c' },
-  { api: 'DCMD_PROC_TIDSTATUS (/proc/<pid>/as)', role: 'Live Neutrino thread state and MsgSend priority-inheritance introspection', file: 'qnx/aegis_guardian.c' },
-  { api: 'slog2_register + slog2f', role: 'Kernel-backed structured safety & EPERM logging captured by slog2info', file: 'qnx/aegis_brake.c' },
-  { api: 'secpol_resmgr_attach', role: 'Resource manager attachment under QNX security policy APIs', file: 'qnx/aegis_brake.c' },
+  { api: 'procmgr_ability_create / procmgr_ability', role: 'Registers custom kernel abilities (aegis/brake_write, lidar_read/write, actuator_status) & locks per-UID prio caps (1-18/16/14/10)', file: 'qnx/aegis_guardian.c' },
+  { api: 'iofunc_client_info_able + iofunc_client_info_ext_free', role: 'Kernel-verified client ability inspection enforcing EPERM on DCMD_AEGIS_SET_CMD, WAIT_STATUS, & /dev/aegis/lidar', file: 'qnx/aegis_brake.c & aegis_lidar.c' },
+  { api: 'ChannelCreate(_NTO_CHF_FIXED_PRIORITY) + dispatch_create_channel', role: 'Pins safety servers at fixed priorities (18 > 16 > 14 > 10) immune to client-driven priority inversion', file: 'qnx/aegis_brake.c & aegis_lidar.c' },
+  { api: '_RESMGR_NOREPLY + MsgReply + unblock/close_ocb', role: 'Event-driven blocking IPC without polling loops across LiDAR & Brake resource managers', file: 'qnx/aegis_lidar.c & aegis_brake.c' },
+  { api: 'pulse_attach + message_connect + timer_create(CLOCK_MONOTONIC)', role: 'Deterministic 35ms CLOCK_MONOTONIC kernel pulse Watchdog driving 100% AEB hold on upstream stall', file: 'qnx/aegis_brake.c' },
+  { api: 'MsgRegisterEvent(&ev, SYSMGR_COID) + procmgr_event_notify_add', role: 'Updateable PROCMGR_EVENT_PROCESS_DEATH pulse trigger with dead PID payload for Guardian respawn', file: 'qnx/aegis_guardian.c' },
+  { api: 'DCMD_PROC_TIDSTATUS (/proc/<pid>/as)', role: 'Live Neutrino thread priority & scheduling state introspection (READY/RECEIVE/REPLY/SLEEP/MUTEX)', file: 'qnx/aegis_guardian.c' },
+  { api: 'slog2_register + slog2f + secpol_resmgr_attach', role: 'Kernel-backed structured safety/EPERM audit logs and security-policy resmgr attachment on /dev/aegis/actuator', file: 'qnx/aegis_brake.c & aegis_guardian.c' },
 ];
 
 async function buildAuditBundle() {
@@ -399,7 +414,8 @@ class QemuManager {
 
     this.lastError = null;
     this.bootPromise = new Promise((resolve, reject) => {
-      const child = spawn('/usr/bin/python3', [QEMU_LIVE_SCRIPT, '--port', String(this.qnxPort)], {
+      const pyBin = resolvePythonBin();
+      const child = spawn(pyBin, [QEMU_LIVE_SCRIPT, '--port', String(this.qnxPort)], {
         cwd: ROOT,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -458,6 +474,14 @@ class QemuManager {
     }
     this.ready = false;
   }
+}
+
+function resolvePythonBin() {
+  if (process.env.PYTHON) return process.env.PYTHON;
+  for (const candidate of ['/usr/bin/python3', '/usr/local/bin/python3']) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return 'python3';
 }
 
 function sendJson(res, status, payload) {

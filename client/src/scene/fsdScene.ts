@@ -24,27 +24,61 @@ const POLE_COUNT = 10;
 const POLE_SPACING = 14.0;
 const LIDAR_POINTS = 480;
 
-function makeDistanceMarker(label: string): THREE.Mesh {
+function makeRadialPointTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
+  canvas.width = 64;
   canvas.height = 64;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.clearRect(0, 0, 256, 64);
+    const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+    grad.addColorStop(0.45, 'rgba(255, 255, 255, 0.85)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeBrakeBloomTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(64, 32, 4, 64, 32, 60);
+    grad.addColorStop(0, 'rgba(255, 65, 85, 0.95)');
+    grad.addColorStop(0.45, 'rgba(239, 68, 68, 0.45)');
+    grad.addColorStop(1, 'rgba(239, 68, 68, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 64);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeDistanceMarker(label: string): THREE.Mesh {
+  const canvas = document.createElement('canvas');
+  canvas.width = 192;
+  canvas.height = 56;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 192, 56);
     ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.moveTo(8, 32);
-    ctx.lineTo(86, 32);
-    ctx.moveTo(170, 32);
-    ctx.lineTo(248, 32);
+    ctx.moveTo(6, 28);
+    ctx.lineTo(52, 28);
     ctx.stroke();
 
-    ctx.fillStyle = 'rgba(148, 210, 255, 0.85)';
+    ctx.fillStyle = 'rgba(186, 230, 253, 0.9)';
     ctx.font = '700 26px monospace';
-    ctx.textAlign = 'center';
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, 128, 32);
+    ctx.fillText(label, 62, 28);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;
@@ -52,10 +86,11 @@ function makeDistanceMarker(label: string): THREE.Mesh {
     map: tex,
     transparent: true,
     depthWrite: false,
-    opacity: 0.72,
+    opacity: 0.78,
   });
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(3.5, 0.9), mat);
-  mesh.rotation.x = -Math.PI / 2;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 0.52), mat);
+  /* Camera at (0, 4.45, -7.4) looks toward +Z: +X is screen-left, +Z is screen-up */
+  mesh.rotation.set(-Math.PI / 2, 0, Math.PI);
   return mesh;
 }
 
@@ -170,6 +205,7 @@ export class FsdLaneWorld {
   private readonly ambientCars: Array<{ mesh: THREE.Group; laneX: number; baseZ: number; relSpeed: number }> = [];
   private lidarAngle = 0;
   private prevRespawns = 0;
+  private prevTick = 0;
   private respawnFlash = 0;
   private crashShake = 0;
   private prevCollided = false;
@@ -215,10 +251,10 @@ export class FsdLaneWorld {
       this.scene.add(rail);
     }
 
-    // Canvas-textured 10m / 20m / 30m distance markers
+    // Canvas-textured 10m / 20m / 30m distance markers flanking drive corridor upright
     for (const d of [10, 20, 30]) {
-      const marker = makeDistanceMarker(`${d}M`);
-      marker.position.set(0, 0.012, 2.25 + d * 0.72);
+      const marker = makeDistanceMarker(`${d}m`);
+      marker.position.set(1.75, 0.036, 2.48 + d * 0.72);
       this.scene.add(marker);
     }
 
@@ -286,7 +322,7 @@ export class FsdLaneWorld {
     this.scene.add(new THREE.Line(this.railLeftGeo, this.railMat));
     this.scene.add(new THREE.Line(this.railRightGeo, this.railMat));
 
-    // Sculpted Tesla-style fastback Ego Sedan (length -2.2 .. +2.25 along Z)
+    // Sculpted aerodynamic fastback Ego Sedan (length -2.2 .. +2.25 along Z)
     const accentWire = isQnx ? 0x00e5c8 : 0x94a3b8;
     const sedanProfile: Array<[number, number]> = [
       [-2.18, 0.24],
@@ -361,12 +397,14 @@ export class FsdLaneWorld {
     this.egoGroup.add(brakeBar);
 
     this.brakeGlowMat = new THREE.MeshBasicMaterial({
-      color: 0xef4444,
+      color: 0xffffff,
+      map: makeBrakeBloomTexture(),
       transparent: true,
       opacity: 0,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
     });
-    const brakeGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 0.78), this.brakeGlowMat);
+    const brakeGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.7, 0.96), this.brakeGlowMat);
     brakeGlow.position.set(0, 0.66, -2.26);
     brakeGlow.rotation.y = Math.PI;
     this.egoGroup.add(brakeGlow);
@@ -417,10 +455,12 @@ export class FsdLaneWorld {
       this.lidarCloudPoints = new THREE.Points(
         this.lidarCloudGeo,
         new THREE.PointsMaterial({
-          size: 0.22,
+          size: 0.34,
+          map: makeRadialPointTexture(),
           vertexColors: true,
           transparent: true,
-          opacity: 0.9,
+          alphaTest: 0.04,
+          opacity: 0.94,
           depthWrite: false,
         }),
       );
@@ -429,9 +469,9 @@ export class FsdLaneWorld {
 
     this.scene.add(this.egoGroup);
 
-    // Sculpted Cut-In Hazard SUV + Corner Perception Cage
+    // Sculpted Cut-In Hazard SUV + Greenhouse Canopy + Perception Cage
     const suvProfile: Array<[number, number]> = [
-      [-2.2, 0.28],
+      [-2.18, 0.28],
       [2.16, 0.26],
       [2.26, 0.65],
       [1.86, 0.96],
@@ -440,8 +480,16 @@ export class FsdLaneWorld {
       [-1.78, 1.62],
       [-2.18, 1.02],
     ];
-    const suv = buildExtrudedProfile(suvProfile, 2.0, 0x291e19, 0xf59e0b, 0.8);
+    const suv = buildExtrudedProfile(suvProfile, 2.0, 0x2d211b, 0xf59e0b, 0.85);
     this.hazardGroup.add(suv.group);
+    const suvGlassProfile: Array<[number, number]> = [
+      [-1.66, 1.05],
+      [0.98, 1.01],
+      [0.44, 1.59],
+      [-1.68, 1.59],
+    ];
+    const suvGlass = buildExtrudedProfile(suvGlassProfile, 1.72, 0x090e16, 0xfbbf24, 0.45);
+    this.hazardGroup.add(suvGlass.group);
     addWheels(
       this.hazardGroup,
       [
@@ -453,11 +501,18 @@ export class FsdLaneWorld {
       0xf59e0b,
     );
 
-    const cageGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(2.36, 1.82, 4.86));
+    const cageGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(2.36, 1.82, 4.46));
     this.hazardCageMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.86 });
     const cage = new THREE.LineSegments(cageGeo, this.hazardCageMat);
-    cage.position.set(0, 0.94, 0);
+    cage.position.set(0, 0.94, 0.05);
     this.hazardGroup.add(cage);
+
+    const tailLampMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+    const tailL = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.08), tailLampMat);
+    tailL.position.set(-0.68, 0.88, -2.21);
+    const tailR = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.08), tailLampMat);
+    tailR.position.set(0.68, 0.88, -2.21);
+    this.hazardGroup.add(tailL, tailR);
 
     this.hazardBlinkLeftMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
     this.hazardBlinkRightMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
@@ -575,7 +630,7 @@ export class FsdLaneWorld {
     brakePct: number,
     watchdogTripped: boolean,
   ): void {
-    const lengthZ = Math.max(2.2, Math.min(26.0, distM * 0.72 + 1.4));
+    const lengthZ = Math.max(0.4, Math.min(26.0, distM * 0.72 - 0.12));
     const widthHalf = 0.92;
     const posArr = (this.corridorGeo.getAttribute('position') as THREE.BufferAttribute).array as Float32Array;
     const leftArr = (this.railLeftGeo.getAttribute('position') as THREE.BufferAttribute).array as Float32Array;
@@ -644,54 +699,61 @@ export class FsdLaneWorld {
     this.egoGroup.rotation.x = egoPitch;
     this.egoGroup.rotation.y = state.steerRad * 0.35;
 
-    if (state.collided && !this.prevCollided) {
-      this.crashShake = 1.0;
+    const isSequential = this.prevTick > 0 && Math.abs(state.tick - this.prevTick) <= 2;
+    if (isSequential) {
+      if (state.collided && !this.prevCollided) {
+        this.crashShake = 1.0;
+      }
+      if (state.respawnCount > this.prevRespawns) {
+        this.respawnFlash = 1.0;
+      }
+      this.crashShake = Math.max(0, this.crashShake - dtSec * 1.9);
+      this.respawnFlash = Math.max(0, this.respawnFlash - dtSec * 1.4);
+    } else {
+      this.crashShake = 0;
+      this.respawnFlash = 0;
     }
     this.prevCollided = state.collided;
-    this.crashShake = Math.max(0, this.crashShake - dtSec * 1.9);
-
-    if (state.respawnCount > this.prevRespawns) {
-      this.respawnFlash = 1.0;
-    }
     this.prevRespawns = state.respawnCount;
-    this.respawnFlash = Math.max(0, this.respawnFlash - dtSec * 1.4);
+    this.prevTick = state.tick;
 
     if (state.collided || !state.alive) {
-      this.egoWireMat.color.setHex(0xef4444);
-      this.egoBodyMat.color.setHex(0x281317);
+      this.egoWireMat.color.setHex(0xf87171);
+      this.egoBodyMat.color.setHex(0x3a181e);
     } else if (state.watchdogTripped) {
       this.egoWireMat.color.setHex(0xf59e0b);
       this.egoBodyMat.color.setHex(0x1e293b);
     } else {
       this.egoWireMat.color.setHex(this.isQnx ? 0x00e5c8 : 0x94a3b8);
-      this.egoBodyMat.color.setHex(0x162232);
+      this.egoBodyMat.color.setHex(this.isQnx ? 0x162232 : 0x1c2b3d);
     }
 
     if (state.brakePct > 5) {
       this.brakeBarMat.color.setHex(0xff2e43);
-      this.brakeGlowMat.opacity = 0.28 + (state.brakePct / 100) * 0.58;
+      this.brakeGlowMat.opacity = 0.35 + (state.brakePct / 100) * 0.65;
     } else {
       this.brakeBarMat.color.setHex(0x7f1d1d);
       this.brakeGlowMat.opacity = 0;
     }
 
-    const cutInProgress = Math.max(0, Math.min(1, (state.tick - 12) / 6));
+    const cutInProgress = Math.max(0, Math.min(1, (state.tick - 14) / 8));
     const smoothMerge = cutInProgress * cutInProgress * (3 - 2 * cutInProgress);
-    const hazardX = state.hazard ? 0.0 : -3.7 * (1.0 - smoothMerge);
-    const hazardZ = 4.45 + state.obstacleDistM * 0.72;
+    const hazardX = -3.7 * (1.0 - smoothMerge);
+    const hazardZ = 4.68 + state.obstacleDistM * 0.72;
     this.hazardGroup.position.set(hazardX, 0, hazardZ);
 
-    // Cut-in trajectory prediction arc visible around lane-change phase (ticks 12..24)
-    if (state.tick >= 12 && state.tick <= 26) {
+    // Cut-in trajectory prediction arc visible around lane-change phase (ticks 14..30)
+    if (state.tick >= 14 && state.tick <= 30) {
       const arcPos = (this.cutInArcGeo.getAttribute('position') as THREE.BufferAttribute).array as Float32Array;
       for (let i = 0; i < 20; i += 1) {
         const u = i / 19;
-        arcPos[i * 3] = hazardX * (1 - u);
-        arcPos[i * 3 + 1] = 0.08;
-        arcPos[i * 3 + 2] = hazardZ - 2.3 - u * 4.5;
+        const mergeU = u * u * (3 - 2 * u);
+        arcPos[i * 3] = -3.6 * (1 - mergeU);
+        arcPos[i * 3 + 1] = 0.09;
+        arcPos[i * 3 + 2] = hazardZ - 4.8 + u * 4.4;
       }
       this.cutInArcGeo.attributes.position.needsUpdate = true;
-      this.cutInArcMat.opacity = 0.75;
+      this.cutInArcMat.opacity = state.tick <= 26 ? 0.84 : Math.max(0, 0.84 * (1 - (state.tick - 26) / 4));
     } else {
       this.cutInArcMat.opacity = 0;
     }
@@ -735,7 +797,7 @@ export class FsdLaneWorld {
     } else {
       this.crashRingMat.opacity = 0;
       if (state.hazard && state.speedMps <= 0.25 && state.obstacleDistM > 1.0) {
-        this.safeArcMesh.position.z = 2.25 + state.obstacleDistM * 0.36;
+        this.safeArcMesh.position.z = 2.42 + state.obstacleDistM * 0.36;
         this.safeArcMat.opacity = 0.74;
       } else {
         this.safeArcMat.opacity = 0;

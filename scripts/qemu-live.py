@@ -22,13 +22,25 @@ IMG_OUT = ROOT / ".run" / "image" / "output"
 PROMPT_RE = re.compile(rb"(?m)^# [ \t]*$")
 
 
-def qemu_command(serial_port: int) -> list[str]:
-    if shutil.which("qemu-system-x86_64"):
-        cmd = ["qemu-system-x86_64"]
-    else:
-        rt = Path.home() / "omarchy-migration-2026-11-30/verification/qnx-runtime-check"
-        loader = (rt / "loader.path").read_text().strip()
-        cmd = [
+def resolve_qemu_cmd() -> list[str]:
+    env_bin = os.environ.get("AEGIS_QEMU_BIN", "").strip()
+    if env_bin:
+        return [env_bin]
+    in_path = shutil.which("qemu-system-x86_64")
+    if in_path:
+        return [in_path]
+    rt_dir = os.environ.get("AEGIS_QEMU_RUNTIME_DIR", "").strip()
+    if not rt_dir:
+        env_file = ROOT / ".run" / "qemu.env"
+        if env_file.exists():
+            for line in env_file.read_text(encoding="utf-8").splitlines():
+                if line.startswith("AEGIS_QEMU_RUNTIME_DIR="):
+                    rt_dir = line.split("=", 1)[1].strip()
+                    break
+    if rt_dir:
+        rt = Path(rt_dir)
+        loader = (rt / "loader.path").read_text(encoding="utf-8").strip()
+        return [
             loader,
             "--library-path",
             f"{rt}/toolchain/usr/lib:{rt}/toolchain/lib64",
@@ -36,6 +48,14 @@ def qemu_command(serial_port: int) -> list[str]:
             "-L",
             str(rt / "toolchain/usr/share/qemu"),
         ]
+    raise RuntimeError(
+        "qemu-system-x86_64 not found in PATH; install QEMU x86-64, set AEGIS_QEMU_BIN, "
+        "or use Option A Verified Replay (npm start)"
+    )
+
+
+def qemu_command(serial_port: int) -> list[str]:
+    cmd = resolve_qemu_cmd()
     if os.access("/dev/kvm", os.R_OK | os.W_OK):
         cmd += ["-enable-kvm", "-cpu", "host"]
     else:
@@ -47,8 +67,6 @@ def qemu_command(serial_port: int) -> list[str]:
         "-serial", "stdio",
         "-chardev", f"socket,id=tele,host=127.0.0.1,port={serial_port},server=on,wait=off",
         "-device", "isa-serial,chardev=tele",
-        "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:9100-:9100",
-        "-device", "virtio-net-pci,netdev=n0",
         "-object", "rng-random,filename=/dev/urandom,id=rng0",
         "-device", "virtio-rng-pci,rng=rng0",
     ]

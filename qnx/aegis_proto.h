@@ -5,9 +5,12 @@
 #include <stdint.h>
 #include <string.h>
 
-#define AEGIS_LIDAR_PATH          "/dev/aegis/lidar"
-#define AEGIS_ACTUATOR_PATH       "/dev/aegis/actuator"
-#define AEGIS_ABILITY_BRAKE_WRITE "aegis/brake_write"
+#define AEGIS_LIDAR_PATH              "/dev/aegis/lidar"
+#define AEGIS_ACTUATOR_PATH           "/dev/aegis/actuator"
+#define AEGIS_ABILITY_BRAKE_WRITE     "aegis/brake_write"
+#define AEGIS_ABILITY_LIDAR_WRITE     "aegis/lidar_write"
+#define AEGIS_ABILITY_LIDAR_READ      "aegis/lidar_read"
+#define AEGIS_ABILITY_ACTUATOR_STATUS "aegis/actuator_status"
 
 /* QNX real-time microkernel priority hierarchy (equal base prio 10 for mono vs infotainment) */
 #define PRIO_GUARDIAN     20
@@ -79,11 +82,23 @@ typedef struct {
 #define DCMD_AEGIS_WAIT_SCAN   __DIOTF(_DCMD_MISC, 6, aegis_scan_t)
 #define DCMD_AEGIS_WAIT_STATUS __DIOTF(_DCMD_MISC, 7, aegis_actuator_status_t)
 
+static inline int aegis_isfinite(double x) {
+    return (x == x) && ((x - x) == 0.0);
+}
+
 /* Shared deterministic lane-keep + TTC AEB control law used identically by both architectures */
 static inline void aegis_compute_control(const aegis_scan_t *scan, int32_t pid, aegis_cmd_t *cmd) {
     memset(cmd, 0, sizeof(*cmd));
     cmd->tick = scan->tick;
     cmd->source_pid = pid;
+
+    if (!aegis_isfinite(scan->ego_speed_mps) || !aegis_isfinite(scan->obstacle_dist_m) ||
+        !aegis_isfinite(scan->obstacle_rel_mps) || !aegis_isfinite(scan->lane_offset_m) ||
+        scan->obstacle_dist_m < 0.0) {
+        cmd->brake_pct = 100.0;
+        cmd->aeb_active = 1;
+        return;
+    }
 
     double steer = -0.18 * scan->lane_offset_m;
     if (steer > 0.35) steer = 0.35;

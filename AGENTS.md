@@ -32,7 +32,7 @@ aegis-qnx/
   `npm run typecheck && npm run build && node scripts/verify-stage2.mjs`
 
 ## Coding & Operational Guardrails
-1. **Host Python / Node paths:** Run `/usr/bin/python3` and `/home/paul/.local/share/mise/installs/node/latest/bin/node` directly (avoid mise shim prompts).
+1. **Host Python / Node paths:** Run `python3` (>= 3.10) and `node` (>= 20) from `PATH` cleanly (override Python binary via `PYTHON` env var if needed).
 2. **Strict C11 (`-Werror`):** Every file in `qnx/` must compile with `-std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror`.
 3. **Section 4.6(i) Legal Compliance:** NEVER publish raw QNX OS performance/latency benchmarks or compare QNX against Linux/other OSes. Compare only *Monolithic Single-Process* vs. *QNX Microkernel-Isolated* architectures running our own C11 code.
 4. **Zero Fake Telemetry:** Never synthesize QNX PIDs, signal events, or `EPERM` counts. Always stream from real QEMU runs or replay verified `captures/*.jsonl`.

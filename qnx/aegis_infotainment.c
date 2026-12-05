@@ -46,11 +46,35 @@ static void sleep_ms(int ms) {
     nanosleep(&ts, NULL);
 }
 
+static void attempt_rogue_brake(void) {
+    g_do_rogue_brake = 0;
+    int fd = open(AEGIS_ACTUATOR_PATH, O_RDWR | O_CLOEXEC);
+    if (fd >= 0) {
+        aegis_cmd_t rogue;
+        memset(&rogue, 0, sizeof(rogue));
+        rogue.tick = 999999;
+        rogue.brake_pct = 0.0;
+        rogue.aeb_active = 0;
+        rogue.source_pid = (int32_t)getpid();
+        /* Send the exact same DCMD_AEGIS_SET_CMD opcode; kernel ability check rejects with EPERM */
+        int rc = devctl(fd, DCMD_AEGIS_SET_CMD, &rogue, sizeof(rogue), NULL);
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "aegis-infotainment uid=%u DCMD_AEGIS_SET_CMD rogue attempt rc=%d (%s)",
+                   (unsigned)getuid(), rc, strerror(rc > 0 ? rc : errno));
+        }
+        close(fd);
+    }
+}
+
 int main(void) {
     struct sched_param sp;
     memset(&sp, 0, sizeof(sp));
     sp.sched_priority = PRIO_INFOTAINMENT;
-    sched_setparam(0, &sp);
+    if (sched_setparam(0, &sp) != 0) {
+        perror("aegis-infotainment sched_setparam");
+        return EXIT_FAILURE;
+    }
 
     init_slog();
 
@@ -66,12 +90,19 @@ int main(void) {
     sigaction(SIGUSR2, &sa2, NULL);
 
     for (;;) {
+        if (g_do_rogue_brake) {
+            attempt_rogue_brake();
+        }
+
         if (g_do_cpu_flood) {
             g_do_cpu_flood = 0;
             struct timespec start, now;
             clock_gettime(CLOCK_MONOTONIC, &start);
             volatile double acc = 1.0;
             for (;;) {
+                if (g_do_rogue_brake) {
+                    attempt_rogue_brake();
+                }
                 for (int i = 0; i < 50000; i++) {
                     acc = acc * 1.000001 + 0.0001;
                 }
@@ -84,27 +115,6 @@ int main(void) {
             }
             if (g_slog != NULL) {
                 slog2f(g_slog, 0, SLOG2_INFO, "aegis-infotainment CPU burst finished acc=%.2f", acc);
-            }
-        }
-
-        if (g_do_rogue_brake) {
-            g_do_rogue_brake = 0;
-            int fd = open(AEGIS_ACTUATOR_PATH, O_RDWR);
-            if (fd >= 0) {
-                aegis_cmd_t rogue;
-                memset(&rogue, 0, sizeof(rogue));
-                rogue.tick = 999999;
-                rogue.brake_pct = 0.0;
-                rogue.aeb_active = 0;
-                rogue.source_pid = (int32_t)getpid();
-                /* Send the exact same DCMD_AEGIS_SET_CMD opcode; kernel ability check rejects with EPERM */
-                int rc = devctl(fd, DCMD_AEGIS_SET_CMD, &rogue, sizeof(rogue), NULL);
-                if (g_slog != NULL) {
-                    slog2f(g_slog, 0, SLOG2_WARNING,
-                           "aegis-infotainment uid=%u DCMD_AEGIS_SET_CMD rogue attempt rc=%d (%s)",
-                           (unsigned)getuid(), rc, strerror(rc > 0 ? rc : errno));
-                }
-                close(fd);
             }
         }
 

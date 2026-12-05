@@ -6,7 +6,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/slog2.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -17,6 +16,13 @@ static volatile sig_atomic_t g_inject_segv = 0;
 static void on_sigusr1(int sig) {
     (void)sig;
     g_inject_segv = 1;
+}
+
+static void maybe_inject_segv(void) {
+    if (g_inject_segv) {
+        volatile int *bad_ptr = NULL;
+        *bad_ptr = 0xDEAD; /* Authentic SIGSEGV fault inside isolated planner process */
+    }
 }
 
 static void wait_path_ms(int ms) {
@@ -30,7 +36,10 @@ int main(void) {
     struct sched_param sp;
     memset(&sp, 0, sizeof(sp));
     sp.sched_priority = PRIO_PLANNER;
-    sched_setparam(0, &sp);
+    if (sched_setparam(0, &sp) != 0) {
+        perror("aegis-planner sched_setparam");
+        return EXIT_FAILURE;
+    }
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -43,16 +52,13 @@ int main(void) {
     uint32_t last_tick = 0;
 
     for (;;) {
-        if (g_inject_segv) {
-            volatile int *bad_ptr = NULL;
-            *bad_ptr = 0xDEAD; /* Authentic SIGSEGV fault inside isolated planner process */
-        }
+        maybe_inject_segv();
 
         if (lidar_fd < 0) {
-            lidar_fd = open(AEGIS_LIDAR_PATH, O_RDWR);
+            lidar_fd = open(AEGIS_LIDAR_PATH, O_RDWR | O_CLOEXEC);
         }
         if (brake_fd < 0) {
-            brake_fd = open(AEGIS_ACTUATOR_PATH, O_RDWR);
+            brake_fd = open(AEGIS_ACTUATOR_PATH, O_RDWR | O_CLOEXEC);
         }
 
         if (lidar_fd >= 0 && brake_fd >= 0) {
@@ -61,6 +67,7 @@ int main(void) {
             memset(&scan, 0, sizeof(scan));
             scan.tick = last_tick;
             int rc = devctl(lidar_fd, DCMD_AEGIS_WAIT_SCAN, &scan, sizeof(scan), NULL);
+            maybe_inject_segv();
             if (rc != EOK) {
                 close(lidar_fd);
                 lidar_fd = -1;
@@ -74,8 +81,7 @@ int main(void) {
                 if (brc != EOK) {
                     close(brake_fd);
                     brake_fd = -1;
-                    last_tick = scan.tick;
-                    wait_path_ms(10);
+                    wait_path_ms(5);
                 } else {
                     last_tick = scan.tick;
                 }

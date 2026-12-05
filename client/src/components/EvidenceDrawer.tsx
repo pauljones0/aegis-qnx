@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { CheckCircle2, Code2, Download, ShieldCheck, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Code2, Download, ShieldCheck, X } from 'lucide-react';
 import type { EvidenceData } from '../types';
 
 interface EvidenceDrawerProps {
@@ -11,13 +11,18 @@ interface EvidenceDrawerProps {
 const QNX_API_MAP = [
   {
     api: 'procmgr_ability_create / procmgr_ability',
-    purpose: "Defines custom kernel ability 'aegis/brake_write' & grants least-privilege capabilities per non-root UID",
+    purpose: 'Registers 4 custom abilities (aegis/brake_write, lidar_read, lidar_write, actuator_status) & locks per-UID prio subranges',
     location: 'qnx/aegis_guardian.c',
   },
   {
     api: 'iofunc_client_info_able + iofunc_client_info_ext_free',
-    purpose: 'Inspects caller kernel abilities in DCMD_AEGIS_SET_CMD and denies unauthorized UID-200 callers with EPERM',
-    location: 'qnx/aegis_brake.c',
+    purpose: 'Inspects caller kernel abilities in SET_CMD, WAIT_STATUS, & /dev/aegis/lidar; denies unauthorized callers with EPERM',
+    location: 'qnx/aegis_brake.c & aegis_lidar.c',
+  },
+  {
+    api: 'ChannelCreate(_NTO_CHF_FIXED_PRIORITY) + dispatch_create_channel',
+    purpose: 'Pins safety servers deterministically at priorities 18 (brake) and 16 (lidar), preventing client-driven priority inversion',
+    location: 'qnx/aegis_brake.c & aegis_lidar.c',
   },
   {
     api: '_RESMGR_NOREPLY + MsgReply + unblock/close_ocb',
@@ -25,18 +30,18 @@ const QNX_API_MAP = [
     location: 'qnx/aegis_lidar.c & aegis_brake.c',
   },
   {
-    api: 'pulse_attach + message_connect + timer_create',
-    purpose: '35ms monotonic kernel pulse timer driving fail-safe Watchdog AEB hold on upstream stall',
+    api: 'pulse_attach + message_connect + timer_create(CLOCK_MONOTONIC)',
+    purpose: '35ms CLOCK_MONOTONIC kernel pulse timer driving fail-safe Watchdog AEB hold on upstream stall',
     location: 'qnx/aegis_brake.c',
   },
   {
     api: 'MsgRegisterEvent(&ev, SYSMGR_COID) + procmgr_event_notify_add',
-    purpose: 'Delivers PROCMGR_EVENT_PROCESS_DEATH kernel pulses to trigger automatic Guardian server respawn',
+    purpose: 'Delivers updateable PROCMGR_EVENT_PROCESS_DEATH kernel pulses with dead PID to trigger Guardian respawn',
     location: 'qnx/aegis_guardian.c',
   },
   {
     api: 'DCMD_PROC_TIDSTATUS (/proc/<pid>/as)',
-    purpose: 'Queries live Neutrino thread priority, MsgSend priority inheritance, and scheduling state',
+    purpose: 'Queries live Neutrino thread priority and scheduling states (READY/RECEIVE/REPLY/SLEEP/MUTEX)',
     location: 'qnx/aegis_guardian.c',
   },
   {
@@ -46,13 +51,91 @@ const QNX_API_MAP = [
   },
   {
     api: 'secpol_resmgr_attach',
-    purpose: 'Resource manager path attachment under QNX security policy APIs',
-    location: 'qnx/aegis_brake.c & aegis_lidar.c',
+    purpose: 'Security-policy-aware resource manager attachment on /dev/aegis/actuator',
+    location: 'qnx/aegis_brake.c',
   },
 ];
 
+interface ParsedPidinRow {
+  pid: string;
+  binary: string;
+  uid: string;
+  prio: string;
+  threads: number;
+}
+
+interface ParsedAbilityRow {
+  name: string;
+  prioCap: string;
+  brakeWrite: string;
+  lidarRead: string;
+  pathspace: string;
+}
+
+function parsePidinRows(raw: string): ParsedPidinRow[] {
+  const byPid = new Map<string, ParsedPidinRow>();
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const m = trimmed.match(/^(\d+)\s+(?:proc\/boot\/)?(aegis-[\w-]+).*?\s(\d+)\s+(\d+\S*)$/);
+    if (!m) continue;
+    const [, pid, binary, uid, prio] = m;
+    const existing = byPid.get(pid);
+    if (existing) {
+      existing.threads += 1;
+    } else {
+      byPid.set(pid, { pid, binary, uid, prio, threads: 1 });
+    }
+  }
+  return Array.from(byPid.values());
+}
+
+function parseAbilityRows(raw: string): ParsedAbilityRow[] {
+  const rows: ParsedAbilityRow[] = [];
+  let cur: ParsedAbilityRow | null = null;
+  for (const line of raw.split(/\r?\n/)) {
+    const procMatch = line.match(/^\s*\d+\s+(?:proc\/boot\/)?(aegis-[\w-]+)/);
+    if (procMatch) {
+      if (cur) rows.push(cur);
+      cur = {
+        name: procMatch[1],
+        prioCap: 'unlimited',
+        brakeWrite: '—',
+        lidarRead: '—',
+        pathspace: '—',
+      };
+      continue;
+    }
+    if (!cur) continue;
+    const prioMatch = line.match(/^\s*priority\s+\S+(?:\s+-N\(([^)]+)\))?/);
+    if (prioMatch) {
+      cur.prioCap = prioMatch[1] ? `${prioMatch[1]} lock` : 'root';
+      continue;
+    }
+    const pathMatch = line.match(/^\s*pathspace\s+(\S+)/);
+    if (pathMatch) {
+      cur.pathspace = pathMatch[1];
+      continue;
+    }
+    const bwMatch = line.match(/^\s*aegis\/brake_write\s+(\S+)/);
+    if (bwMatch) {
+      cur.brakeWrite = bwMatch[1];
+      continue;
+    }
+    const lrMatch = line.match(/^\s*aegis\/lidar_read\s+(\S+)/);
+    if (lrMatch) {
+      cur.lidarRead = lrMatch[1];
+    }
+  }
+  if (cur) rows.push(cur);
+  return rows;
+}
+
 export function EvidenceDrawer({ open, evidence, onClose }: EvidenceDrawerProps) {
   const [tab, setTab] = useState<'proof' | 'api'>('proof');
+
+  const pidinRows = useMemo(() => parsePidinRows(evidence?.pidin ?? ''), [evidence?.pidin]);
+  const abilityRows = useMemo(() => parseAbilityRows(evidence?.abilities ?? ''), [evidence?.abilities]);
 
   if (!open) return null;
 
@@ -137,7 +220,9 @@ export function EvidenceDrawer({ open, evidence, onClose }: EvidenceDrawerProps)
 
         <div className="drawer-body">
           <div className="evidence-box" style={{ borderColor: 'rgba(0, 229, 200, 0.35)' }}>
-            <h4>QNX Non-Commercial License Section 4.6(i) Compliance</h4>
+            <h4>
+              QNX Non-Commercial License Section <span style={{ textTransform: 'none' }}>4.6(i)</span> Compliance
+            </h4>
             <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: '#cbd5e1' }}>
               All telemetry is captured directly from C11 executables compiled with{' '}
               <code className="mono">qcc</code> and executed inside QNX 8.0.0 x86-64 QEMU under an{' '}
@@ -151,42 +236,114 @@ export function EvidenceDrawer({ open, evidence, onClose }: EvidenceDrawerProps)
             <>
               <div className="evidence-box">
                 <h4>SHA-256 Verified QNX 8.0 Trace Captures</h4>
-                {(evidence?.checksums ?? []).map((item) => (
-                  <div key={item.file} className="digest-row mono">
-                    <span>{item.file}</span>
-                    <span style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
-                      {item.sha256.slice(0, 20)}...{item.sha256.slice(-8)}
-                    </span>
-                    <span className="verified-badge">
-                      <CheckCircle2 size={10} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-                      VERIFIED
-                    </span>
-                  </div>
-                ))}
+                {(evidence?.checksums ?? []).map((item) => {
+                  const isOk = item.verified !== false;
+                  return (
+                    <div key={item.file} className="digest-row mono">
+                      <span>{item.file}</span>
+                      <span style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
+                        {item.sha256.slice(0, 20)}...{item.sha256.slice(-8)}
+                      </span>
+                      <span className={`verified-badge ${isOk ? '' : 'fail'}`}>
+                        {isOk ? (
+                          <CheckCircle2 size={10} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                        ) : (
+                          <AlertTriangle size={10} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                        )}
+                        {isOk ? 'VERIFIED' : 'MISMATCH'}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="evidence-box">
-                <h4>Live Guest Non-Root Process Table (pidin -f anWp | grep aegis)</h4>
-                <pre className="evidence-pre">
-                  {(evidence?.pidin || 'Loading guest pidin snapshot...')
-                    .split('\n')
-                    .map((line) => line.replace(/\s{6,}/g, '   '))
-                    .join('\n')}
-                </pre>
+                <h4>Live Guest Non-Root Process Table (pidin -f antWp | grep aegis)</h4>
+                {pidinRows.length > 0 ? (
+                  <table className="proc-table">
+                    <thead>
+                      <tr>
+                        <th>PID</th>
+                        <th>Binary</th>
+                        <th>UID</th>
+                        <th>Prio</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pidinRows.map((row) => (
+                        <tr key={row.pid}>
+                          <td className="mono">{row.pid}</td>
+                          <td className="mono">
+                            {row.binary}
+                            {row.threads > 1 ? ` (${row.threads}t)` : ''}
+                          </td>
+                          <td className="mono">u{row.uid}</td>
+                          <td className="mono">{row.prio}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <pre className="evidence-pre">{evidence?.pidin || 'Loading guest pidin snapshot...'}</pre>
+                )}
               </div>
 
-              {evidence?.abilities ? (
+              {abilityRows.length > 0 && (
                 <div className="evidence-box">
-                  <h4>Kernel Ability Locks (pidin abilities)</h4>
-                  <pre className="evidence-pre">{evidence.abilities}</pre>
+                  <h4>Kernel Ability Locks Summary (pidin abilities)</h4>
+                  <table className="proc-table">
+                    <thead>
+                      <tr>
+                        <th>Process</th>
+                        <th>Prio Cap</th>
+                        <th>aegis/brake_write</th>
+                        <th>lidar_read</th>
+                        <th>pathspace</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {abilityRows.map((row) => (
+                        <tr key={row.name}>
+                          <td className="mono">{row.name}</td>
+                          <td className="mono">{row.prioCap}</td>
+                          <td
+                            className="mono"
+                            style={{
+                              color: row.brakeWrite.includes('N') ? 'var(--accent-nominal)' : '#fca5a5',
+                            }}
+                          >
+                            {row.brakeWrite}
+                          </td>
+                          <td
+                            className="mono"
+                            style={{
+                              color: row.lidarRead.includes('N') ? 'var(--accent-nominal)' : 'var(--text-muted)',
+                            }}
+                          >
+                            {row.lidarRead}
+                          </td>
+                          <td className="mono">{row.pathspace}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <details style={{ marginTop: 8 }}>
+                    <summary style={{ cursor: 'pointer', fontSize: 11, color: 'var(--accent-ipc)' }}>
+                      Raw pidin -p &lt;pid&gt; abilities dump
+                    </summary>
+                    <pre className="evidence-pre" style={{ marginTop: 6 }}>
+                      {evidence?.abilities}
+                    </pre>
+                  </details>
                 </div>
-              ) : null}
+              )}
 
               <div className="evidence-box">
                 <h4>System Logger Audit Tail (slog2info)</h4>
                 <pre className="evidence-pre">
                   {(evidence?.slog2info || 'Loading slog2info tail...')
                     .split('\n')
+                    .slice(-14)
                     .map((line) => line.replace(/\s{3,}/g, '  '))
                     .join('\n')}
                 </pre>

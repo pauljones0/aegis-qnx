@@ -43,16 +43,16 @@ export function TelemetryDock({
 
   const svgW = 430;
   const svgH = 114;
-  const padL = 28;
-  const padR = 10;
+  const padL = 8;
+  const padR = 8;
   const padY = 10;
   const plotW = svgW - padL - padR;
   const plotH = svgH - padY * 2;
 
   const mapX = (i: number) =>
     frames.length > 1 ? padL + (i / (frames.length - 1)) * plotW : padL;
-  const mapY = (speed: number) => padY + (1 - Math.min(1, Math.max(0, speed / 28))) * plotH;
-  const mapBrakeY = (brakePct: number) => padY + (1 - Math.min(1, Math.max(0, brakePct / 100))) * plotH;
+  const mapY = (speed: number) => padY + (1 - Math.min(1, Math.max(0, speed / 26))) * plotH;
+  const mapBrakeY = (brakePct: number) => mapY((Math.min(100, Math.max(0, brakePct)) / 100) * 26);
 
   const monoPoints = frames
     .map((item, i) => `${mapX(i).toFixed(1)},${mapY(item.mono_world.speed_mps).toFixed(1)}`)
@@ -133,13 +133,13 @@ export function TelemetryDock({
                 </tr>
               );
             })}
-            <tr>
+            <tr className="mono-baseline-row">
               <td className="mono" style={{ color: 'var(--text-muted)' }}>
                 aegis-mono
               </td>
               <td className="mono">{f?.mono.pid ?? '—'}</td>
               <td className="mono" style={{ color: 'var(--text-muted)' }}>
-                u{f?.mono.uid ?? 104} shared
+                u{f?.mono.uid ?? 104} <span className="baseline-tag">BASELINE</span>
               </td>
               <td className="mono">{f?.mono.prio ?? 10}</td>
               <td>
@@ -159,34 +159,40 @@ export function TelemetryDock({
       <div className="dock-col">
         <div className="dock-heading">
           <span>Speed & AEB Trajectory</span>
-          <span className="mono">
+          <span className="mono" style={{ textTransform: 'none' }}>
             {hoveredFrame
               ? `T${hoveredFrame.tick}: QNX ${hoveredFrame.qnx_world.speed_mps.toFixed(1)} | Mono ${hoveredFrame.mono_world.speed_mps.toFixed(1)} m/s`
               : `${f ? `t=${f.t_sec.toFixed(2)}s` : 't=0.00s'} · ${frames.length} ticks`}
           </span>
         </div>
         <div className="chart-wrap">
-          <svg
-            className="chart-svg"
-            viewBox={`0 0 ${svgW} ${svgH}`}
-            preserveAspectRatio="none"
-            onMouseLeave={() => setHoverIdx(null)}
-            onMouseMove={(e) => {
-              if (frames.length <= 1) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const relX = ((e.clientX - rect.left) / rect.width) * svgW;
-              const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
-              setHoverIdx(Math.round(ratio * (frames.length - 1)));
-            }}
-            onClick={() => {
-              if (hoverIdx !== null) onSeek(hoverIdx);
-            }}
-          >
-            {[26, 13, 0].map((val) => {
-              const y = mapY(val);
-              return (
-                <g key={val}>
+          <div className="chart-canvas-box">
+            <div className="chart-y-axis mono" aria-hidden="true">
+              <span>26</span>
+              <span>13</span>
+              <span>0 m/s</span>
+            </div>
+            <svg
+              className="chart-svg"
+              viewBox={`0 0 ${svgW} ${svgH}`}
+              preserveAspectRatio="none"
+              onMouseLeave={() => setHoverIdx(null)}
+              onMouseMove={(e) => {
+                if (frames.length <= 1) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relX = ((e.clientX - rect.left) / rect.width) * svgW;
+                const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
+                setHoverIdx(Math.round(ratio * (frames.length - 1)));
+              }}
+              onClick={() => {
+                if (hoverIdx !== null) onSeek(hoverIdx);
+              }}
+            >
+              {[26, 13, 0].map((val) => {
+                const y = mapY(val);
+                return (
                   <line
+                    key={val}
                     x1={padL}
                     x2={svgW - padR}
                     y1={y}
@@ -195,61 +201,51 @@ export function TelemetryDock({
                     strokeDasharray="3 3"
                     strokeWidth="1"
                   />
-                  <text
-                    x={padL - 4}
-                    y={y + 3}
-                    fill="#64748b"
-                    fontSize="8.5"
-                    fontFamily="monospace"
-                    textAnchor="end"
-                  >
-                    {val}
-                  </text>
-                </g>
-              );
-            })}
-            {qnxBrakeArea && <polygon fill="rgba(0, 229, 200, 0.12)" points={qnxBrakeArea} />}
-            {hazardIdx >= 0 && (
-              <line
-                x1={mapX(hazardIdx)}
-                x2={mapX(hazardIdx)}
-                y1={padY}
-                y2={svgH - padY}
-                stroke="#f59e0b"
-                strokeDasharray="3 3"
-                strokeWidth="1.2"
-              />
-            )}
-            {faultIdx >= 0 && (
-              <line
-                x1={mapX(faultIdx)}
-                x2={mapX(faultIdx)}
-                y1={padY}
-                y2={svgH - padY}
-                stroke="#ef4444"
-                strokeDasharray="2 2"
-                strokeWidth="1.2"
-              />
-            )}
-            {monoPoints && (
-              <polyline fill="none" stroke="#ef4444" strokeWidth="2.1" strokeLinejoin="round" points={monoPoints} />
-            )}
-            {qnxPoints && (
-              <polyline fill="none" stroke="#00e5c8" strokeWidth="2.4" strokeLinejoin="round" points={qnxPoints} />
-            )}
-            <line x1={curX} x2={curX} y1={4} y2={svgH - 4} stroke="#e2e8f0" strokeWidth="1.4" />
-            {hoverIdx !== null && (
-              <line
-                x1={mapX(hoverIdx)}
-                x2={mapX(hoverIdx)}
-                y1={4}
-                y2={svgH - 4}
-                stroke="#38bdf8"
-                strokeDasharray="2 2"
-                strokeWidth="1.2"
-              />
-            )}
-          </svg>
+                );
+              })}
+              {qnxBrakeArea && <polygon fill="rgba(0, 229, 200, 0.14)" points={qnxBrakeArea} />}
+              {hazardIdx >= 0 && (
+                <line
+                  x1={mapX(hazardIdx)}
+                  x2={mapX(hazardIdx)}
+                  y1={padY}
+                  y2={svgH - padY}
+                  stroke="#f59e0b"
+                  strokeDasharray="3 3"
+                  strokeWidth="1.2"
+                />
+              )}
+              {faultIdx >= 0 && (
+                <line
+                  x1={mapX(faultIdx)}
+                  x2={mapX(faultIdx)}
+                  y1={padY}
+                  y2={svgH - padY}
+                  stroke="#ef4444"
+                  strokeDasharray="2 2"
+                  strokeWidth="1.2"
+                />
+              )}
+              {monoPoints && (
+                <polyline fill="none" stroke="#ef4444" strokeWidth="2.1" strokeLinejoin="round" points={monoPoints} />
+              )}
+              {qnxPoints && (
+                <polyline fill="none" stroke="#00e5c8" strokeWidth="2.4" strokeLinejoin="round" points={qnxPoints} />
+              )}
+              <line x1={curX} x2={curX} y1={4} y2={svgH - 4} stroke="#e2e8f0" strokeWidth="1.4" />
+              {hoverIdx !== null && (
+                <line
+                  x1={mapX(hoverIdx)}
+                  x2={mapX(hoverIdx)}
+                  y1={4}
+                  y2={svgH - 4}
+                  stroke="#38bdf8"
+                  strokeDasharray="2 2"
+                  strokeWidth="1.2"
+                />
+              )}
+            </svg>
+          </div>
 
           <div className="scrubber-row">
             <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
@@ -272,17 +268,24 @@ export function TelemetryDock({
           <div className="milestone-row">
             <span className="milestone-dot">
               <i style={{ width: 8, height: 8, borderRadius: 2, background: '#00e5c8', display: 'inline-block' }} />
-              QNX Speed + AEB
+              QNX Speed
+            </span>
+            <span className="milestone-dot">
+              <i style={{ width: 8, height: 8, borderRadius: 2, background: 'rgba(0, 229, 200, 0.25)', border: '1px solid #00e5c8', display: 'inline-block' }} />
+              AEB %
             </span>
             <span className="milestone-dot">
               <i style={{ width: 8, height: 8, borderRadius: 2, background: '#ef4444', display: 'inline-block' }} />
-              Mono Speed
+              Mono
             </span>
             <span className="milestone-dot">
-              <i style={{ width: 8, height: 8, borderRadius: 2, background: '#f59e0b', display: 'inline-block' }} />
+              <i style={{ width: 8, height: 2, borderTop: '2px dashed #f59e0b', display: 'inline-block' }} />
               T18 Cut-In
             </span>
-            <span className="milestone-dot">T22 Fault Injection</span>
+            <span className="milestone-dot">
+              <i style={{ width: 8, height: 2, borderTop: '2px dashed #ef4444', display: 'inline-block' }} />
+              T22 Fault
+            </span>
           </div>
         </div>
       </div>

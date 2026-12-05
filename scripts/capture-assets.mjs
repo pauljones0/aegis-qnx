@@ -136,11 +136,15 @@ async function openUrlReady(cdp, url, width, height) {
         const headerOverflow = header ? header.scrollWidth > header.clientWidth + 2 : false;
         const ipcStrip = document.querySelector('.ipc-strip');
         const ipcOverflow = ipcStrip ? ipcStrip.scrollWidth > ipcStrip.clientWidth + 2 : false;
+        const paneHeaderOverflow = Array.from(document.querySelectorAll('.pane-header-row')).some(
+          (el) => el.scrollWidth > el.clientWidth + 2,
+        );
         return {
           ok: true,
           overflowX,
           headerOverflow,
           ipcOverflow,
+          paneHeaderOverflow,
           tickText,
           canvases: canvases.map((c) => [c.width, c.height]),
         };
@@ -268,14 +272,14 @@ async function main() {
 
     for (const shot of heroShots) {
       const check = await openUrlReady(cdp, shot.url, shot.w, shot.h);
-      if (check.overflowX || check.headerOverflow || check.ipcOverflow) {
+      if (check.overflowX || check.headerOverflow || check.ipcOverflow || check.paneHeaderOverflow) {
         throw new Error(
           `Layout overflow detected at ${shot.w}x${shot.h} on ${shot.url}: ${JSON.stringify(check)}`,
         );
       }
       await capturePng(cdp, shot.file);
       console.log(
-        `[capture] Wrote ${path.relative(ROOT, shot.file)} (${check.tickText}, headerOverflow=${check.headerOverflow}, ipcOverflow=${check.ipcOverflow})`,
+        `[capture] Wrote ${path.relative(ROOT, shot.file)} (${check.tickText}, headerOverflow=${check.headerOverflow}, ipcOverflow=${check.ipcOverflow}, paneHeaderOverflow=${check.paneHeaderOverflow})`,
       );
     }
 
@@ -289,14 +293,14 @@ async function main() {
     ];
     for (const shot of qaShots) {
       const check = await openUrlReady(cdp, shot.url, shot.w, shot.h);
-      if (check.overflowX || check.headerOverflow || check.ipcOverflow) {
+      if (check.overflowX || check.headerOverflow || check.ipcOverflow || check.paneHeaderOverflow) {
         throw new Error(
           `Layout overflow detected at ${shot.w}x${shot.h} on ${shot.url}: ${JSON.stringify(check)}`,
         );
       }
       await capturePng(cdp, path.join(QA_DIR, shot.name));
       console.log(
-        `[qa] Wrote .run/qa-screens/${shot.name} (${check.tickText}, headerOverflow=${check.headerOverflow}, ipcOverflow=${check.ipcOverflow})`,
+        `[qa] Wrote .run/qa-screens/${shot.name} (${check.tickText}, headerOverflow=${check.headerOverflow}, ipcOverflow=${check.ipcOverflow}, paneHeaderOverflow=${check.paneHeaderOverflow})`,
       );
     }
 

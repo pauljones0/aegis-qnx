@@ -74,6 +74,7 @@ export function App() {
   const [qemuConnected, setQemuConnected] = useState<boolean>(false);
   const [liveStatus, setLiveStatus] = useState<string>('');
   const [liveManualArmed, setLiveManualArmed] = useState<boolean>(false);
+  const [liveRunning, setLiveRunning] = useState<boolean>(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const appliedInitialTickRef = useRef<boolean>(false);
@@ -208,6 +209,7 @@ export function App() {
     setFrames([]);
     setCursor(0);
     setLiveManualArmed(!autoFault);
+    setLiveRunning(true);
     setLiveStatus('Connecting to host bridge...');
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -238,15 +240,18 @@ export function App() {
       } else if (msg.type === 'complete') {
         setPlaying(false);
         setLiveManualArmed(false);
+        setLiveRunning(false);
         setLiveStatus(`Live QNX complete (${msg.ticks} ticks)`);
       } else if (msg.type === 'error') {
         setPlaying(false);
         setLiveManualArmed(false);
+        setLiveRunning(false);
         setLiveStatus(`Bridge error: ${msg.message}`);
       }
     };
 
     ws.onerror = () => {
+      setLiveRunning(false);
       setLiveStatus('WebSocket bridge unavailable (use Verified Replay)');
     };
   }, []);
@@ -269,6 +274,7 @@ export function App() {
     if (nextMode === 'live') {
       startLiveRun(scenario, true);
     } else {
+      setLiveRunning(false);
       setLiveStatus('');
       setPlaying(true);
     }
@@ -283,7 +289,7 @@ export function App() {
 
   const handleInjectLiveFault = (fault: ScenarioId) => {
     if (mode !== 'live') return;
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
+    if (liveRunning && wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'chaos', fault }));
     } else {
       startLiveRun(fault, true);
@@ -336,7 +342,7 @@ export function App() {
           </div>
           <div className="brand-title">
             <strong>AegisQNX</strong>
-            <span className="brand-badge">
+            <span className={`brand-badge ${mode === 'live' ? 'live-status' : 'replay-only'}`}>
               {mode === 'live' ? liveStatus || 'LIVE QNX 8.0' : 'QNX 8.0 · ISO 26262 FFI'}
             </span>
           </div>

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Stage 1 Go/No-Go Spike: boot real QNX 8.0 QEMU, test TCP/serial bridge, and run 4 fault scenarios."""
+"""Stage 1 Go/No-Go Spike: boot real QNX 8.0 QEMU, test TCP/serial bridge, and run 5 fault scenarios."""
 
 from __future__ import annotations
 
 from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 import pty
@@ -24,12 +25,32 @@ CAPTURES_DIR = ROOT / "captures"
 PROMPT_RE = re.compile(rb"(?m)^# [ \t]*$")
 
 
+def fmt2(val: float) -> str:
+    return f"{math.floor(val * 100.0 + 0.5000001) / 100.0:.2f}"
+
+
 def qemu_command() -> list[str]:
-    if shutil.which("qemu-system-x86_64"):
+    env_bin = os.environ.get("AEGIS_QEMU_BIN", "").strip()
+    if env_bin:
+        cmd = [env_bin]
+    elif shutil.which("qemu-system-x86_64"):
         cmd = ["qemu-system-x86_64"]
     else:
-        rt = Path.home() / "omarchy-migration-2026-11-30/verification/qnx-runtime-check"
-        loader = (rt / "loader.path").read_text().strip()
+        rt_dir = os.environ.get("AEGIS_QEMU_RUNTIME_DIR", "").strip()
+        if not rt_dir:
+            env_file = ROOT / ".run" / "qemu.env"
+            if env_file.exists():
+                for line in env_file.read_text(encoding="utf-8").splitlines():
+                    if line.startswith("AEGIS_QEMU_RUNTIME_DIR="):
+                        rt_dir = line.split("=", 1)[1].strip()
+                        break
+        if not rt_dir:
+            raise RuntimeError(
+                "qemu-system-x86_64 not found in PATH; install QEMU x86-64, set AEGIS_QEMU_BIN, "
+                "or use Option A Verified Replay (npm start)"
+            )
+        rt = Path(rt_dir)
+        loader = (rt / "loader.path").read_text(encoding="utf-8").strip()
         cmd = [
             loader,
             "--library-path",
@@ -107,10 +128,28 @@ class QemuSession:
                 self.logf.write(data)
                 self.logf.flush()
 
+    def drain(self, wait_s: float = 0.08) -> None:
+        deadline = time.monotonic() + wait_s
+        while True:
+            rem = max(0.0, deadline - time.monotonic())
+            ready, _, _ = select.select([self.master], [], [], rem)
+            if not ready:
+                break
+            data = os.read(self.master, 8192)
+            if not data:
+                break
+            self.transcript.extend(data)
+            self.logf.write(data)
+            self.logf.flush()
+            deadline = time.monotonic() + 0.03
+
     def cmd(self, line: str, expect: bytes, timeout: float = 30.0) -> bytes:
+        self.drain(0.05)
         start = len(self.transcript)
         os.write(self.master, line.encode("ascii") + b"\r")
-        return self.wait_for(expect, timeout=timeout, start=start)
+        out = self.wait_for(expect, timeout=timeout, start=start)
+        self.drain(0.05)
+        return out
 
 
 class JsonChannel:
@@ -151,13 +190,14 @@ def run_scenario(chan: JsonChannel, scenario: str) -> dict:
 
     trace_path = CAPTURES_DIR / f"{scenario}.jsonl"
     fault_injected = False
-    fault_tick = 18  # t = 0.9s: sudden cut-in hazard at 42m ahead + inject fault at tick 22
+    fault_tick = 18  # t = 0.9s: sudden cut-in hazard at 38m ahead + inject fault at tick 22
     chaos_tick = 22
 
     records: list[dict] = []
     all_events: list[dict] = []
     initial_pids: dict[str, int] = {}
     final_pids: dict[str, int] = {}
+    flood_sample_procs: dict[str, dict] | None = None
     saw_watchdog = False
     max_rogue_blocks = 0
     max_respawns = 0
@@ -200,6 +240,8 @@ def run_scenario(chan: JsonChannel, scenario: str) -> dict:
             initial_pids["mono"] = mono_state["pid"]
         final_pids = {k: v["pid"] for k, v in qnx_state["procs"].items()}
         final_pids["mono"] = mono_state["pid"]
+        if tick == 32:
+            flood_sample_procs = qnx_state["procs"]
 
         if not mono_state["alive"]:
             mono_crashed = True
@@ -272,15 +314,16 @@ def run_scenario(chan: JsonChannel, scenario: str) -> dict:
         "mono_crash_sig": mono_crash_sig,
         "mono_stalled_ticks": mono_stalled_ticks,
         "mono_collided": mono_collided,
-        "mono_final_dist_m": round(mono_dist, 2),
+        "mono_final_dist_m": float(fmt2(round(mono_dist, 3))),
         "qnx_collided": qnx_collided,
-        "qnx_final_dist_m": round(qnx_dist, 2),
-        "qnx_final_speed_mps": round(qnx_speed, 2),
+        "qnx_final_dist_m": float(fmt2(round(qnx_dist, 3))),
+        "qnx_final_speed_mps": float(fmt2(round(qnx_speed, 3))),
         "saw_watchdog": saw_watchdog,
         "max_rogue_blocks": max_rogue_blocks,
         "max_respawns": max_respawns,
         "events": all_events,
         "last_procs": records[-1]["qnx"]["procs"],
+        "flood_sample_procs": flood_sample_procs,
         "trace_file": str(trace_path.relative_to(ROOT)),
     }
 
@@ -309,11 +352,19 @@ def main() -> int:
             transport = "serial"
             port = 9101
             if "/dev/ser2" in ser_ls:
-                q.cmd("/proc/boot/aegis-guardian --serial /dev/ser2 &", rb"AEGIS_GUARDIAN_READY transport=serial", timeout=20.0)
+                q.cmd(
+                    "/proc/boot/aegis-guardian --serial /dev/ser2 &",
+                    rb"AEGIS_GUARDIAN_READY transport=serial[^\n]*\n",
+                    timeout=20.0,
+                )
             else:
                 transport = "tcp"
                 port = 9100
-                q.cmd("/proc/boot/aegis-guardian --port 9100 &", rb"AEGIS_GUARDIAN_READY transport=tcp", timeout=20.0)
+                q.cmd(
+                    "/proc/boot/aegis-guardian --port 9100 &",
+                    rb"AEGIS_GUARDIAN_READY transport=tcp[^\n]*\n",
+                    timeout=20.0,
+                )
 
             time.sleep(0.5)
             chan = JsonChannel("127.0.0.1", port)
@@ -331,7 +382,7 @@ def main() -> int:
                     PROMPT_RE,
                 ).decode("utf-8", errors="replace")
                 chan.request({"type": "reset"})
-                raw_pidin = q.cmd("pidin -f anWp | grep aegis", PROMPT_RE).decode("utf-8", errors="replace")
+                raw_pidin = q.cmd("pidin -f antWp | grep aegis", PROMPT_RE).decode("utf-8", errors="replace")
 
                 def _clean_lines(txt: str) -> list[str]:
                     return [
@@ -339,9 +390,12 @@ def main() -> int:
                         for ln in txt.replace("\r", "").splitlines()
                         if ln.strip()
                         and not ln.startswith("ev=/dev/")
+                        and "AEGIS_GUARDIAN_READY" not in ln
                         and "pidin -f" not in ln
                         and "pidin -p" not in ln
                         and "slog2info |" not in ln
+                        and "uname -a" not in ln
+                        and "ls -l /dev/ser" not in ln
                         and ln.strip() != "#"
                     ]
 
@@ -351,39 +405,54 @@ def main() -> int:
                     if parts and parts[0].isdigit() and "aegis-" in ln and parts[0] not in seen_pids:
                         seen_pids.append(parts[0])
 
-                ability_blocks: list[str] = []
+                ability_lines: list[str] = []
+                header_added = False
                 keep_tokens = (
                     "aegis-",
                     "aegis/brake_write",
+                    "aegis/lidar_write",
+                    "aegis/lidar_read",
+                    "aegis/actuator_status",
                     "pathspace",
                     "public_channel",
                     "xprocess_able",
+                    "spawn_setuid",
                     "priority",
                 )
                 for pid_str in seen_pids:
                     raw_p_ab = q.cmd(f"pidin -p {pid_str} abilities", PROMPT_RE).decode("utf-8", errors="replace")
-                    filtered = [
-                        ln
-                        for ln in _clean_lines(raw_p_ab)
-                        if any(tok in ln for tok in keep_tokens) or ln.strip().startswith("pid ")
-                    ]
-                    if filtered:
-                        ability_blocks.append("\n".join(filtered))
-                raw_abilities = "\n".join(ability_blocks)
+                    for ln in _clean_lines(raw_p_ab):
+                        if ln.strip().startswith("pid "):
+                            if not header_added:
+                                ability_lines.append("     pid name")
+                                header_added = True
+                            continue
+                        if any(tok in ln for tok in keep_tokens):
+                            ability_lines.append(ln)
+                raw_abilities = "\n".join(ability_lines)
             finally:
                 chan.close()
 
     def clean_shell_lines(txt: str) -> str:
         lines = [ln.rstrip() for ln in txt.replace("\r", "").splitlines()]
-        # Drop echoed command line, serial banner remnants, and trailing prompt '#'
+        # Drop echoed command lines, serial banner remnants, and trailing prompt '#'
         out = [
             ln for ln in lines
-            if ln and not ln.startswith("ev=/dev/") and "pidin -f" not in ln
-            and "pidin -p" not in ln and "slog2info |" not in ln and ln.strip() != "#"
+            if ln
+            and not ln.startswith("ev=/dev/")
+            and "AEGIS_GUARDIAN_READY" not in ln
+            and "pidin -f" not in ln
+            and "pidin -p" not in ln
+            and "slog2info |" not in ln
+            and "uname -a" not in ln
+            and "ls -l /dev/ser" not in ln
+            and ln.strip() != "#"
         ]
         return "\n".join(out)
 
     pidin_out = clean_shell_lines(raw_pidin)
+    uname_out = clean_shell_lines(qnx_uname)
+    ser_ls_out = clean_shell_lines(ser_ls)
     abilities_out = raw_abilities.strip()
     slog_out = clean_shell_lines(raw_slog)
 
@@ -406,10 +475,12 @@ def main() -> int:
     assert by_name["cpu_flood"]["mono_collided"]
     assert not by_name["cpu_flood"]["qnx_collided"] and by_name["cpu_flood"]["qnx_final_dist_m"] > 0
     assert by_name["cpu_flood"]["max_rogue_blocks"] == 0
-    assert by_name["cpu_flood"]["last_procs"]["brake"]["prio"] >= 14
-    assert by_name["cpu_flood"]["last_procs"]["brake"]["prio"] > by_name["cpu_flood"]["last_procs"]["infotainment"]["prio"]
-    assert by_name["cpu_flood"]["last_procs"]["lidar"]["prio"] > by_name["cpu_flood"]["last_procs"]["infotainment"]["prio"]
-    assert by_name["cpu_flood"]["last_procs"]["infotainment"]["prio"] == 10
+    flood_procs = by_name["cpu_flood"]["flood_sample_procs"]
+    assert flood_procs is not None, "Missing tick-32 flood priority snapshot"
+    assert flood_procs["brake"]["prio"] == 18 and by_name["cpu_flood"]["last_procs"]["brake"]["prio"] == 18
+    assert flood_procs["lidar"]["prio"] == 16 and by_name["cpu_flood"]["last_procs"]["lidar"]["prio"] == 16
+    assert flood_procs["planner"]["prio"] == 14 and by_name["cpu_flood"]["last_procs"]["planner"]["prio"] == 14
+    assert flood_procs["infotainment"]["prio"] == 10 and by_name["cpu_flood"]["last_procs"]["infotainment"]["prio"] == 10
 
     assert by_name["rogue_brake"]["mono_collided"]
     assert by_name["rogue_brake"]["max_rogue_blocks"] >= 1
@@ -429,9 +500,13 @@ def main() -> int:
         assert uid_str in pidin_out, f"Missing non-root EUid {uid_str} in pidin output:\n{pidin_out}"
     assert (
         "aegis/brake_write" in abilities_out
+        and "aegis/lidar_read" in abilities_out
+        and "aegis/lidar_write" in abilities_out
+        and "aegis/actuator_status" in abilities_out
+        and "1 - 10" in abilities_out
         and "aegis-planner" in abilities_out
         and "aegis-infotainment" in abilities_out
-    ), f"Missing custom ability or process headers in pidin abilities:\n{abilities_out}"
+    ), f"Missing custom abilities, prio cap 1-10, or process headers in pidin abilities:\n{abilities_out}"
     assert "EPERM kernel ability" in slog_out and "Watchdog pulse tripped" in slog_out, f"Missing EPERM/Watchdog in slog2info:\n{slog_out}"
     assert "failed to send unregistered event" not in console_log.read_text(encoding="utf-8", errors="replace")
 
@@ -452,8 +527,8 @@ def main() -> int:
         "",
         "## Guest Environment & Serial Devices",
         "```text",
-        qnx_uname.strip(),
-        ser_ls.strip(),
+        uname_out,
+        ser_ls_out,
         "```",
         "",
         "## Scenario Verification Results",
@@ -463,17 +538,20 @@ def main() -> int:
     ]
     for s in summaries:
         sc = s["scenario"]
-        mono_desc = f"Crashed sig={s['mono_crash_sig']}, collided ({s['mono_final_dist_m']}m)" if s["mono_crashed"] else f"Stalled ticks={s['mono_stalled_ticks']}, dist={s['mono_final_dist_m']}m, collided={s['mono_collided']}"
-        qnx_desc = f"Safe stop ({s['qnx_final_dist_m']}m clearance, v={s['qnx_final_speed_mps']}m/s)"
+        m_dist_s = fmt2(s["mono_final_dist_m"])
+        q_dist_s = fmt2(s["qnx_final_dist_m"])
+        q_spd_s = fmt2(s["qnx_final_speed_mps"])
+        mono_desc = f"Crashed sig={s['mono_crash_sig']}, collided ({m_dist_s}m)" if s["mono_crashed"] else f"Stalled ticks={s['mono_stalled_ticks']}, dist={m_dist_s}m, collided={s['mono_collided']}"
+        qnx_desc = f"Safe stop ({q_dist_s}m clearance, v={q_spd_s}m/s)"
         if sc == "kill_lidar":
             proof = f"lidar PID {s['initial_pids']['lidar']} -> {s['final_pids']['lidar']}, watchdog={s['saw_watchdog']}"
         elif sc == "segv_planner":
             proof = f"planner PID {s['initial_pids']['planner']} -> {s['final_pids']['planner']}, watchdog={s['saw_watchdog']}"
         elif sc == "cpu_flood":
             proof = (
-                f"brake prio={s['last_procs']['brake']['prio']} (PI from planner 14, base 18) & "
-                f"lidar prio={s['last_procs']['lidar']['prio']} (PI from guardian 20) > "
-                f"infotainment prio={s['last_procs']['infotainment']['prio']}"
+                f"_NTO_CHF_FIXED_PRIORITY brake={s['last_procs']['brake']['prio']}, "
+                f"lidar={s['last_procs']['lidar']['prio']}, planner={s['last_procs']['planner']['prio']} "
+                f"> infotainment={s['last_procs']['infotainment']['prio']} (locked 1-10)"
             )
         elif sc == "rogue_brake":
             proof = f"rogue_blocks={s['max_rogue_blocks']} (EPERM kernel ability)"
@@ -483,7 +561,7 @@ def main() -> int:
 
     log_md.extend([
         "",
-        "## Real Guest `pidin` Snapshot (`pidin -f anWp | grep aegis`)",
+        "## Real Guest `pidin` Snapshot (`pidin -f antWp | grep aegis`)",
         "```text",
         pidin_out.strip(),
         "```",

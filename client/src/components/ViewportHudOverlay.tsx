@@ -10,6 +10,7 @@ interface ViewportHudOverlayProps {
 }
 
 const MPS_TO_MPH = 2.23694;
+const fmtDist = (v: number) => (Math.round((v + 1e-9) * 100) / 100).toFixed(2);
 
 export function ViewportHudOverlay({
   frame,
@@ -31,7 +32,7 @@ export function ViewportHudOverlay({
   let monoChipLabel = 'CRUISE';
   let monoChipClass = 'nominal';
   if (monoCollided) {
-    monoChipLabel = monoAlive ? 'COLLISION · 0.0M' : `SIG ${f?.mono.last_signal ?? 9} · COLLISION`;
+    monoChipLabel = monoAlive ? 'COLLISION · 0.00m' : `SIG ${f?.mono.last_signal ?? 9} · COLLISION`;
     monoChipClass = 'fault';
   } else if (!monoAlive) {
     monoChipLabel = `CRASHED SIG ${f?.mono.last_signal ?? 9}`;
@@ -59,7 +60,7 @@ export function ViewportHudOverlay({
     qnxChipLabel = 'WATCHDOG AEB HOLD';
     qnxChipClass = 'warn';
   } else if (qnxSafeStop) {
-    qnxChipLabel = `SAFE STOP · ${qnxDist.toFixed(1)}M`;
+    qnxChipLabel = `SAFE STOP · ${fmtDist(qnxDist)}m`;
     qnxChipClass = 'nominal';
   } else if (rogueBlocks > 0) {
     qnxChipLabel = `EPERM BLOCKED ×${rogueBlocks}`;
@@ -72,8 +73,8 @@ export function ViewportHudOverlay({
   const procs = f?.qnx.procs;
   const lidarAlive = procs ? procs.lidar.alive : true;
   const plannerAlive = procs ? procs.planner.alive : true;
-  const link1Flow = lidarAlive && plannerAlive && (f?.tick ?? 0) > 0;
-  const link2Flow = plannerAlive && (f?.tick ?? 0) > 0;
+  const link1Flow = lidarAlive && plannerAlive && !qnxWatchdog && (f?.tick ?? 0) > 0;
+  const link2Flow = plannerAlive && !qnxWatchdog && (f?.tick ?? 0) > 0;
 
   return (
     <>
@@ -113,7 +114,7 @@ export function ViewportHudOverlay({
             <div className="speed-cluster">
               <div>
                 <span className="speed-mph mono">{monoMph}</span>
-                <span className="speed-unit">MPH</span>
+                <span className="speed-unit">{monoCollided ? 'MPH · IMPACT' : 'MPH'}</span>
               </div>
               <span className="speed-mps mono">{monoSpeed.toFixed(1)} m/s</span>
             </div>
@@ -125,7 +126,7 @@ export function ViewportHudOverlay({
                   className="mono"
                   style={{ color: monoCollided ? 'var(--accent-fault)' : 'var(--text-primary)' }}
                 >
-                  {(Math.round((monoDist + 1e-9) * 100) / 100).toFixed(2)}m
+                  {fmtDist(monoDist)}m
                 </strong>
               </div>
               <div className="metric-mini">
@@ -146,7 +147,7 @@ export function ViewportHudOverlay({
                 <span className="arch-title" style={{ color: 'var(--accent-nominal)' }}>
                   QNX 8.0 MICROKERNEL
                 </span>
-                <span className="arch-sub mono">4 UIDs · aegis/brake_write · MsgReply IPC</span>
+                <span className="arch-sub mono">4 non-root UIDs · aegis/brake_write · MsgReply IPC</span>
               </div>
               <div className={`status-chip ${qnxChipClass}`}>{qnxChipLabel}</div>
             </div>
@@ -161,7 +162,7 @@ export function ViewportHudOverlay({
                 {procs && procs.lidar.restarts > 0 ? ' ↺' : ''}
               </span>
 
-              <span className={`ipc-pipe ${link1Flow ? 'flowing' : 'stalled'}`}>
+              <span className={`ipc-pipe ${link1Flow ? 'flowing' : qnxWatchdog ? 'warn' : 'stalled'}`}>
                 <span className="ipc-pipe-line" />
                 {link1Flow && <span className="ipc-packet" />}
               </span>
@@ -175,7 +176,7 @@ export function ViewportHudOverlay({
                 {procs && procs.planner.restarts > 0 ? ' ↺' : ''}
               </span>
 
-              <span className={`ipc-pipe ${link2Flow ? 'flowing' : 'stalled'}`}>
+              <span className={`ipc-pipe ${link2Flow ? 'flowing' : qnxWatchdog ? 'warn' : 'stalled'}`}>
                 <span className="ipc-pipe-line" />
                 {link2Flow && <span className="ipc-packet" />}
               </span>
@@ -227,9 +228,9 @@ export function ViewportHudOverlay({
                 {rogueBlocks > 0 ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
                 <span>
                   {qnxWatchdog
-                    ? '35MS KERNEL WATCHDOG AEB HOLD ACTIVE (100%) — ZERO DROPPED BRAKING'
+                    ? '35ms KERNEL WATCHDOG AEB HOLD ACTIVE (100%) — ZERO DROPPED BRAKING'
                     : qnxSafeStop
-                      ? `SAFE STOP AT ${(Math.round((qnxDist + 1e-9) * 100) / 100).toFixed(2)}M CLEARANCE · ${spec.qnxMechanismLabel}`
+                      ? `SAFE STOP AT ${fmtDist(qnxDist)}m CLEARANCE · ${spec.qnxMechanismLabel}`
                       : rogueBlocks > 0
                         ? `KERNEL ABILITY 'aegis/brake_write' BLOCKED UID-200 (${rogueBlocks} EPERM)`
                         : `PROCMGR_EVENT GUARDIAN RESPAWNED ISOLATED SERVER (#${respawns})`}
@@ -254,7 +255,7 @@ export function ViewportHudOverlay({
                   className="mono"
                   style={{ color: qnxSafeStop ? 'var(--accent-nominal)' : 'var(--text-primary)' }}
                 >
-                  {(Math.round((qnxDist + 1e-9) * 100) / 100).toFixed(2)}m
+                  {fmtDist(qnxDist)}m
                 </strong>
               </div>
               <div className="metric-mini">

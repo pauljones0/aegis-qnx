@@ -2,6 +2,7 @@
 #include <sched.h>
 #include <secpol/secpol.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,7 @@ typedef struct {
 
 static slog2_buffer_t g_slog = NULL;
 static int g_brake_ability = -1;
+static int g_status_ability = -1;
 
 static uint32_t g_last_cmd_tick = 0;
 static uint32_t g_aeb_active = 0;
@@ -38,6 +40,13 @@ static RESMGR_OCB_T *g_wait_ocb = NULL;
 static aegis_actuator_status_t g_wait_req;
 static timer_t g_wd_timer;
 static int g_wd_timer_ready = 0;
+static uint64_t g_wd_deadline_ns = 0;
+
+static uint64_t monotonic_ns(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec;
+}
 
 static void init_slog(void) {
     slog2_buffer_set_config_t cfg;
@@ -52,17 +61,25 @@ static void init_slog(void) {
     }
 }
 
-static void arm_watchdog_timer_ms(int ms) {
+static void arm_watchdog_timer_ns(uint64_t deadline_ns) {
     if (!g_wd_timer_ready) return;
+    g_wd_deadline_ns = deadline_ns;
     struct itimerspec its;
     memset(&its, 0, sizeof(its));
-    its.it_value.tv_sec = ms / 1000;
-    its.it_value.tv_nsec = (long)(ms % 1000) * 1000000L;
-    timer_settime(g_wd_timer, 0, &its, NULL);
+    its.it_value.tv_sec = (time_t)(deadline_ns / 1000000000ULL);
+    its.it_value.tv_nsec = (long)(deadline_ns % 1000000000ULL);
+    timer_settime(g_wd_timer, TIMER_ABSTIME, &its, NULL);
+}
+
+static void arm_watchdog_timer_ms(int ms) {
+    uint64_t now_ns = monotonic_ns();
+    if (now_ns == 0) return;
+    arm_watchdog_timer_ns(now_ns + (uint64_t)ms * 1000000ULL);
 }
 
 static void disarm_watchdog_timer(void) {
     if (!g_wd_timer_ready) return;
+    g_wd_deadline_ns = 0;
     struct itimerspec its;
     memset(&its, 0, sizeof(its));
     timer_settime(g_wd_timer, 0, &its, NULL);
@@ -102,7 +119,14 @@ static int on_watchdog_pulse(message_context_t *ctp, int code, unsigned flags, v
     (void)code;
     (void)flags;
     (void)handle;
-    if (g_wait_rcvid == 0) return 0;
+    if (g_wait_rcvid == 0 || g_wd_deadline_ns == 0) return 0;
+
+    /* Ignore stale queued pulses if timer was disarmed/re-armed; if active deadline hasn't elapsed yet, re-arm it */
+    uint64_t now_ns = monotonic_ns();
+    if (now_ns > 0 && now_ns < g_wd_deadline_ns) {
+        arm_watchdog_timer_ns(g_wd_deadline_ns);
+        return 0;
+    }
 
     if (g_wait_req.current_tick > 0 && g_last_cmd_tick < g_wait_req.current_tick &&
         (g_wait_req.hazard_active || g_aeb_active || g_watchdog_tripped || g_last_cmd_tick > 0)) {
@@ -112,30 +136,29 @@ static int on_watchdog_pulse(message_context_t *ctp, int code, unsigned flags, v
                    g_wait_req.current_tick, g_last_cmd_tick);
         }
         g_watchdog_tripped = 1;
-        if (g_wait_req.hazard_active || g_aeb_active) {
-            g_brake_pct = 100.0;
-            g_aeb_active = 1;
-        }
+        g_brake_pct = 100.0;
+        g_aeb_active = 1;
     }
+    g_wd_deadline_ns = 0;
     reply_status_waiter();
     return 0;
 }
 
 /* Genuine QNX kernel custom-ability check via iofunc_client_info_able() */
-static int caller_has_brake_ability(resmgr_context_t *ctp, RESMGR_OCB_T *ocb,
-                                    uid_t *uid_out, pid_t *pid_out) {
+static int caller_has_ability(resmgr_context_t *ctp, RESMGR_OCB_T *ocb, int ability_id,
+                              uid_t *uid_out, pid_t *pid_out) {
     const iofunc_ocb_t *io_ocb = (const iofunc_ocb_t *)ocb;
     struct _client_info *cinfo = NULL;
     struct _client_able ab;
     memset(&ab, 0, sizeof(ab));
-    ab.ability = (g_brake_ability >= 0) ? (uint32_t)g_brake_ability : PROCMGR_AID_EOL;
+    ab.ability = (ability_id >= 0) ? (uint32_t)ability_id : PROCMGR_AID_EOL;
 
-    int rc = iofunc_client_info_able(ctp, io_ocb->ioflag, &cinfo, 0, &ab, (g_brake_ability >= 0) ? 1 : 0);
+    int rc = iofunc_client_info_able(ctp, io_ocb->ioflag, &cinfo, 0, &ab, (ability_id >= 0) ? 1 : 0);
     if (rc != EOK || cinfo == NULL) {
         if (g_slog != NULL) {
             slog2f(g_slog, 0, SLOG2_WARNING,
-                   "iofunc_client_info_able failed rc=%d (%s) g_brake_ability=%d",
-                   rc, strerror(rc > 0 ? rc : errno), g_brake_ability);
+                   "iofunc_client_info_able failed rc=%d (%s) ability_id=%d",
+                   rc, strerror(rc > 0 ? rc : errno), ability_id);
         }
         if (uid_out) *uid_out = (uid_t)-1;
         if (pid_out) *pid_out = -1;
@@ -144,20 +167,27 @@ static int caller_has_brake_ability(resmgr_context_t *ctp, RESMGR_OCB_T *ocb,
     }
     if (uid_out) *uid_out = cinfo->cred.euid;
     if (pid_out) *pid_out = cinfo->pid;
-    int allowed = (g_brake_ability >= 0) && ((cinfo->flags & _NTO_CI_UNABLE) == 0) && (ab.flags != 0);
+    int allowed = (ability_id >= 0) && ((cinfo->flags & _NTO_CI_UNABLE) == 0) && (ab.flags != 0);
     iofunc_client_info_ext_free(&cinfo);
     return allowed;
 }
 
 static int actuator_unblock(resmgr_context_t *ctp, io_pulse_t *msg, RESMGR_OCB_T *ocb) {
-    if (g_wait_rcvid != 0 && (ctp->rcvid == g_wait_rcvid || ocb == g_wait_ocb)) {
+    int st = iofunc_unblock_default(ctp, msg, (iofunc_ocb_t *)ocb);
+    if (st != _RESMGR_DEFAULT) {
+        return st;
+    }
+    struct _msg_info info;
+    if (MsgInfo(ctp->rcvid, &info) != -1 && (info.flags & _NTO_MI_UNBLOCK_REQ) != 0 &&
+        g_wait_rcvid != 0 && ctp->rcvid == g_wait_rcvid) {
         rcvid_t r = g_wait_rcvid;
         g_wait_rcvid = 0;
         g_wait_ocb = NULL;
         disarm_watchdog_timer();
         MsgError(r, EINTR);
+        return _RESMGR_NOREPLY;
     }
-    return iofunc_unblock_default(ctp, msg, (iofunc_ocb_t *)ocb);
+    return _RESMGR_DEFAULT;
 }
 
 static int actuator_close_ocb(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *ocb) {
@@ -171,6 +201,13 @@ static int actuator_close_ocb(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_
     return iofunc_close_ocb_default(ctp, reserved, (iofunc_ocb_t *)ocb);
 }
 
+static int check_devctl_in_bytes(const resmgr_context_t *ctp, const io_devctl_t *msg, size_t need) {
+    if (msg->i.nbytes < need) return 0;
+    if (ctp->info.srcmsglen < 0) return 0;
+    if ((uint64_t)ctp->info.srcmsglen < (uint64_t)ctp->offset + sizeof(msg->i) + need) return 0;
+    return 1;
+}
+
 static int actuator_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb) {
     int status = iofunc_devctl_default(ctp, msg, ocb);
     if (status != _RESMGR_DEFAULT) {
@@ -178,11 +215,10 @@ static int actuator_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T
     }
 
     const int dcmd = msg->i.dcmd;
-    const uint32_t in_bytes = msg->i.nbytes;
     void *data = _DEVCTL_DATA(msg->i);
 
     if (dcmd == DCMD_AEGIS_SET_CMD) {
-        if (in_bytes < sizeof(aegis_cmd_t)) {
+        if (!check_devctl_in_bytes(ctp, msg, sizeof(aegis_cmd_t))) {
             return EINVAL;
         }
         aegis_cmd_t cmd;
@@ -190,7 +226,7 @@ static int actuator_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T
 
         uid_t caller_uid = (uid_t)-1;
         pid_t caller_pid = -1;
-        if (!caller_has_brake_ability(ctp, ocb, &caller_uid, &caller_pid)) {
+        if (!caller_has_ability(ctp, ocb, g_brake_ability, &caller_uid, &caller_pid)) {
             g_rogue_blocks++;
             g_denied_uid = (uint32_t)caller_uid;
             g_denied_pid = (int32_t)caller_pid;
@@ -201,6 +237,11 @@ static int actuator_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T
                        AEGIS_ABILITY_BRAKE_WRITE, (int)caller_pid, (unsigned)caller_uid);
             }
             return EPERM;
+        }
+
+        if (!aegis_isfinite(cmd.brake_pct) || cmd.brake_pct < 0.0 || cmd.brake_pct > 100.0 ||
+            !aegis_isfinite(cmd.steer_rad) || (cmd.tick < g_last_cmd_tick && g_last_cmd_tick != 0)) {
+            return EINVAL;
         }
 
         g_last_cmd_tick = cmd.tick;
@@ -222,7 +263,12 @@ static int actuator_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T
     }
 
     if (dcmd == DCMD_AEGIS_GET_STATUS || dcmd == DCMD_AEGIS_WAIT_STATUS) {
-        if (in_bytes < sizeof(aegis_actuator_status_t)) {
+        uid_t caller_uid = (uid_t)-1;
+        pid_t caller_pid = -1;
+        if (!caller_has_ability(ctp, ocb, g_status_ability, &caller_uid, &caller_pid)) {
+            return EPERM;
+        }
+        if (!check_devctl_in_bytes(ctp, msg, sizeof(aegis_actuator_status_t))) {
             return EINVAL;
         }
         aegis_actuator_status_t req;
@@ -258,26 +304,39 @@ int main(void) {
     struct sched_param sp;
     memset(&sp, 0, sizeof(sp));
     sp.sched_priority = PRIO_BRAKE;
-    sched_setparam(0, &sp);
+    if (sched_setparam(0, &sp) != 0) {
+        perror("aegis-brake sched_setparam");
+        return EXIT_FAILURE;
+    }
 
     init_slog();
     g_brake_ability = procmgr_ability_lookup(AEGIS_ABILITY_BRAKE_WRITE);
+    g_status_ability = procmgr_ability_lookup(AEGIS_ABILITY_ACTUATOR_STATUS);
 
-    dispatch_t *dpp = dispatch_create();
+    int chid = ChannelCreate(_NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT | _NTO_CHF_FIXED_PRIORITY);
+    if (chid == -1) {
+        perror("ChannelCreate brake");
+        return EXIT_FAILURE;
+    }
+    dispatch_t *dpp = dispatch_create_channel(chid, 0);
     if (dpp == NULL) {
-        perror("dispatch_create");
+        perror("dispatch_create_channel brake");
         return EXIT_FAILURE;
     }
 
     int wd_code = pulse_attach(dpp, MSG_FLAG_ALLOC_PULSE, 0, on_watchdog_pulse, NULL);
     int wd_coid = message_connect(dpp, MSG_FLAG_SIDE_CHANNEL);
-    if (wd_code >= 0 && wd_coid >= 0) {
-        struct sigevent ev;
-        SIGEV_PULSE_INIT(&ev, wd_coid, PRIO_BRAKE, wd_code, 0);
-        if (timer_create(CLOCK_MONOTONIC, &ev, &g_wd_timer) == 0) {
-            g_wd_timer_ready = 1;
-        }
+    if (wd_code < 0 || wd_coid < 0) {
+        perror("watchdog pulse/connect");
+        return EXIT_FAILURE;
     }
+    struct sigevent ev;
+    SIGEV_PULSE_INIT(&ev, wd_coid, PRIO_BRAKE, wd_code, 0);
+    if (timer_create(CLOCK_MONOTONIC, &ev, &g_wd_timer) != 0) {
+        perror("timer_create watchdog");
+        return EXIT_FAILURE;
+    }
+    g_wd_timer_ready = 1;
 
     resmgr_attr_t attr;
     memset(&attr, 0, sizeof(attr));
@@ -288,7 +347,7 @@ int main(void) {
     resmgr_io_funcs_t ifuncs;
     iofunc_attr_t ioattr;
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &cfuncs, _RESMGR_IO_NFUNCS, &ifuncs);
-    /* Mode 0666 allows unprivileged clients to connect so kernel ability denial in devctl returns EPERM */
+    /* Mode 0666 allows client attach so custom kernel ability check in devctl rejects with EPERM */
     iofunc_attr_init(&ioattr, S_IFCHR | 0666, NULL, NULL);
     ifuncs.devctl = actuator_devctl;
     ifuncs.unblock = actuator_unblock;
@@ -308,9 +367,9 @@ int main(void) {
 
     if (g_slog != NULL) {
         slog2f(g_slog, 0, SLOG2_INFO,
-               "aegis-brake online pid=%d uid=%u prio=%d ability_id=%d (%s) path=%s",
+               "aegis-brake online pid=%d uid=%u prio=%d brake_able=%d status_able=%d path=%s",
                (int)getpid(), (unsigned)getuid(), PRIO_BRAKE,
-               g_brake_ability, AEGIS_ABILITY_BRAKE_WRITE, AEGIS_ACTUATOR_PATH);
+               g_brake_ability, g_status_ability, AEGIS_ACTUATOR_PATH);
     }
 
     for (;;) {

@@ -7,6 +7,7 @@
 #include <sys/dispatch.h>
 #include <sys/iofunc.h>
 #include <sys/neutrino.h>
+#include <sys/procmgr.h>
 #include <sys/slog2.h>
 #include <unistd.h>
 
@@ -19,6 +20,8 @@ typedef struct {
 
 static aegis_scan_t g_scan;
 static slog2_buffer_t g_slog = NULL;
+static int g_lidar_write_ability = -1;
+static int g_lidar_read_ability = -1;
 
 static rcvid_t g_wait_rcvid = 0;
 static RESMGR_OCB_T *g_wait_ocb = NULL;
@@ -37,6 +40,24 @@ static void init_slog(void) {
     }
 }
 
+static int caller_has_ability(resmgr_context_t *ctp, RESMGR_OCB_T *ocb, int ability_id) {
+    if (ability_id < 0) return 0;
+    const iofunc_ocb_t *io_ocb = (const iofunc_ocb_t *)ocb;
+    struct _client_info *cinfo = NULL;
+    struct _client_able ab;
+    memset(&ab, 0, sizeof(ab));
+    ab.ability = (uint32_t)ability_id;
+
+    int rc = iofunc_client_info_able(ctp, io_ocb->ioflag, &cinfo, 0, &ab, 1);
+    if (rc != EOK || cinfo == NULL) {
+        if (cinfo) iofunc_client_info_ext_free(&cinfo);
+        return 0;
+    }
+    int allowed = ((cinfo->flags & _NTO_CI_UNABLE) == 0) && (ab.flags != 0);
+    iofunc_client_info_ext_free(&cinfo);
+    return allowed;
+}
+
 static void clear_waiter_err(int err) {
     if (g_wait_rcvid != 0) {
         rcvid_t r = g_wait_rcvid;
@@ -47,10 +68,17 @@ static void clear_waiter_err(int err) {
 }
 
 static int lidar_unblock(resmgr_context_t *ctp, io_pulse_t *msg, RESMGR_OCB_T *ocb) {
-    if (g_wait_rcvid != 0 && (ctp->rcvid == g_wait_rcvid || ocb == g_wait_ocb)) {
-        clear_waiter_err(EINTR);
+    int st = iofunc_unblock_default(ctp, msg, (iofunc_ocb_t *)ocb);
+    if (st != _RESMGR_DEFAULT) {
+        return st;
     }
-    return iofunc_unblock_default(ctp, msg, (iofunc_ocb_t *)ocb);
+    struct _msg_info info;
+    if (MsgInfo(ctp->rcvid, &info) != -1 && (info.flags & _NTO_MI_UNBLOCK_REQ) != 0 &&
+        g_wait_rcvid != 0 && ctp->rcvid == g_wait_rcvid) {
+        clear_waiter_err(EINTR);
+        return _RESMGR_NOREPLY;
+    }
+    return _RESMGR_DEFAULT;
 }
 
 static int lidar_close_ocb(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *ocb) {
@@ -60,20 +88,34 @@ static int lidar_close_ocb(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *
     return iofunc_close_ocb_default(ctp, reserved, (iofunc_ocb_t *)ocb);
 }
 
+static int check_devctl_in_bytes(const resmgr_context_t *ctp, const io_devctl_t *msg, size_t need) {
+    if (msg->i.nbytes < need) return 0;
+    if (ctp->info.srcmsglen < 0) return 0;
+    if ((uint64_t)ctp->info.srcmsglen < (uint64_t)ctp->offset + sizeof(msg->i) + need) return 0;
+    return 1;
+}
+
 static int lidar_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb) {
     int status = iofunc_devctl_default(ctp, msg, ocb);
     if (status != _RESMGR_DEFAULT) {
         return status;
     }
     const int dcmd = msg->i.dcmd;
-    const uint32_t in_bytes = msg->i.nbytes;
     void *data = _DEVCTL_DATA(msg->i);
 
     if (dcmd == DCMD_AEGIS_SET_SCAN) {
-        if (in_bytes < sizeof(aegis_scan_t)) {
+        if (!caller_has_ability(ctp, ocb, g_lidar_write_ability)) {
+            return EPERM;
+        }
+        if (!check_devctl_in_bytes(ctp, msg, sizeof(aegis_scan_t))) {
             return EINVAL;
         }
-        memcpy(&g_scan, data, sizeof(g_scan));
+        aegis_scan_t incoming;
+        memcpy(&incoming, data, sizeof(incoming));
+        if (incoming.tick <= g_scan.tick && g_scan.tick != 0) {
+            return EINVAL;
+        }
+        g_scan = incoming;
 
         /* Immediately wake planner waiting in blocking DCMD_AEGIS_WAIT_SCAN via MsgReply */
         if (g_wait_rcvid != 0 && g_scan.tick > g_wait_after_tick) {
@@ -94,14 +136,18 @@ static int lidar_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o
         return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o));
     }
 
-    if (dcmd == DCMD_AEGIS_GET_SCAN || dcmd == DCMD_AEGIS_WAIT_SCAN) {
-        if (in_bytes < sizeof(aegis_scan_t)) {
+    if (dcmd == DCMD_AEGIS_WAIT_SCAN) {
+        if (!caller_has_ability(ctp, ocb, g_lidar_read_ability) &&
+            !caller_has_ability(ctp, ocb, g_lidar_write_ability)) {
+            return EPERM;
+        }
+        if (!check_devctl_in_bytes(ctp, msg, sizeof(aegis_scan_t))) {
             return EINVAL;
         }
         aegis_scan_t req;
         memcpy(&req, data, sizeof(req));
 
-        if (dcmd == DCMD_AEGIS_WAIT_SCAN && g_scan.tick <= req.tick) {
+        if (g_scan.tick <= req.tick) {
             if (g_wait_rcvid != 0) {
                 clear_waiter_err(EINTR);
             }
@@ -119,6 +165,19 @@ static int lidar_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o
         return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + sizeof(copy));
     }
 
+    if (dcmd == DCMD_AEGIS_GET_SCAN) {
+        if (!caller_has_ability(ctp, ocb, g_lidar_read_ability) &&
+            !caller_has_ability(ctp, ocb, g_lidar_write_ability)) {
+            return EPERM;
+        }
+        aegis_scan_t copy = g_scan;
+        memset(&msg->o, 0, sizeof(msg->o));
+        memcpy(data, &copy, sizeof(copy));
+        msg->o.ret_val = EOK;
+        msg->o.nbytes = (uint32_t)sizeof(copy);
+        return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + sizeof(copy));
+    }
+
     return ENOSYS;
 }
 
@@ -126,14 +185,24 @@ int main(void) {
     struct sched_param sp;
     memset(&sp, 0, sizeof(sp));
     sp.sched_priority = PRIO_LIDAR;
-    sched_setparam(0, &sp);
+    if (sched_setparam(0, &sp) != 0) {
+        perror("aegis-lidar sched_setparam");
+        return EXIT_FAILURE;
+    }
 
     init_slog();
     memset(&g_scan, 0, sizeof(g_scan));
+    g_lidar_write_ability = procmgr_ability_lookup(AEGIS_ABILITY_LIDAR_WRITE);
+    g_lidar_read_ability = procmgr_ability_lookup(AEGIS_ABILITY_LIDAR_READ);
 
-    dispatch_t *dpp = dispatch_create();
+    int chid = ChannelCreate(_NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT | _NTO_CHF_FIXED_PRIORITY);
+    if (chid == -1) {
+        perror("ChannelCreate lidar");
+        return EXIT_FAILURE;
+    }
+    dispatch_t *dpp = dispatch_create_channel(chid, 0);
     if (dpp == NULL) {
-        perror("dispatch_create");
+        perror("dispatch_create_channel lidar");
         return EXIT_FAILURE;
     }
 
@@ -164,8 +233,10 @@ int main(void) {
     }
 
     if (g_slog != NULL) {
-        slog2f(g_slog, 0, SLOG2_INFO, "aegis-lidar online pid=%d uid=%u prio=%d path=%s",
-               (int)getpid(), (unsigned)getuid(), PRIO_LIDAR, AEGIS_LIDAR_PATH);
+        slog2f(g_slog, 0, SLOG2_INFO,
+               "aegis-lidar online pid=%d uid=%u prio=%d write_able=%d read_able=%d path=%s",
+               (int)getpid(), (unsigned)getuid(), PRIO_LIDAR,
+               g_lidar_write_ability, g_lidar_read_ability, AEGIS_LIDAR_PATH);
     }
 
     for (;;) {
