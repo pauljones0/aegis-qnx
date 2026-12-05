@@ -1,0 +1,32 @@
+{
+  "name": "aegis-qnx",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AegisQNX — QNX 8.0 Microkernel vs. Monolithic ADAS Fault-Isolation Cockpit",
+  "scripts": {
+    "sync:data": "mkdir -p client/public/data && cp captures/*.jsonl captures/SHA256SUMS SPIKE_LOG.md client/public/data/",
+    "dev:server": "node server/bridge.mjs --port 4173",
+    "dev:client": "vite --host 127.0.0.1 --port 5173",
+    "build": "npm run sync:data && vite build",
+    "typecheck": "tsc --noEmit",
+    "start": "node server/bridge.mjs --serve-dist --port 4173",
+    "live": "node server/bridge.mjs --serve-dist --boot-qemu --port 4173"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "three": "^0.187.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/three": "^0.187.0",
+    "@types/ws": "^8.18.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

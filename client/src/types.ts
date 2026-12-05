@@ -1,0 +1,86 @@
+export type ScenarioId = 'kill_lidar' | 'segv_planner' | 'cpu_flood' | 'rogue_brake';
+
+export type TransportMode = 'replay' | 'live';
+
+export interface QnxProcInfo {
+  alive: boolean;
+  pid: number;
+  prio: number;
+  real_prio: number;
+  state: string;
+  restarts: number;
+  last_signal: number;
+}
+
+export interface MonoState {
+  alive: boolean;
+  pid: number;
+  last_signal: number;
+  brake_pct: number;
+  steer_rad: number;
+  aeb_active: boolean;
+  prio: number;
+  state: string;
+}
+
+export interface WorldLaneState {
+  speed_mps: number;
+  obstacle_dist_m: number;
+  pos_m: number;
+  collided: boolean;
+}
+
+export interface TelemetryEvent {
+  tick: number;
+  msg: string;
+}
+
+export interface TelemetryFrame {
+  scenario: ScenarioId;
+  tick: number;
+  t_sec: number;
+  hazard: boolean;
+  fault_injected: boolean;
+  mono_world: WorldLaneState;
+  qnx_world: WorldLaneState;
+  mono: MonoState;
+  qnx: {
+    brake_pct: number;
+    steer_rad: number;
+    aeb_active: boolean;
+    watchdog_tripped: boolean;
+    rogue_blocks: number;
+    respawn_count: number;
+    last_cmd_tick: number;
+    procs: {
+      brake: QnxProcInfo;
+      lidar: QnxProcInfo;
+      planner: QnxProcInfo;
+      infotainment: QnxProcInfo;
+    };
+  };
+  events: TelemetryEvent[];
+}
+
+export interface ScenarioSpec {
+  id: ScenarioId;
+  shortLabel: string;
+  title: string;
+  faultTag: string;
+  monoFailureLabel: string;
+  qnxMechanismLabel: string;
+  qnxApis: string[];
+}
+
+export interface CaptureChecksum {
+  file: string;
+  sha256: string;
+  verified?: boolean;
+}
+
+export interface EvidenceData {
+  uname: string;
+  pidin: string;
+  slog2info: string;
+  checksums: CaptureChecksum[];
+}
