@@ -1,39 +1,47 @@
-# AGENTS.md — AegisQNX Engineering Rules
+# AGENTS.md — AegisQNX Engineering & Anti-Facade Rules
 
 ## Project Overview
-AegisQNX is a split-screen autonomous driving fault-isolation cockpit running real C11 QNX 8.0 microkernel processes inside QEMU x86-64 (`aegis-lidar`, `aegis-brake`, `aegis-planner`, `aegis-infotainment`, `aegis-guardian`, `aegis-mono`) connected to a host 3D FSD-style WebGL telemetry UI.
+AegisQNX (`/home/paul/.t3/scratch/2026-11-28-role-mission-you-are-my-f69945f6/aegis-qnx`) is an attachable **QNX 8.0 Microkernel IPC & Kernel-Trace Debugger ("Wireshark for QNX 8.0")** paired with a **Live 2D/3D 5-ECU Autonomous EV Simulation** (`aegis-brake`, `aegis-motor`, `aegis-lidar`, `aegis-planner`, `aegis-infotainment`, supervised by `aegis-guardian`, contrasted against monolithic `aegis-mono`).
 
-## Repo Layout
+## Toolchain & Paths
+- **QNX SDP 8.0:** `source "$HOME/qnx800/qnxsdp-env.sh"`
+  - Verified host compilers: `qcc -Vgcc_ntox86_64` (QEMU) and `qcc -Vgcc_ntoaarch64le` (Raspberry Pi 5)
+  - Policy tools: `secpolcompile`, `mkqnximage --secpol=secure`, `traceprinter`
+  - Verified host environment findings: `sched_aps` / `sys/sched_aps.h` are absent from the free QNX Everywhere SDP 8.0 installation; CPU policing uses native POSIX/QNX **`SCHED_SPORADIC`** + `_NTO_CHF_FIXED_PRIORITY`. Never claim `sched_aps` is active.
+- **Node & Python:** `/home/paul/.local/share/mise/installs/node/latest/bin/{node,npm,npx}` and `/usr/bin/python3`
+- **Chromium SwiftShader Flags:** `--headless=new --no-sandbox --use-gl=angle --use-angle=swiftshader --enable-webgl --ignore-gpu-blocklist`
+
+## Repository Map
 ```text
 aegis-qnx/
-├── qnx/                  # C11 QNX 8.0 resource managers, guardian, planner, infotainment, mono baseline
-├── scripts/              # SDK/QEMU build, boot, 5-scenario spike verification & asset capture
-├── captures/             # Real SHA-256-verified JSONL sessions from QNX 8.0 QEMU (5 scenarios)
-├── assets/               # Hero screenshots and animated demo GIF/MP4 captured from rendered app
-├── server/               # Thin host WebSocket-to-QEMU bridge + ISO 26262 audit bundle endpoint
-├── client/               # Vite/React/Three.js FSD-inspired split-screen cockpit
-├── README.md             # Repository landing page
-├── DEVPOST_SUBMISSION.md # Devpost submission + AI disclosure + Section 4.6(i) compliance statement
-├── DEMO_SCRIPT.md        # Timed <2:45 video & live demo choreography + judge Q&A
-├── PRD.md                # Product specification
-├── AGENTS.md             # Agent rules
-├── DESIGN_TOKENS.md      # Locked visual system tokens
-└── SPIKE_LOG.md          # Verbatim QNX 8.0 build, pidin/abilities, slog2info & QEMU verification logs
+├── qnx/              # C11 QNX 8.0 binaries + qnx/aegis.secpol (compiled immutably into IFS)
+├── bin/              # Standalone `qnxshark` CLI (inspect, convert, attach, diagnose)
+├── tools/wireshark/  # `qnx_ipc.lua` dissector + `qnxshark_extcap.py` live extcap plugin
+├── shared/           # Shared ESM/TS `.kev` parser, `.pcapng` codec, 2D EV physics, AI forensics
+├── server/           # Node HTTP/WS bridge + QnxTargetConnector (QEMU, TCP, qconn, ssh_tracelogger)
+├── client/           # React 19 + Three.js docked cockpit & Wireshark-grade trace workbench
+├── codelab/          # Official qnx/codelabs markdown tutorial
+├── docs/             # Static GitHub Pages build (interactive demo + standalone HTML codelab)
+├── captures/         # Untruncated QNX 8.0 QEMU .jsonl & .kev captures + SHA256SUMS
+├── scripts/          # Build, QEMU capture, round-trip/extcap/CLI/AI tests, Chromium QA & video
+└── assets/           # Verified hero screenshots, Devpost gallery, animated GIF & 1080p MP4
 ```
 
-## Build & Verification Commands
-- **Compile QNX C11 target binaries:**
-  `source ~/qnx800/qnxsdp-env.sh && make -C qnx OUT="$PWD/.run/bin"`
-- **Build disposable QNX 8.0 QEMU image:**
-  `./scripts/build-qnx.sh`
-- **Run 5-scenario live QEMU verification & capture:**
-  `/usr/bin/python3 scripts/spike-verify.py`
-- **Type-check & build cockpit + verify end-to-end live bridge:**
-  `npm run typecheck && npm run build && node scripts/verify-stage2.mjs`
+## Mandatory Build & Verification Gates
+- `source "$HOME/qnx800/qnxsdp-env.sh" && ./scripts/build-qnx.sh --check-aarch64`
+- `/usr/bin/python3 scripts/spike-verify.py` (when C11/policy/image changes)
+- `(cd captures && sha256sum -c SHA256SUMS)`
+- `npm run typecheck && npm run build && npm run build:pages`
+- `node scripts/test-trace-roundtrip.mjs`
+- `node scripts/test-wireshark-extcap.mjs`
+- `node scripts/test-qnxshark-cli.mjs`
+- `node scripts/test-ai-forensics.mjs`
+- `node scripts/verify-stage2.mjs`
+- `node scripts/capture-assets.mjs`
 
-## Coding & Operational Guardrails
-1. **Host Python / Node paths:** Run `python3` (>= 3.10) and `node` (>= 20) from `PATH` cleanly (override Python binary via `PYTHON` env var if needed).
-2. **Strict C11 (`-Werror`):** Every file in `qnx/` must compile with `-std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror`.
-3. **Section 4.6(i) Legal Compliance:** NEVER publish raw QNX OS performance/latency benchmarks or compare QNX against Linux/other OSes. Compare only *Monolithic Single-Process* vs. *QNX Microkernel-Isolated* architectures running our own C11 code.
-4. **Zero Fake Telemetry:** Never synthesize QNX PIDs, signal events, or `EPERM` counts. Always stream from real QEMU runs or replay verified `captures/*.jsonl`.
-5. **Disposable QEMU Boots:** Never mutate golden images in place; always copy to disposable temp directories.
+## Guardrails
+1. **Strict Scope:** Edit ONLY inside `aegis-qnx/`. NEVER modify parent SecPolForge files.
+2. **Section 4.6(i) Compliance:** NEVER compare QNX vs Linux/other OSes or publish raw OS performance benchmarks.
+3. **Zero Automaker Trademarks:** Zero occurrences of trademarked automaker brand names (`! rg -i "tesla|waymo|rivian|mercedes"`).
+4. **Zero Facades:** Track every remaining gap in `FACADE_AUDIT.md` and close each item only with executed command proof.
+5. **Disposable QEMU & Clean Processes:** Never mutate golden images in place; clean up any stray QEMU/bridge/Chromium processes using bracket-quoted `pkill -f "[q]emu"`.

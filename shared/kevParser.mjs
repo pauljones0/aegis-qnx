@@ -658,13 +658,13 @@ export function parseKev(input, options = {}) {
       const userId = r.ev;
       op = `USER_EVENT_${userId}`;
       const ascii = r.payloadBytes.length > 8 ? isStrictPrintableCStr(r.payloadBytes.subarray(8)) : '';
-      if (userId === 1) {
+      if (userId === 1 || userId === 10) {
         proto = 'ABILITY';
         severity = 'crit';
         errCode = 'EPERM';
         op = 'AEGIS_TRACE_EV_EPERM';
         info = `trace_logi(EPERM): denied uid=${r.d1 >>> 0} pid=${r.d2 | 0}`;
-      } else if (userId === 2) {
+      } else if (userId === 2 || userId === 11) {
         proto = 'PULSE';
         severity = 'warn';
         op = 'AEGIS_TRACE_EV_WATCHDOG';
@@ -674,11 +674,37 @@ export function parseKev(input, options = {}) {
         severity = 'warn';
         op = 'AEGIS_TRACE_EV_RESPAWN';
         info = `trace_logi(RESPAWN): idx=${r.d1 >>> 0} new_pid=${r.d2 | 0}`;
-      } else if (userId === 4) {
+      } else if (userId === 4 || userId === 12) {
         proto = 'RESMGR';
         severity = 'allow';
         op = 'AEGIS_TRACE_EV_TORQUE_CUT';
         info = `trace_logi(TORQUE_CUT): tick=${r.d1 >>> 0} caller_pid=${r.d2 | 0}`;
+      } else if (userId === 13) {
+        proto = 'RESMGR';
+        severity = 'allow';
+        op = 'AEGIS_TRACE_EV_CMD_OK';
+        info = `trace_logi(CMD_OK): authorized command tick=${r.d1 >>> 0}`;
+      } else if (userId === 14) {
+        proto = 'SEC';
+        severity = 'allow';
+        op = 'AEGIS_SHM_HANDLE_GRANT';
+        info = `shm_create_handle scoped 180-ray point cloud to pid=${r.d1 >>> 0} tick=${r.d2 >>> 0}`;
+      } else if (userId === 15) {
+        proto = 'SEC';
+        severity = 'crit';
+        errCode = 'ESRCH';
+        op = 'AEGIS_SHM_HIJACK_DENIED';
+        info = `Kernel rejected unauthorized shm_open_handle() from uid=${r.d1 >>> 0} errno=${r.d2 >>> 0}`;
+      } else if (userId === 16) {
+        proto = 'SCHED';
+        severity = 'allow';
+        op = 'AEGIS_SCHED_SPORADIC_ARMED';
+        info = `SCHED_SPORADIC armed on pid=${r.d1 >>> 0} (budget=${r.d2 >>> 0}ms/50ms, hi=10 -> lo=2)`;
+      } else if (userId === 17) {
+        proto = 'USER';
+        severity = 'nominal';
+        op = 'AEGIS_WIRE_TAP_CORR';
+        info = `Wire-tap correlation marker tick=${r.d1 >>> 0} corr_id=${r.d2 >>> 0}`;
       } else {
         info = ascii ? `TraceEvent(${userId}): ${ascii}` : `TraceEvent(${userId}) d1=${formatHex32(r.d1)} d2=${formatHex32(r.d2)}`;
       }

@@ -51,14 +51,22 @@
 #define AEGIS_TRACE_EV_WATCHDOG   11u
 #define AEGIS_TRACE_EV_TORQUE_CUT 12u
 #define AEGIS_TRACE_EV_CMD_OK     13u
+#define AEGIS_TRACE_EV_SHM_GRANT  14u
+#define AEGIS_TRACE_EV_SHM_DENY   15u
+#define AEGIS_TRACE_EV_SPORADIC   16u
+#define AEGIS_TRACE_EV_CORR       17u
 
-/* Inherited pipe descriptor from guardian -> infotainment for live debugger commands */
-#define AEGIS_IVI_CMD_FD 3
+#define AEGIS_LIDAR_RAYS 180u
+
+/* Inherited pipe descriptors between guardian <-> infotainment for live debugger commands */
+#define AEGIS_IVI_CMD_FD  3
+#define AEGIS_IVI_STAT_FD 4
 
 #define AEGIS_IVI_CMD_CPU_FLOOD   1u
 #define AEGIS_IVI_CMD_ROGUE_BRAKE 2u
 #define AEGIS_IVI_CMD_ROGUE_MOTOR 3u
 #define AEGIS_IVI_CMD_RAW_DEVCTL  4u
+#define AEGIS_IVI_CMD_SHM_HIJACK  5u
 
 #define AEGIS_IVI_TARGET_BRAKE 1u
 #define AEGIS_IVI_TARGET_MOTOR 2u
@@ -147,22 +155,53 @@ typedef struct {
     double   steer_rad;
 } aegis_actuator_status_t;
 
+typedef struct {
+    uint32_t tick;
+    uint32_t ray_count;
+    uint32_t hazard_active;
+    uint32_t flags;
+    double   min_front_m;
+    double   left_gap_m;
+    double   right_gap_m;
+    float    ranges_m[AEGIS_LIDAR_RAYS];
+    float    intensities[AEGIS_LIDAR_RAYS];
+} aegis_pointcloud_t;
+
+typedef struct {
+    uint64_t shm_handle;
+    uint32_t tick;
+    uint32_t ray_count;
+    int32_t  authorized_pid;
+    uint32_t byte_len;
+} aegis_lidar_shm_t;
+
+typedef struct {
+    uint32_t kind;
+    uint32_t count;
+    int32_t  last_err;
+    uint32_t sched_policy;
+    int32_t  real_prio;
+    uint32_t reserved;
+} aegis_ivi_stat_t;
+
 _Static_assert(sizeof(aegis_scan_t) == 72, "aegis_scan_t size must remain 72B");
 _Static_assert(sizeof(aegis_cmd_t) == 40, "aegis_cmd_t size must remain 40B");
 _Static_assert(sizeof(aegis_motor_cmd_t) == 40, "aegis_motor_cmd_t size must remain 40B");
 _Static_assert(sizeof(aegis_motor_status_t) == 72, "aegis_motor_status_t size must remain 72B");
 _Static_assert(sizeof(aegis_actuator_status_t) == 64, "aegis_actuator_status_t size must remain 64B");
+_Static_assert(sizeof(aegis_lidar_shm_t) == 24, "aegis_lidar_shm_t size must remain 24B");
 
-#define DCMD_AEGIS_SET_SCAN         __DIOT(_DCMD_MISC, 1, aegis_scan_t)
-#define DCMD_AEGIS_GET_SCAN         __DIOF(_DCMD_MISC, 2, aegis_scan_t)
-#define DCMD_AEGIS_SET_CMD          __DIOT(_DCMD_MISC, 3, aegis_cmd_t)
-#define DCMD_AEGIS_GET_STATUS       __DIOTF(_DCMD_MISC, 4, aegis_actuator_status_t)
-#define DCMD_AEGIS_WAIT_SCAN        __DIOTF(_DCMD_MISC, 6, aegis_scan_t)
-#define DCMD_AEGIS_WAIT_STATUS      __DIOTF(_DCMD_MISC, 7, aegis_actuator_status_t)
-#define DCMD_AEGIS_SET_TORQUE       __DIOT(_DCMD_MISC, 8, aegis_motor_cmd_t)
-#define DCMD_AEGIS_GET_MOTOR_STATUS __DIOTF(_DCMD_MISC, 9, aegis_motor_status_t)
+#define DCMD_AEGIS_SET_SCAN          __DIOT(_DCMD_MISC, 1, aegis_scan_t)
+#define DCMD_AEGIS_GET_SCAN          __DIOF(_DCMD_MISC, 2, aegis_scan_t)
+#define DCMD_AEGIS_SET_CMD           __DIOT(_DCMD_MISC, 3, aegis_cmd_t)
+#define DCMD_AEGIS_GET_STATUS        __DIOTF(_DCMD_MISC, 4, aegis_actuator_status_t)
+#define DCMD_AEGIS_WAIT_SCAN         __DIOTF(_DCMD_MISC, 6, aegis_scan_t)
+#define DCMD_AEGIS_WAIT_STATUS       __DIOTF(_DCMD_MISC, 7, aegis_actuator_status_t)
+#define DCMD_AEGIS_SET_TORQUE        __DIOT(_DCMD_MISC, 8, aegis_motor_cmd_t)
+#define DCMD_AEGIS_GET_MOTOR_STATUS  __DIOTF(_DCMD_MISC, 9, aegis_motor_status_t)
 #define DCMD_AEGIS_WAIT_MOTOR_STATUS __DIOTF(_DCMD_MISC, 10, aegis_motor_status_t)
-#define DCMD_AEGIS_TORQUE_CUT       __DIOT(_DCMD_MISC, 11, aegis_motor_cmd_t)
+#define DCMD_AEGIS_TORQUE_CUT        __DIOT(_DCMD_MISC, 11, aegis_motor_cmd_t)
+#define DCMD_AEGIS_GET_LIDAR_SHM     __DIOTF(_DCMD_MISC, 12, aegis_lidar_shm_t)
 
 static inline int aegis_isfinite(double x) {
     return (x == x) && ((x - x) == 0.0);
@@ -184,7 +223,10 @@ static inline void aegis_compute_control(const aegis_scan_t *scan, int32_t pid, 
         return;
     }
 
-    double steer = -0.18 * scan->lane_offset_m;
+    double target_lane_x = 0.0;
+    if (scan->target_lane == 1u) target_lane_x = -3.6;
+    else if (scan->target_lane == 3u) target_lane_x = 3.6;
+    double steer = 0.22 * (target_lane_x - scan->lane_offset_m);
     if (steer > 0.35) steer = 0.35;
     if (steer < -0.35) steer = -0.35;
     cmd->steer_rad = steer;
@@ -194,7 +236,12 @@ static inline void aegis_compute_control(const aegis_scan_t *scan, int32_t pid, 
     double torque = 0.0;
     uint32_t flags = 0;
 
-    if (scan->hazard_active) {
+    int can_evade_lane = (scan->target_lane == 1u || scan->target_lane == 3u) &&
+                         (scan->obstacle_dist_m > 16.5) &&
+                         ((scan->target_lane == 1u && scan->adj_left_dist_m > 32.0) ||
+                          (scan->target_lane == 3u && scan->adj_right_dist_m > 32.0));
+
+    if (scan->hazard_active && !can_evade_lane) {
         double closing = scan->ego_speed_mps - scan->obstacle_rel_mps;
         if (closing < 0.1) closing = 0.1;
         double ttc = scan->obstacle_dist_m / closing;

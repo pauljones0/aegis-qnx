@@ -36,6 +36,8 @@ export interface QnxProcInfo {
   uid?: number;
   prio: number;
   real_prio: number;
+  sched_policy?: string;
+  secpol_type?: string;
   state: string;
   restarts: number;
   last_signal: number;
@@ -72,6 +74,8 @@ export interface WorldLaneState {
   obstacle_dist_m: number;
   pos_m: number;
   collided: boolean;
+  lane_x?: number;
+  target_lane?: number;
   rpm?: number;
   power_kw?: number;
 }
@@ -94,6 +98,7 @@ export interface WireTapRecord {
   op: string;
   target: string;
   err: number;
+  corr_id?: number;
   hex: string;
 }
 
@@ -117,6 +122,12 @@ export interface TelemetryFrame {
     respawn_count: number;
     last_cmd_tick: number;
     ability?: string;
+    secpol_active?: boolean;
+    secpol_immutable?: boolean;
+    secpol_id?: string;
+    shm_rays?: number;
+    shm_hijack_blocks?: number;
+    shm_hijack_err?: number;
     motor?: QnxMotorState;
     procs: {
       brake: QnxProcInfo;
@@ -160,6 +171,7 @@ export interface CaptureChecksum {
 export interface EvidenceData {
   uname: string;
   pidin: string;
+  secpolTypes?: string;
   abilities?: string;
   slog2info: string;
   checksums: CaptureChecksum[];

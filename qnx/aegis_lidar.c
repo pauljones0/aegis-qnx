@@ -1,17 +1,25 @@
 #include <errno.h>
+#include <fcntl.h>
+#include <math.h>
 #include <sched.h>
+#include <secpol/secpol.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/dispatch.h>
 #include <sys/iofunc.h>
+#include <sys/mman.h>
 #include <sys/neutrino.h>
 #include <sys/procmgr.h>
 #include <sys/slog2.h>
 #include <unistd.h>
 
 #include "aegis_proto.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 typedef struct {
     struct _io_devctl_reply o;
@@ -22,6 +30,9 @@ static aegis_scan_t g_scan;
 static slog2_buffer_t g_slog = NULL;
 static int g_lidar_write_ability = -1;
 static int g_lidar_read_ability = -1;
+
+static int g_shm_fd = -1;
+static aegis_pointcloud_t *g_shm_pc = NULL;
 
 static rcvid_t g_wait_rcvid = 0;
 static RESMGR_OCB_T *g_wait_ocb = NULL;
@@ -40,7 +51,71 @@ static void init_slog(void) {
     }
 }
 
-static int caller_has_ability(resmgr_context_t *ctp, RESMGR_OCB_T *ocb, int ability_id) {
+static int init_pointcloud_shm(void) {
+    int fd = shm_open(SHM_ANON, O_RDWR | O_CREAT, 0600);
+    if (fd < 0) return -1;
+    if (ftruncate(fd, (off_t)sizeof(aegis_pointcloud_t)) != 0) {
+        close(fd);
+        return -1;
+    }
+    void *ptr = mmap(NULL, sizeof(aegis_pointcloud_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (ptr == MAP_FAILED) {
+        close(fd);
+        return -1;
+    }
+    memset(ptr, 0, sizeof(aegis_pointcloud_t));
+    g_shm_fd = fd;
+    g_shm_pc = (aegis_pointcloud_t *)ptr;
+    return 0;
+}
+
+static void synthesize_pointcloud_shm(const aegis_scan_t *s) {
+    if (g_shm_pc == NULL) return;
+    g_shm_pc->tick = s->tick;
+    g_shm_pc->ray_count = AEGIS_LIDAR_RAYS;
+    g_shm_pc->hazard_active = s->hazard_active;
+    g_shm_pc->flags = (uint32_t)s->target_lane;
+    g_shm_pc->min_front_m = s->obstacle_dist_m;
+    g_shm_pc->left_gap_m = s->adj_left_dist_m;
+    g_shm_pc->right_gap_m = s->adj_right_dist_m;
+
+    for (uint32_t i = 0; i < AEGIS_LIDAR_RAYS; i++) {
+        double deg = (double)i * (360.0 / (double)AEGIS_LIDAR_RAYS);
+        if (deg > 180.0) deg -= 360.0;
+        double rad = deg * (M_PI / 180.0);
+        float dist = 92.0f;
+        float inten = 0.25f;
+
+        if (fabs(deg) <= 14.0) {
+            double cos_a = cos(rad);
+            double d = s->obstacle_dist_m / (cos_a > 0.2 ? cos_a : 0.2);
+            if (d < (double)dist) {
+                dist = (float)d;
+                inten = s->hazard_active ? 0.98f : 0.78f;
+            }
+        } else if (deg < -15.0 && deg > -95.0) {
+            double d = s->adj_left_dist_m + fabs(deg + 40.0) * 0.18;
+            if (d < (double)dist) {
+                dist = (float)d;
+                inten = 0.52f;
+            }
+        } else if (deg > 15.0 && deg < 95.0) {
+            double d = s->adj_right_dist_m + fabs(deg - 40.0) * 0.18;
+            if (d < (double)dist) {
+                dist = (float)d;
+                inten = 0.52f;
+            }
+        } else if (fabs(fabs(deg) - 90.0) < 28.0) {
+            /* Side highway barriers at ~6.2 m */
+            dist = 10.5f;
+            inten = 0.35f;
+        }
+        g_shm_pc->ranges_m[i] = dist;
+        g_shm_pc->intensities[i] = inten;
+    }
+}
+
+static int caller_has_ability(resmgr_context_t *ctp, RESMGR_OCB_T *ocb, int ability_id, pid_t *pid_out) {
     if (ability_id < 0) return 0;
     const iofunc_ocb_t *io_ocb = (const iofunc_ocb_t *)ocb;
     struct _client_info *cinfo = NULL;
@@ -50,9 +125,11 @@ static int caller_has_ability(resmgr_context_t *ctp, RESMGR_OCB_T *ocb, int abil
 
     int rc = iofunc_client_info_able(ctp, io_ocb->ioflag, &cinfo, 0, &ab, 1);
     if (rc != EOK || cinfo == NULL) {
+        if (pid_out) *pid_out = -1;
         if (cinfo) iofunc_client_info_ext_free(&cinfo);
         return 0;
     }
+    if (pid_out) *pid_out = cinfo->pid;
     int allowed = ((cinfo->flags & _NTO_CI_UNABLE) == 0) && (ab.flags != 0);
     iofunc_client_info_ext_free(&cinfo);
     return allowed;
@@ -104,7 +181,7 @@ static int lidar_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o
     void *data = _DEVCTL_DATA(msg->i);
 
     if (dcmd == DCMD_AEGIS_SET_SCAN) {
-        if (!caller_has_ability(ctp, ocb, g_lidar_write_ability)) {
+        if (!caller_has_ability(ctp, ocb, g_lidar_write_ability, NULL)) {
             return EPERM;
         }
         if (!check_devctl_in_bytes(ctp, msg, sizeof(aegis_scan_t))) {
@@ -116,6 +193,7 @@ static int lidar_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o
             return EINVAL;
         }
         g_scan = incoming;
+        synthesize_pointcloud_shm(&g_scan);
 
         /* Immediately wake planner waiting in blocking DCMD_AEGIS_WAIT_SCAN via MsgReply */
         if (g_wait_rcvid != 0 && g_scan.tick > g_wait_after_tick) {
@@ -136,9 +214,51 @@ static int lidar_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o
         return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o));
     }
 
+    if (dcmd == DCMD_AEGIS_GET_LIDAR_SHM) {
+        pid_t caller_pid = -1;
+        int can_write = caller_has_ability(ctp, ocb, g_lidar_write_ability, &caller_pid);
+        int can_read = caller_has_ability(ctp, ocb, g_lidar_read_ability, &caller_pid);
+        if (!can_write && !can_read) {
+            (void)trace_logi(AEGIS_TRACE_EV_SHM_DENY, (unsigned)caller_pid, (unsigned)EPERM);
+            return EPERM;
+        }
+        if (g_shm_fd < 0) {
+            return ENODEV;
+        }
+        aegis_lidar_shm_t req;
+        memset(&req, 0, sizeof(req));
+        if (check_devctl_in_bytes(ctp, msg, sizeof(req))) {
+            memcpy(&req, data, sizeof(req));
+        }
+        /* Allow guardian (write holder) to specify target authorized_pid; otherwise scope strictly to caller PID */
+        pid_t scope_pid = (can_write && req.authorized_pid > 0) ? (pid_t)req.authorized_pid : caller_pid;
+        shm_handle_t handle = 0;
+        if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &handle, 0) != 0) {
+            return errno ? errno : EACCES;
+        }
+        req.shm_handle = (uint64_t)handle;
+        req.tick = g_scan.tick;
+        req.ray_count = AEGIS_LIDAR_RAYS;
+        req.authorized_pid = (int32_t)scope_pid;
+        req.byte_len = (uint32_t)sizeof(aegis_pointcloud_t);
+
+        (void)trace_logi(AEGIS_TRACE_EV_SHM_GRANT, (unsigned)scope_pid, (unsigned)req.tick);
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_INFO,
+                   "shm_create_handle scoped handle=0x%llx to pid=%d (%u rays, %uB)",
+                   (unsigned long long)req.shm_handle, (int)scope_pid, req.ray_count, req.byte_len);
+        }
+
+        memset(&msg->o, 0, sizeof(msg->o));
+        memcpy(data, &req, sizeof(req));
+        msg->o.ret_val = EOK;
+        msg->o.nbytes = (uint32_t)sizeof(req);
+        return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + sizeof(req));
+    }
+
     if (dcmd == DCMD_AEGIS_WAIT_SCAN) {
-        if (!caller_has_ability(ctp, ocb, g_lidar_read_ability) &&
-            !caller_has_ability(ctp, ocb, g_lidar_write_ability)) {
+        if (!caller_has_ability(ctp, ocb, g_lidar_read_ability, NULL) &&
+            !caller_has_ability(ctp, ocb, g_lidar_write_ability, NULL)) {
             return EPERM;
         }
         if (!check_devctl_in_bytes(ctp, msg, sizeof(aegis_scan_t))) {
@@ -166,8 +286,8 @@ static int lidar_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o
     }
 
     if (dcmd == DCMD_AEGIS_GET_SCAN) {
-        if (!caller_has_ability(ctp, ocb, g_lidar_read_ability) &&
-            !caller_has_ability(ctp, ocb, g_lidar_write_ability)) {
+        if (!caller_has_ability(ctp, ocb, g_lidar_read_ability, NULL) &&
+            !caller_has_ability(ctp, ocb, g_lidar_write_ability, NULL)) {
             return EPERM;
         }
         aegis_scan_t copy = g_scan;
@@ -191,6 +311,10 @@ int main(void) {
     }
 
     init_slog();
+    if (init_pointcloud_shm() != 0) {
+        perror("init_pointcloud_shm");
+        return EXIT_FAILURE;
+    }
     memset(&g_scan, 0, sizeof(g_scan));
     g_lidar_write_ability = procmgr_ability_lookup(AEGIS_ABILITY_LIDAR_WRITE);
     g_lidar_read_ability = procmgr_ability_lookup(AEGIS_ABILITY_LIDAR_READ);
@@ -220,9 +344,9 @@ int main(void) {
     ifuncs.unblock = lidar_unblock;
     ifuncs.close_ocb = lidar_close_ocb;
 
-    if (resmgr_attach(dpp, &attr, AEGIS_LIDAR_PATH, _FTYPE_ANY, 0,
-                      &cfuncs, &ifuncs, &ioattr) == -1) {
-        perror("resmgr_attach lidar");
+    if (secpol_resmgr_attach(NULL, dpp, &attr, AEGIS_LIDAR_PATH, _FTYPE_ANY, 0,
+                             &cfuncs, &ifuncs, &ioattr, NULL) == -1) {
+        perror("secpol_resmgr_attach lidar");
         return EXIT_FAILURE;
     }
 
@@ -234,9 +358,9 @@ int main(void) {
 
     if (g_slog != NULL) {
         slog2f(g_slog, 0, SLOG2_INFO,
-               "aegis-lidar online pid=%d uid=%u prio=%d write_able=%d read_able=%d path=%s",
+               "aegis-lidar online pid=%d uid=%u prio=%d shm_rays=%u shm_bytes=%zu path=%s",
                (int)getpid(), (unsigned)getuid(), PRIO_LIDAR,
-               g_lidar_write_ability, g_lidar_read_ability, AEGIS_LIDAR_PATH);
+               AEGIS_LIDAR_RAYS, sizeof(aegis_pointcloud_t), AEGIS_LIDAR_PATH);
     }
 
     for (;;) {

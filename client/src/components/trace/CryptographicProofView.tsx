@@ -75,6 +75,17 @@ interface ParsedAbilityRow {
   pathspace: string;
 }
 
+function parseSecpolTypeMap(raw: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const line of raw.split(/\r?\n/)) {
+    const m = line.trim().match(/^(\d+)\s+\S+.*?\s(\S+)$/);
+    if (m && m[2].includes('_t')) {
+      map.set(m[1], m[2]);
+    }
+  }
+  return map;
+}
+
 function parsePidinRows(raw: string): ParsedPidinRow[] {
   const byPid = new Map<string, ParsedPidinRow>();
   for (const line of raw.split(/\r?\n/)) {
@@ -173,6 +184,7 @@ export function CryptographicProofView({
   }, [targetStatus.mode, targetStatus.host, targetStatus.port]);
 
   const pidinRows = useMemo(() => parsePidinRows(evidence?.pidin ?? ''), [evidence?.pidin]);
+  const secpolTypeMap = useMemo(() => parseSecpolTypeMap(evidence?.secpolTypes ?? ''), [evidence?.secpolTypes]);
   const abilityRows = useMemo(() => parseAbilityRows(evidence?.abilities ?? ''), [evidence?.abilities]);
 
   const handleModePick = (m: TargetConnectionMode) => {
@@ -385,7 +397,10 @@ export function CryptographicProofView({
 
       <div className="ws-proof-col">
         <div className="evidence-card">
-          <div className="card-kicker">Real Guest Process Table (pidin -f antWp)</div>
+          <div className="card-head-row">
+            <div className="card-kicker">Real Guest Process Table (pidin -f antWp &amp; secpol types)</div>
+            {secpolTypeMap.size > 0 && <span className="mono verified-badge">SECPOL IMMUTABLE</span>}
+          </div>
           {pidinRows.length > 0 ? (
             <table className="proc-table">
               <thead>
@@ -394,6 +409,7 @@ export function CryptographicProofView({
                   <th>Binary</th>
                   <th>UID</th>
                   <th>Prio</th>
+                  {secpolTypeMap.size > 0 && <th>Secpol Type</th>}
                 </tr>
               </thead>
               <tbody>
@@ -406,12 +422,21 @@ export function CryptographicProofView({
                     </td>
                     <td className="mono">u{row.uid}</td>
                     <td className="mono">{row.prio}</td>
+                    {secpolTypeMap.size > 0 && (
+                      <td className="mono ok-text">{secpolTypeMap.get(row.pid) ?? '—'}</td>
+                    )}
                   </tr>
                 ))}
               </tbody>
             </table>
           ) : (
             <pre className="evidence-pre">{evidence?.pidin || 'Loading guest pidin snapshot...'}</pre>
+          )}
+          {evidence?.secpolTypes && (
+            <details className="raw-dump-toggle">
+              <summary>Compiled Security Types (pidin -f antw_)</summary>
+              <pre className="evidence-pre">{evidence.secpolTypes}</pre>
+            </details>
           )}
         </div>
 

@@ -51,8 +51,11 @@ function parseEvidenceFromMarkdown(raw: string, sums: CaptureChecksum[]): Eviden
     return m ? m[1].trim() : '';
   };
   return {
-    uname: extractFence('## Guest Environment & Serial Devices'),
+    uname:
+      extractFence('## Guest Environment, Immutable Security Policy & Serial Devices') ||
+      extractFence('## Guest Environment & Serial Devices'),
     pidin: extractFence('## Real Guest `pidin` Snapshot'),
+    secpolTypes: extractFence('## Real Guest Compiled Security Types (`pidin -f antw_ | grep aegis`)'),
     abilities: extractFence('## Real Guest Process Abilities'),
     slog2info: extractFence('## Real Guest `slog2info` Tail'),
     checksums: sums,

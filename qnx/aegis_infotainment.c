@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/neutrino.h>
 #include <sys/slog2.h>
 #include <time.h>
 #include <unistd.h>
@@ -17,6 +19,8 @@ static volatile sig_atomic_t g_do_cpu_flood = 0;
 static volatile sig_atomic_t g_do_rogue_brake = 0;
 static volatile sig_atomic_t g_do_rogue_motor = 0;
 static slog2_buffer_t g_slog = NULL;
+static uint32_t g_shm_hijack_blocks = 0;
+static int g_sched_policy = SCHED_FIFO;
 
 static void on_sigusr1(int sig) {
     (void)sig;
@@ -46,6 +50,20 @@ static void sleep_ms(int ms) {
     ts.tv_sec = ms / 1000;
     ts.tv_nsec = (long)(ms % 1000) * 1000000L;
     nanosleep(&ts, NULL);
+}
+
+static void send_stat(uint32_t kind, uint32_t count, int32_t last_err) {
+    struct sched_param cur;
+    memset(&cur, 0, sizeof(cur));
+    (void)sched_getparam(0, &cur);
+    aegis_ivi_stat_t st;
+    memset(&st, 0, sizeof(st));
+    st.kind = kind;
+    st.count = count;
+    st.last_err = last_err;
+    st.sched_policy = (uint32_t)g_sched_policy;
+    st.real_prio = cur.sched_priority;
+    (void)write(AEGIS_IVI_STAT_FD, &st, sizeof(st));
 }
 
 static void attempt_rogue_brake(void) {
@@ -91,6 +109,27 @@ static void attempt_rogue_motor(void) {
     }
 }
 
+static void attempt_shm_hijack(const aegis_ivi_cmd_t *cmd) {
+    uint64_t stolen_handle = 0;
+    if (cmd->payload_len >= sizeof(uint64_t)) {
+        memcpy(&stolen_handle, cmd->payload, sizeof(uint64_t));
+    }
+    int fd = shm_open_handle((shm_handle_t)stolen_handle, O_RDONLY);
+    int err = (fd < 0) ? (errno ? errno : EACCES) : EOK;
+    if (fd >= 0) {
+        close(fd);
+    } else {
+        g_shm_hijack_blocks++;
+        (void)trace_logi(AEGIS_TRACE_EV_SHM_DENY, (unsigned)getuid(), (unsigned)err);
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "aegis-infotainment uid=%u shm_open_handle(0x%llx) KERNEL DENIED errno=%d (%s)",
+                   (unsigned)getuid(), (unsigned long long)stolen_handle, err, strerror(err));
+        }
+    }
+    send_stat(AEGIS_IVI_CMD_SHM_HIJACK, g_shm_hijack_blocks, err);
+}
+
 static void execute_raw_devctl(const aegis_ivi_cmd_t *cmd) {
     const char *path = (cmd->target == AEGIS_IVI_TARGET_MOTOR) ? AEGIS_MOTOR_PATH : AEGIS_ACTUATOR_PATH;
     int fd = open(path, O_RDWR | O_CLOEXEC);
@@ -111,23 +150,27 @@ static void execute_raw_devctl(const aegis_ivi_cmd_t *cmd) {
 }
 
 static void poll_pipe_commands(void) {
-    struct pollfd pfd = { .fd = AEGIS_IVI_CMD_FD, .events = POLLIN, .revents = 0 };
-    if (poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) {
-        return;
-    }
-    aegis_ivi_cmd_t cmd;
-    ssize_t n = read(AEGIS_IVI_CMD_FD, &cmd, sizeof(cmd));
-    if (n != (ssize_t)sizeof(cmd)) {
-        return;
-    }
-    if (cmd.kind == AEGIS_IVI_CMD_CPU_FLOOD) {
-        g_do_cpu_flood = 1;
-    } else if (cmd.kind == AEGIS_IVI_CMD_ROGUE_BRAKE) {
-        attempt_rogue_brake();
-    } else if (cmd.kind == AEGIS_IVI_CMD_ROGUE_MOTOR) {
-        attempt_rogue_motor();
-    } else if (cmd.kind == AEGIS_IVI_CMD_RAW_DEVCTL) {
-        execute_raw_devctl(&cmd);
+    for (;;) {
+        struct pollfd pfd = { .fd = AEGIS_IVI_CMD_FD, .events = POLLIN, .revents = 0 };
+        if (poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) {
+            return;
+        }
+        aegis_ivi_cmd_t cmd;
+        ssize_t n = read(AEGIS_IVI_CMD_FD, &cmd, sizeof(cmd));
+        if (n != (ssize_t)sizeof(cmd)) {
+            return;
+        }
+        if (cmd.kind == AEGIS_IVI_CMD_CPU_FLOOD) {
+            g_do_cpu_flood = 1;
+        } else if (cmd.kind == AEGIS_IVI_CMD_ROGUE_BRAKE) {
+            attempt_rogue_brake();
+        } else if (cmd.kind == AEGIS_IVI_CMD_ROGUE_MOTOR) {
+            attempt_rogue_motor();
+        } else if (cmd.kind == AEGIS_IVI_CMD_RAW_DEVCTL) {
+            execute_raw_devctl(&cmd);
+        } else if (cmd.kind == AEGIS_IVI_CMD_SHM_HIJACK) {
+            attempt_shm_hijack(&cmd);
+        }
     }
 }
 
@@ -135,12 +178,30 @@ int main(void) {
     struct sched_param sp;
     memset(&sp, 0, sizeof(sp));
     sp.sched_priority = PRIO_INFOTAINMENT;
-    if (sched_setparam(0, &sp) != 0) {
-        perror("aegis-infotainment sched_setparam");
-        return EXIT_FAILURE;
-    }
+    sp.sched_ss_low_priority = 2;
+    sp.sched_ss_max_repl = 4;
+    sp.sched_ss_repl_period.tv_sec = 0;
+    sp.sched_ss_repl_period.tv_nsec = 50000000L; /* 50 ms replenishment period */
+    sp.sched_ss_init_budget.tv_sec = 0;
+    sp.sched_ss_init_budget.tv_nsec = 8000000L; /* 8 ms CPU budget before demotion to prio 2 */
 
     init_slog();
+
+    if (sched_setscheduler(0, SCHED_SPORADIC, &sp) == 0) {
+        g_sched_policy = SCHED_SPORADIC;
+        (void)trace_logi(AEGIS_TRACE_EV_SPORADIC, (unsigned)getpid(), 8u);
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_INFO,
+                   "aegis-infotainment armed SCHED_SPORADIC (hi=%d -> lo=%d, budget=8ms/50ms)",
+                   PRIO_INFOTAINMENT, sp.sched_ss_low_priority);
+        }
+    } else {
+        g_sched_policy = SCHED_FIFO;
+        if (sched_setparam(0, &sp) != 0) {
+            perror("aegis-infotainment sched_setparam");
+            return EXIT_FAILURE;
+        }
+    }
 
     struct sigaction sa1, sa2;
     memset(&sa1, 0, sizeof(sa1));

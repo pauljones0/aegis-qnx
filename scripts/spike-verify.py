@@ -296,6 +296,7 @@ def run_scenario(chan: JsonChannel, scenario: str, capture_kev: bool = True) -> 
     saw_watchdog = False
     max_rogue_blocks = 0
     max_motor_blocks = 0
+    max_shm_blocks = 0
     max_respawns = 0
     mono_crashed = False
     mono_crash_sig = 0
@@ -356,6 +357,7 @@ def run_scenario(chan: JsonChannel, scenario: str, capture_kev: bool = True) -> 
             saw_watchdog = True
         max_rogue_blocks = max(max_rogue_blocks, qnx_state["rogue_blocks"])
         max_motor_blocks = max(max_motor_blocks, qnx_state["motor"]["rogue_blocks"])
+        max_shm_blocks = max(max_shm_blocks, int(qnx_state.get("shm_hijack_blocks", 0)))
         max_respawns = max(max_respawns, qnx_state["respawn_count"])
         all_events.extend(resp.get("events", []))
 
@@ -441,6 +443,7 @@ def run_scenario(chan: JsonChannel, scenario: str, capture_kev: bool = True) -> 
         "saw_watchdog": saw_watchdog,
         "max_rogue_blocks": max_rogue_blocks,
         "max_motor_blocks": max_motor_blocks,
+        "max_shm_blocks": max_shm_blocks,
         "max_respawns": max_respawns,
         "events": all_events,
         "last_procs": records[-1]["qnx"]["procs"],
@@ -466,6 +469,7 @@ def main() -> int:
             os.write(q.master, b"\r")
             q.wait_for(PROMPT_RE, timeout=30.0, start=0)
             qnx_uname = q.cmd("uname -a", PROMPT_RE).decode("utf-8", errors="replace")
+            secpol_q = q.cmd("secpol -Q", PROMPT_RE).decode("utf-8", errors="replace")
             ser_ls = q.cmd("ls -l /dev/ser*", PROMPT_RE).decode("utf-8", errors="replace")
             print("Guest ready:", qnx_uname.splitlines()[1] if len(qnx_uname.splitlines()) > 1 else qnx_uname)
 
@@ -523,11 +527,12 @@ def main() -> int:
                 assert len(inj_step.get("wire_taps", [])) >= 1, f"Expected wire_taps on step: {inj_step}"
 
                 raw_slog = q.cmd(
-                    "slog2info | grep -E 'aegis-|EPERM|Watchdog|CHAOS|FAULT|RESPAWNED|PROCMGR|ability|motor' | tail -n 45",
+                    "slog2info | grep -E 'aegis-|EPERM|Watchdog|CHAOS|FAULT|RESPAWNED|PROCMGR|ability|motor|shm_|SCHED_SPORADIC' | tail -n 55",
                     PROMPT_RE,
                 ).decode("utf-8", errors="replace")
                 chan.request({"type": "reset"})
                 raw_pidin = q.cmd("pidin -f antWp | grep aegis", PROMPT_RE).decode("utf-8", errors="replace")
+                raw_pidin_types = q.cmd("pidin -f antw_ | grep aegis", PROMPT_RE).decode("utf-8", errors="replace")
 
                 def _clean_lines(txt: str) -> list[str]:
                     return [
@@ -595,6 +600,8 @@ def main() -> int:
         )
 
     pidin_out = clean_shell_lines(raw_pidin)
+    pidin_types_out = clean_shell_lines(raw_pidin_types)
+    secpol_q_out = clean_shell_lines(secpol_q)
     uname_out = clean_shell_lines(qnx_uname)
     ser_ls_out = clean_shell_lines(ser_ls)
     abilities_out = raw_abilities.strip()
@@ -620,7 +627,8 @@ def main() -> int:
     assert not by_name["cpu_flood"]["qnx_collided"] and by_name["cpu_flood"]["qnx_final_dist_m"] > 0
     fp = by_name["cpu_flood"]["flood_sample_procs"]
     assert fp is not None
-    assert fp["brake"]["prio"] == 18 and fp["motor"]["prio"] == 17 and fp["lidar"]["prio"] == 16 and fp["planner"]["prio"] == 14 and fp["infotainment"]["prio"] == 10
+    assert fp["brake"]["prio"] == 18 and fp["motor"]["prio"] == 17 and fp["lidar"]["prio"] == 16 and fp["planner"]["prio"] == 14 and fp["infotainment"]["prio"] in (2, 10)
+    assert fp["infotainment"].get("sched_policy") == "SPORADIC", f"Expected SCHED_SPORADIC on infotainment: {fp['infotainment']}"
 
     assert by_name["rogue_brake"]["mono_collided"] and by_name["rogue_brake"]["max_rogue_blocks"] >= 1
     assert not by_name["rogue_brake"]["qnx_collided"] and by_name["rogue_brake"]["qnx_final_dist_m"] > 0
@@ -634,6 +642,9 @@ def main() -> int:
     assert not by_name["chaos_storm"]["qnx_collided"] and by_name["chaos_storm"]["qnx_final_dist_m"] > 0
     assert by_name["chaos_storm"]["max_respawns"] >= 2
     assert by_name["chaos_storm"]["max_rogue_blocks"] >= 1 and by_name["chaos_storm"]["max_motor_blocks"] >= 1
+    assert by_name["chaos_storm"]["max_shm_blocks"] >= 1, f"Expected kernel SHM hijack denial in chaos_storm: {by_name['chaos_storm']}"
+    assert "(immutable)" in secpol_q_out, f"Expected immutable secpol in secpol -Q: {secpol_q_out}"
+    assert "aegis_brake_t" in pidin_types_out and "aegis_ivi_t" in pidin_types_out, f"Missing secpol types:\n{pidin_types_out}"
     assert by_name["chaos_storm"]["saw_watchdog"]
 
     for proc_name in ("aegis-guardian", "aegis-brake", "aegis-motor", "aegis-lidar", "aegis-planner", "aegis-infotainment", "aegis-mono"):
@@ -667,12 +678,14 @@ def main() -> int:
         "# AegisQNX Verification Spike Log (QNX 8.0 Instrumented Microkernel + 5-ECU EV)",
         "",
         f"- **Transport selected:** `{transport}` (`127.0.0.1:{port}`, `qconn` forwarded on `:8000`)",
-        "- **Target:** Disposable QNX 8.0.0 x86-64 QEMU guest (`procnto-smp-instr` + `tracelogger` + `qconn`)",
+        "- **Target:** Disposable QNX 8.0.0 x86-64 QEMU guest (`procnto-smp-instr` + `tracelogger` + `qconn` + immutable `secpol.bin`)",
+        "- **SDP Scheduler Probe Note:** Free QNX Everywhere SDP 8.0 omits `sys/sched_aps.h` and `aps` tooling (`SCHED_APS` add-on), so CPU budget containment uses native QNX 8.0 `SCHED_SPORADIC` (8 ms / 50 ms budget on `aegis-infotainment`) + `_NTO_CHF_FIXED_PRIORITY` (`18f/17f/16f/14f` vs `2s`).",
         "- **Compliance:** Architectural isolation comparison only (Monolithic single-process vs. QNX Microkernel-isolated, both executing C11 on QNX 8.0; zero cross-OS benchmarks per Section 4.6(i)).",
         "",
-        "## Guest Environment & Serial Devices",
+        "## Guest Environment, Immutable Security Policy & Serial Devices",
         "```text",
         uname_out,
+        secpol_q_out,
         ser_ls_out,
         "```",
         "",
@@ -699,13 +712,13 @@ def main() -> int:
             elif sc == "segv_planner":
                 proof = f"planner PID {s['initial_pids']['planner']} -> {s['final_pids']['planner']}, torque_cut+watchdog={s['saw_watchdog']}"
             elif sc == "cpu_flood":
-                proof = "Fixed prio 18>17>16>14 > IVI prio 10 (locked 1-10)"
+                proof = "Fixed prio 18>17>16>14 + SCHED_SPORADIC IVI (10->2 budget 8ms/50ms)"
             elif sc == "rogue_brake":
                 proof = f"brake rogue_blocks={s['max_rogue_blocks']} (EPERM aegis/brake_write)"
             elif sc == "rogue_motor":
                 proof = f"motor rogue_blocks={s['max_motor_blocks']} (EPERM aegis/motor_write vs mono vmax={s['mono_max_speed_mps']}m/s)"
             else:
-                proof = f"respawns={s['max_respawns']}, brake_blocks={s['max_rogue_blocks']}, motor_blocks={s['max_motor_blocks']}, watchdog={s['saw_watchdog']}"
+                proof = f"respawns={s['max_respawns']}, brake={s['max_rogue_blocks']}, motor={s['max_motor_blocks']}, shm_deny={s['max_shm_blocks']}, wd={s['saw_watchdog']}"
         log_md.append(f"| `{sc}` | {kev_kb} | {mono_desc} | {qnx_desc} | {proof} |")
 
     log_md.extend([
@@ -713,6 +726,11 @@ def main() -> int:
         "## Real Guest `pidin` Snapshot (`pidin -f antWp | grep aegis`)",
         "```text",
         pidin_out.strip(),
+        "```",
+        "",
+        "## Real Guest Compiled Security Types (`pidin -f antw_ | grep aegis`)",
+        "```text",
+        pidin_types_out.strip(),
         "```",
         "",
         "## Real Guest Process Abilities (`pidin abilities`)",

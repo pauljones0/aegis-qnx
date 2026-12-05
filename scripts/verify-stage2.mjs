@@ -112,12 +112,17 @@ async function main() {
     const first = liveFrames[0];
     const last = liveFrames[liveFrames.length - 1];
     const maxRogueBlocks = Math.max(...liveFrames.map((f) => Number(f.qnx?.rogue_blocks ?? 0)));
+    const maxShmBlocks = Math.max(...liveFrames.map((f) => Number(f.qnx?.shm_hijack_blocks ?? 0)));
     const maxRespawns = Math.max(...liveFrames.map((f) => Number(f.qnx?.respawn_count ?? 0)));
     const sawWatchdog = liveFrames.some((f) => Boolean(f.qnx?.watchdog_tripped));
 
     assert.equal(last.mono_world.collided, true, 'Expected mono collision in live chaos_storm');
     assert.equal(last.qnx_world.collided, false, 'Expected QNX safe stop in live chaos_storm');
     assert(last.qnx_world.obstacle_dist_m > 0, 'Expected positive clearance');
+    assert.equal(last.qnx.secpol_immutable, true, 'Expected immutable secpol on live QNX 8.0');
+    assert.equal(last.qnx.procs.infotainment.sched_policy, 'SPORADIC', 'Expected SCHED_SPORADIC on live IVI');
+    assert.equal(last.qnx.shm_rays, 180, 'Expected 180-ray zero-copy SHM point cloud');
+    assert(maxShmBlocks >= 1, `Expected >=1 kernel SHM hijack denial in chaos_storm, got ${maxShmBlocks}`);
     assert(maxRespawns >= 2, `Expected >=2 Guardian respawns in chaos_storm, got ${maxRespawns}`);
     assert.notEqual(
       last.qnx.procs.lidar.pid,
@@ -134,7 +139,8 @@ async function main() {
     console.log(
       `LIVE WS PASS (chaos_storm): ${liveFrames.length} frames, mono_collided=${last.mono_world.collided}, ` +
         `qnx_dist=${last.qnx_world.obstacle_dist_m}m, respawns=${maxRespawns}, rogue_blocks=${maxRogueBlocks}, ` +
-        `watchdog=${sawWatchdog}, lidar ${first.qnx.procs.lidar.pid}->${last.qnx.procs.lidar.pid}, ` +
+        `shm_blocks=${maxShmBlocks}, secpol=${last.qnx.secpol_id ?? 'immutable'}, watchdog=${sawWatchdog}, ` +
+        `lidar ${first.qnx.procs.lidar.pid}->${last.qnx.procs.lidar.pid}, ` +
         `planner ${first.qnx.procs.planner.pid}->${last.qnx.procs.planner.pid}`,
     );
   } finally {

@@ -6,12 +6,28 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/slog2.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "aegis_proto.h"
 
 static volatile sig_atomic_t g_inject_segv = 0;
+static slog2_buffer_t g_slog = NULL;
+
+static void init_slog(void) {
+    slog2_buffer_set_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.num_buffers = 1;
+    cfg.buffer_set_name = "aegis-planner";
+    cfg.verbosity_level = SLOG2_INFO;
+    cfg.buffer_config[0].buffer_name = "planner";
+    cfg.buffer_config[0].num_pages = 1;
+    if (slog2_register(&cfg, &g_slog, 0) == -1) {
+        g_slog = NULL;
+    }
+}
 
 static void on_sigusr1(int sig) {
     (void)sig;
@@ -32,6 +48,41 @@ static void wait_path_ms(int ms) {
     nanosleep(&ts, NULL);
 }
 
+static void release_lidar_shm(const aegis_pointcloud_t **pc_ptr, int *shm_fd) {
+    if (*pc_ptr != NULL && *pc_ptr != MAP_FAILED) {
+        (void)munmap((void *)(uintptr_t)*pc_ptr, sizeof(aegis_pointcloud_t));
+    }
+    *pc_ptr = NULL;
+    if (*shm_fd >= 0) {
+        close(*shm_fd);
+        *shm_fd = -1;
+    }
+}
+
+static void ensure_lidar_shm(int lidar_fd, const aegis_pointcloud_t **pc_ptr, int *shm_fd) {
+    if (*pc_ptr != NULL || lidar_fd < 0) return;
+    aegis_lidar_shm_t req;
+    memset(&req, 0, sizeof(req));
+    req.authorized_pid = (int32_t)getpid();
+    if (devctl(lidar_fd, DCMD_AEGIS_GET_LIDAR_SHM, &req, sizeof(req), NULL) == EOK && req.shm_handle != 0) {
+        int fd = shm_open_handle((shm_handle_t)req.shm_handle, O_RDONLY);
+        if (fd >= 0) {
+            void *p = mmap(NULL, sizeof(aegis_pointcloud_t), PROT_READ, MAP_SHARED, fd, 0);
+            if (p != MAP_FAILED) {
+                *shm_fd = fd;
+                *pc_ptr = (const aegis_pointcloud_t *)p;
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_INFO,
+                           "aegis-planner opened zero-copy shm_handle=0x%llx (%u rays)",
+                           (unsigned long long)req.shm_handle, req.ray_count);
+                }
+                return;
+            }
+            close(fd);
+        }
+    }
+}
+
 int main(void) {
     struct sched_param sp;
     memset(&sp, 0, sizeof(sp));
@@ -40,6 +91,8 @@ int main(void) {
         perror("aegis-planner sched_setparam");
         return EXIT_FAILURE;
     }
+
+    init_slog();
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -50,12 +103,19 @@ int main(void) {
     int lidar_fd = -1;
     int brake_fd = -1;
     int motor_fd = -1;
+    int shm_fd = -1;
+    const aegis_pointcloud_t *shm_pc = NULL;
     uint32_t last_tick = 0;
 
     for (;;) {
         maybe_inject_segv();
 
-        if (lidar_fd < 0) lidar_fd = open(AEGIS_LIDAR_PATH, O_RDWR | O_CLOEXEC);
+        if (lidar_fd < 0) {
+            lidar_fd = open(AEGIS_LIDAR_PATH, O_RDWR | O_CLOEXEC);
+            if (lidar_fd >= 0) {
+                ensure_lidar_shm(lidar_fd, &shm_pc, &shm_fd);
+            }
+        }
         if (brake_fd < 0) brake_fd = open(AEGIS_ACTUATOR_PATH, O_RDWR | O_CLOEXEC);
         if (motor_fd < 0) motor_fd = open(AEGIS_MOTOR_PATH, O_RDWR | O_CLOEXEC);
 
@@ -67,12 +127,22 @@ int main(void) {
             int rc = devctl(lidar_fd, DCMD_AEGIS_WAIT_SCAN, &scan, sizeof(scan), NULL);
             maybe_inject_segv();
             if (rc != EOK) {
+                release_lidar_shm(&shm_pc, &shm_fd);
                 close(lidar_fd);
                 lidar_fd = -1;
                 wait_path_ms(5);
                 continue;
             }
+            if (shm_pc == NULL) {
+                ensure_lidar_shm(lidar_fd, &shm_pc, &shm_fd);
+            }
             if (scan.tick > last_tick) {
+                /* Verify zero-copy point cloud buffer matches scan epoch cleanly */
+                if (shm_pc != NULL && shm_pc->tick == scan.tick && shm_pc->ray_count == AEGIS_LIDAR_RAYS) {
+                    if (shm_pc->min_front_m < scan.obstacle_dist_m) {
+                        scan.obstacle_dist_m = shm_pc->min_front_m;
+                    }
+                }
                 aegis_cmd_t cmd;
                 aegis_compute_control(&scan, (int32_t)getpid(), &cmd);
 

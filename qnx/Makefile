@@ -10,7 +10,7 @@ BINS = $(OUT)/aegis-lidar $(OUT)/aegis-motor $(OUT)/aegis-brake $(OUT)/aegis-pla
 all: $(BINS)
 
 $(OUT)/aegis-lidar: aegis_lidar.c aegis_proto.h | $(OUT)
-	$(QCC) $(CFLAGS) -o "$@" aegis_lidar.c -lslog2
+	$(QCC) $(CFLAGS) -o "$@" aegis_lidar.c -lslog2 -lsecpol -lm
 
 $(OUT)/aegis-motor: aegis_motor.c aegis_proto.h | $(OUT)
 	$(QCC) $(CFLAGS) -o "$@" aegis_motor.c -lslog2 -lsecpol -lm
@@ -28,7 +28,7 @@ $(OUT)/aegis-mono: aegis_mono.c aegis_proto.h | $(OUT)
 	$(QCC) $(CFLAGS) -o "$@" aegis_mono.c -lm
 
 $(OUT)/aegis-guardian: aegis_guardian.c aegis_proto.h | $(OUT)
-	$(QCC) $(CFLAGS) -o "$@" aegis_guardian.c -lslog2 -lsocket
+	$(QCC) $(CFLAGS) -o "$@" aegis_guardian.c -lslog2 -lsocket -lsecpol
 
 $(OUT):
 	mkdir -p "$@"

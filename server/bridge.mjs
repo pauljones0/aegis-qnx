@@ -317,8 +317,11 @@ async function loadEvidence() {
     }),
   );
   return {
-    uname: extractFence('## Guest Environment & Serial Devices'),
+    uname:
+      extractFence('## Guest Environment, Immutable Security Policy & Serial Devices') ||
+      extractFence('## Guest Environment & Serial Devices'),
     pidin: extractFence('## Real Guest `pidin` Snapshot'),
+    secpolTypes: extractFence('## Real Guest Compiled Security Types (`pidin -f antw_ | grep aegis`)'),
     abilities: extractFence('## Real Guest Process Abilities'),
     slog2info: extractFence('## Real Guest `slog2info` Tail'),
     checksums,
@@ -335,6 +338,9 @@ const QNX_API_INVENTORY = [
   { api: 'tracelogger + TraceEvent(_NTO_TRACE_INSERTCUSEREVENT)', role: 'Standard QNX 8.0 instrumented microkernel .kev ring/linear kernel event recording + custom ECU IPC markers', file: 'qnx/aegis_brake.c, aegis_motor.c, aegis_guardian.c' },
   { api: 'MsgRegisterEvent(&ev, SYSMGR_COID) + procmgr_event_notify_add', role: 'Updateable PROCMGR_EVENT_PROCESS_DEATH pulse trigger with dead PID payload for Guardian respawn', file: 'qnx/aegis_guardian.c' },
   { api: 'DCMD_PROC_TIDSTATUS + slog2_register + secpol_resmgr_attach', role: 'Live Neutrino thread scheduling introspection, kernel-backed safety logs & security-policy resource manager attachment', file: 'qnx/aegis_guardian.c, aegis_brake.c, aegis_motor.c' },
+  { api: 'secpolcompile (--secpol=secure) + secpol_posix_spawnattr_settypeid', role: 'Compiled immutable secpol.bin confining 7 ECU security types (aegis_brake_t..aegis_ivi_t) across procmgr', file: 'qnx/aegis.secpol, aegis_guardian.c' },
+  { api: 'SCHED_SPORADIC (sched_setscheduler 10 -> 2, 8ms/50ms)', role: 'QNX 8.0 sporadic replenishment budget demoting aegis-infotainment cpu_flood without touching 18f/17f/16f/14f ECU priorities', file: 'qnx/aegis_infotainment.c, aegis_guardian.c' },
+  { api: 'shm_create_handle + shm_open_handle (O_RDONLY, PID-scoped)', role: 'Zero-copy 180-ray SHM_ANON point cloud shared only with aegis-planner; UID-200 hijack denied by QNX kernel (ESRCH)', file: 'qnx/aegis_lidar.c, aegis_planner.c, aegis_infotainment.c' },
 ];
 
 async function buildAuditBundle() {
@@ -369,6 +375,7 @@ async function buildAuditBundle() {
     evidence: {
       uname: evidence.uname,
       pidin: evidence.pidin,
+      secpolTypes: evidence.secpolTypes,
       abilities: evidence.abilities,
       slog2info: evidence.slog2info,
     },

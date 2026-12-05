@@ -7,11 +7,16 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
+#include <secpol/secpol.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
+
+extern char **environ;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/neutrino.h>
 #include <sys/procfs.h>
 #include <sys/procmgr.h>
@@ -31,16 +36,19 @@
 typedef struct {
     const char *name;
     const char *bin;
+    const char *default_secpol_type;
     pid_t pid;
     int   alive;
     int   last_signal;
     int   restarts;
     int   prio;
     int   real_prio;
+    int   policy;
     int   state;
     int   respawn_at_tick;
     uid_t uid;
     gid_t gid;
+    char  secpol_type[40];
 } proc_entry_t;
 
 enum {
@@ -53,11 +61,11 @@ enum {
 };
 
 static proc_entry_t g_procs[NUM_QNX_PROCS] = {
-    {"brake",        "/proc/boot/aegis-brake",        -1, 0, 0, 0, PRIO_BRAKE,        PRIO_BRAKE,        0, -1, AEGIS_BRAKE_UID,        AEGIS_BRAKE_GID},
-    {"motor",        "/proc/boot/aegis-motor",        -1, 0, 0, 0, PRIO_MOTOR,        PRIO_MOTOR,        0, -1, AEGIS_MOTOR_UID,        AEGIS_MOTOR_GID},
-    {"lidar",        "/proc/boot/aegis-lidar",        -1, 0, 0, 0, PRIO_LIDAR,        PRIO_LIDAR,        0, -1, AEGIS_LIDAR_UID,        AEGIS_LIDAR_GID},
-    {"planner",      "/proc/boot/aegis-planner",      -1, 0, 0, 0, PRIO_PLANNER,      PRIO_PLANNER,      0, -1, AEGIS_PLANNER_UID,      AEGIS_PLANNER_GID},
-    {"infotainment", "/proc/boot/aegis-infotainment", -1, 0, 0, 0, PRIO_INFOTAINMENT, PRIO_INFOTAINMENT, 0, -1, AEGIS_INFOTAINMENT_UID, AEGIS_INFOTAINMENT_GID},
+    {"brake",        "/proc/boot/aegis-brake",        "aegis_brake_t",   -1, 0, 0, 0, PRIO_BRAKE,        PRIO_BRAKE,        SCHED_FIFO,     0, -1, AEGIS_BRAKE_UID,        AEGIS_BRAKE_GID,        "aegis_brake_t"},
+    {"motor",        "/proc/boot/aegis-motor",        "aegis_motor_t",   -1, 0, 0, 0, PRIO_MOTOR,        PRIO_MOTOR,        SCHED_FIFO,     0, -1, AEGIS_MOTOR_UID,        AEGIS_MOTOR_GID,        "aegis_motor_t"},
+    {"lidar",        "/proc/boot/aegis-lidar",        "aegis_lidar_t",   -1, 0, 0, 0, PRIO_LIDAR,        PRIO_LIDAR,        SCHED_FIFO,     0, -1, AEGIS_LIDAR_UID,        AEGIS_LIDAR_GID,        "aegis_lidar_t"},
+    {"planner",      "/proc/boot/aegis-planner",      "aegis_planner_t", -1, 0, 0, 0, PRIO_PLANNER,      PRIO_PLANNER,      SCHED_FIFO,     0, -1, AEGIS_PLANNER_UID,      AEGIS_PLANNER_GID,      "aegis_planner_t"},
+    {"infotainment", "/proc/boot/aegis-infotainment", "aegis_ivi_t",     -1, 0, 0, 0, PRIO_INFOTAINMENT, PRIO_INFOTAINMENT, SCHED_SPORADIC, 0, -1, AEGIS_INFOTAINMENT_UID, AEGIS_INFOTAINMENT_GID, "aegis_ivi_t"},
 };
 
 static pid_t    g_mono_pid = -1;
@@ -71,6 +79,7 @@ static double   g_mono_override_brake = 0.0;
 static double   g_mono_override_torque = 0.0;
 
 static int      g_ivi_cmd_fd = -1;
+static int      g_ivi_stat_fd = -1;
 static int      g_lidar_fd = -1;
 static int      g_motor_fd = -1;
 static int      g_brake_fd = -1;
@@ -81,6 +90,13 @@ static uint32_t g_prev_motor_rogue = 0;
 static uint32_t g_prev_brake_wd = 0;
 static uint32_t g_prev_motor_wd = 0;
 static int      g_respawn_window = 0;
+
+static uint32_t g_secpol_id = 0;
+static int      g_secpol_active = 0;
+static int      g_secpol_immutable = 0;
+static uint32_t g_shm_hijack_blocks = 0;
+static int32_t  g_shm_hijack_err = 0;
+static uint32_t g_wire_corr_seq = 1;
 
 static int      g_brake_ability = -1;
 static int      g_motor_write_ability = -1;
@@ -105,11 +121,12 @@ typedef struct {
 static event_item_t g_events[MAX_EVENTS];
 static int g_event_count = 0;
 
-#define MAX_WIRE_TAPS 6
+#define MAX_WIRE_TAPS 24
 typedef struct {
     char op[48];
     char target[40];
     int  err;
+    uint32_t corr_id;
     char hex[192];
 } wire_tap_t;
 static wire_tap_t g_wire_taps[MAX_WIRE_TAPS];
@@ -214,6 +231,8 @@ static void push_wire_tap(const char *op, const char *target, int err, const voi
     snprintf(t->op, sizeof(t->op), "%s", op);
     snprintf(t->target, sizeof(t->target), "%s", target);
     t->err = err;
+    t->corr_id = g_wire_corr_seq++;
+    (void)trace_logi(AEGIS_TRACE_EV_CORR, g_tick, t->corr_id);
     size_t max_bytes = len;
     if (max_bytes > 80) max_bytes = 80;
     const uint8_t *b = (const uint8_t *)data;
@@ -325,7 +344,69 @@ static int configure_child_abilities(uid_t uid) {
     return 0;
 }
 
-static void prepare_and_exec_child(const char *bin, uid_t uid, gid_t gid) {
+static pid_t spawn_ecu_posix(const char *bin, uid_t uid, gid_t gid, const char *secpol_type,
+                             int dup0_src, int dup0_dst, int dup1_src, int dup1_dst,
+                             int close0, int close1) {
+    posix_spawnattr_t attr;
+    if (posix_spawnattr_init(&attr) != 0) return -1;
+
+    int t0 = (dup0_dst >= 0 && dup0_src >= 0) ? fcntl(dup0_src, F_DUPFD_CLOEXEC, 10) : -1;
+    int t1 = (dup1_dst >= 0 && dup1_src >= 0) ? fcntl(dup1_src, F_DUPFD_CLOEXEC, 10) : -1;
+    if ((dup0_dst >= 0 && t0 < 0) || (dup1_dst >= 0 && t1 < 0)) {
+        if (t0 >= 0) close(t0);
+        if (t1 >= 0) close(t1);
+        posix_spawnattr_destroy(&attr);
+        return -1;
+    }
+
+    posix_spawn_file_actions_t fact;
+    int use_fact = (t0 >= 0 || t1 >= 0 || close0 >= 0 || close1 >= 0);
+    if (use_fact) {
+        if (posix_spawn_file_actions_init(&fact) != 0) {
+            if (t0 >= 0) close(t0);
+            if (t1 >= 0) close(t1);
+            posix_spawnattr_destroy(&attr);
+            return -1;
+        }
+        if (t0 >= 0) (void)posix_spawn_file_actions_adddup2(&fact, t0, dup0_dst);
+        if (t1 >= 0) (void)posix_spawn_file_actions_adddup2(&fact, t1, dup1_dst);
+        if (close0 >= 0) (void)posix_spawn_file_actions_addclose(&fact, close0);
+        if (close1 >= 0) (void)posix_spawn_file_actions_addclose(&fact, close1);
+    }
+
+    struct sched_param csp;
+    memset(&csp, 0, sizeof(csp));
+    csp.sched_priority = child_target_prio(uid);
+    (void)posix_spawnattr_setschedpolicy(&attr, SCHED_FIFO);
+    (void)posix_spawnattr_setschedparam(&attr, &csp);
+    short fl = 0;
+    (void)posix_spawnattr_getflags(&attr, &fl);
+    (void)posix_spawnattr_setflags(&attr, (short)(fl | POSIX_SPAWN_SETSCHEDULER | POSIX_SPAWN_SETSCHEDPARAM));
+
+    if (secpol_type != NULL) {
+        (void)secpol_posix_spawnattr_settypeid(NULL, &attr, secpol_type, SECPOL_TYPE_NAME);
+    }
+    (void)posix_spawnattr_setcred(&attr, uid, gid);
+    uint32_t xf = 0;
+    (void)posix_spawnattr_getxflags(&attr, &xf);
+    (void)posix_spawnattr_setxflags(&attr, xf | POSIX_SPAWN_SETCRED);
+
+    pid_t pid = -1;
+    char *const argv[] = {(char *)bin, NULL};
+    int rc = posix_spawn(&pid, bin, use_fact ? &fact : NULL, &attr, argv, environ);
+    if (t0 >= 0) close(t0);
+    if (t1 >= 0) close(t1);
+    if (use_fact) posix_spawn_file_actions_destroy(&fact);
+    posix_spawnattr_destroy(&attr);
+    if (rc != 0 && g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_ERROR, "posix_spawn(%s type=%s) failed rc=%d (%s)",
+               bin, secpol_type ? secpol_type : "-", rc, strerror(rc));
+    }
+    return (rc == 0) ? pid : -1;
+}
+
+static void prepare_and_exec_child(const char *bin, uid_t uid, gid_t gid, const char *secpol_type) {
+    (void)secpol_type;
     struct rlimit rl = { .rlim_cur = 0, .rlim_max = 0 };
     (void)setrlimit(RLIMIT_CORE, &rl);
 
@@ -344,35 +425,61 @@ static void prepare_and_exec_child(const char *bin, uid_t uid, gid_t gid) {
     _exit(127);
 }
 
-static pid_t spawn_with_ivi_pipe(const char *bin, uid_t uid, gid_t gid) {
+static pid_t spawn_with_ivi_pipe(const char *bin, uid_t uid, gid_t gid, const char *secpol_type) {
     int p2c[2] = {-1, -1};
+    int c2p[2] = {-1, -1};
     if (pipe(p2c) != 0) return -1;
-    set_cloexec(p2c[1]);
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(p2c[0]);
-        close(p2c[1]);
+    if (pipe(c2p) != 0) {
+        close(p2c[0]); close(p2c[1]);
         return -1;
     }
-    if (pid == 0) {
-        if (p2c[0] != AEGIS_IVI_CMD_FD) {
-            dup2(p2c[0], AEGIS_IVI_CMD_FD);
-            close(p2c[0]);
+    set_cloexec(p2c[1]);
+    set_cloexec(c2p[0]);
+
+    pid_t pid = -1;
+    if (g_secpol_active) {
+        pid = spawn_ecu_posix(bin, uid, gid, secpol_type,
+                              p2c[0], AEGIS_IVI_CMD_FD, c2p[1], AEGIS_IVI_STAT_FD,
+                              p2c[1], c2p[0]);
+    } else {
+        pid = fork();
+        if (pid == 0) {
+            if (p2c[0] != AEGIS_IVI_CMD_FD) {
+                dup2(p2c[0], AEGIS_IVI_CMD_FD);
+                close(p2c[0]);
+            }
+            if (c2p[1] != AEGIS_IVI_STAT_FD) {
+                dup2(c2p[1], AEGIS_IVI_STAT_FD);
+                close(c2p[1]);
+            }
+            close(p2c[1]);
+            close(c2p[0]);
+            prepare_and_exec_child(bin, uid, gid, secpol_type);
         }
-        close(p2c[1]);
-        prepare_and_exec_child(bin, uid, gid);
+    }
+    if (pid < 0) {
+        close(p2c[0]); close(p2c[1]);
+        close(c2p[0]); close(c2p[1]);
+        return -1;
     }
     close(p2c[0]);
+    close(c2p[1]);
+    int fl = fcntl(c2p[0], F_GETFL);
+    if (fl >= 0) (void)fcntl(c2p[0], F_SETFL, fl | O_NONBLOCK);
     if (g_ivi_cmd_fd >= 0) close(g_ivi_cmd_fd);
+    if (g_ivi_stat_fd >= 0) close(g_ivi_stat_fd);
     g_ivi_cmd_fd = p2c[1];
+    g_ivi_stat_fd = c2p[0];
     return pid;
 }
 
-static pid_t spawn_simple(const char *bin, uid_t uid, gid_t gid) {
+static pid_t spawn_simple(const char *bin, uid_t uid, gid_t gid, const char *secpol_type) {
+    if (g_secpol_active) {
+        return spawn_ecu_posix(bin, uid, gid, secpol_type, -1, -1, -1, -1, -1, -1);
+    }
     pid_t pid = fork();
     if (pid == 0) {
-        prepare_and_exec_child(bin, uid, gid);
+        prepare_and_exec_child(bin, uid, gid, secpol_type);
     }
     return pid;
 }
@@ -402,8 +509,8 @@ static int wait_and_open_server(const char *path, pid_t child_pid) {
 static void start_qnx_proc(int idx, int is_respawn) {
     proc_entry_t *p = &g_procs[idx];
     pid_t pid = (idx == IDX_INFOTAINMENT)
-                    ? spawn_with_ivi_pipe(p->bin, p->uid, p->gid)
-                    : spawn_simple(p->bin, p->uid, p->gid);
+                    ? spawn_with_ivi_pipe(p->bin, p->uid, p->gid, p->default_secpol_type)
+                    : spawn_simple(p->bin, p->uid, p->gid, p->default_secpol_type);
     if (pid > 0) {
         p->pid = pid;
         p->alive = 1;
@@ -449,18 +556,25 @@ static void start_mono(void) {
     set_cloexec(p2c[1]);
     set_cloexec(c2p[0]);
 
-    pid_t pid = fork();
+    pid_t pid = -1;
+    if (g_secpol_active) {
+        pid = spawn_ecu_posix("/proc/boot/aegis-mono", AEGIS_MONO_UID, AEGIS_MONO_GID, "aegis_mono_t",
+                              p2c[0], STDIN_FILENO, c2p[1], STDOUT_FILENO,
+                              p2c[1], c2p[0]);
+    } else {
+        pid = fork();
+        if (pid == 0) {
+            dup2(p2c[0], STDIN_FILENO);
+            dup2(c2p[1], STDOUT_FILENO);
+            close(p2c[0]); close(p2c[1]);
+            close(c2p[0]); close(c2p[1]);
+            prepare_and_exec_child("/proc/boot/aegis-mono", AEGIS_MONO_UID, AEGIS_MONO_GID, "aegis_mono_t");
+        }
+    }
     if (pid < 0) {
         close(p2c[0]); close(p2c[1]);
         close(c2p[0]); close(c2p[1]);
         return;
-    }
-    if (pid == 0) {
-        dup2(p2c[0], STDIN_FILENO);
-        dup2(c2p[1], STDOUT_FILENO);
-        close(p2c[0]); close(p2c[1]);
-        close(c2p[0]); close(c2p[1]);
-        prepare_and_exec_child("/proc/boot/aegis-mono", AEGIS_MONO_UID, AEGIS_MONO_GID);
     }
     close(p2c[0]);
     close(c2p[1]);
@@ -474,7 +588,8 @@ static void start_mono(void) {
     push_event("STARTED mono pid=%d uid=%u prio=%d", (int)pid, AEGIS_MONO_UID, PRIO_MONO);
 }
 
-static void query_tid_status(pid_t pid, int *prio, int *real_prio, int *state) {
+static void query_tid_status(pid_t pid, int *prio, int *real_prio, int *policy, int *state,
+                             char *secpol_type, size_t secpol_cap) {
     if (pid <= 0) return;
     char path[64];
     snprintf(path, sizeof(path), "/proc/%d/as", (int)pid);
@@ -486,9 +601,29 @@ static void query_tid_status(pid_t pid, int *prio, int *real_prio, int *state) {
     if (devctl(fd, DCMD_PROC_TIDSTATUS, &st, sizeof(st), NULL) == EOK) {
         *prio = (int)st.priority;
         *real_prio = (int)st.real_priority;
+        if (policy) *policy = (int)st.policy;
         *state = (int)st.state;
     }
+    if (secpol_type != NULL && secpol_cap > 0) {
+        procfs_info pinfo;
+        memset(&pinfo, 0, sizeof(pinfo));
+        if (devctl(fd, DCMD_PROC_INFO, &pinfo, sizeof(pinfo), NULL) == EOK) {
+            const char *tname = secpol_get_type_name(NULL, pinfo.type_id);
+            if (tname != NULL && tname[0] != '\0') {
+                snprintf(secpol_type, secpol_cap, "%s", tname);
+            }
+        }
+    }
     close(fd);
+}
+
+static const char *policy_name(int pol) {
+    switch (pol) {
+    case SCHED_FIFO:     return "FIFO";
+    case SCHED_RR:       return "RR";
+    case SCHED_SPORADIC: return "SPORADIC";
+    default:             return "OTHER";
+    }
 }
 
 static const char *state_name(int alive, int st) {
@@ -549,8 +684,9 @@ static void drain_pulses_and_reap(int allow_respawn) {
                     close(g_motor_fd); g_motor_fd = -1;
                 } else if (i == IDX_BRAKE && g_brake_fd >= 0) {
                     close(g_brake_fd); g_brake_fd = -1;
-                } else if (i == IDX_INFOTAINMENT && g_ivi_cmd_fd >= 0) {
-                    close(g_ivi_cmd_fd); g_ivi_cmd_fd = -1;
+                } else if (i == IDX_INFOTAINMENT) {
+                    if (g_ivi_cmd_fd >= 0) { close(g_ivi_cmd_fd); g_ivi_cmd_fd = -1; }
+                    if (g_ivi_stat_fd >= 0) { close(g_ivi_stat_fd); g_ivi_stat_fd = -1; }
                 }
                 if (!g_in_reset) {
                     if (sig != 0) {
@@ -638,6 +774,44 @@ static void send_ivi_cmd(const aegis_ivi_cmd_t *cmd) {
     }
 }
 
+static void drain_ivi_stats(void) {
+    if (g_ivi_stat_fd < 0) return;
+    aegis_ivi_stat_t st;
+    while (read(g_ivi_stat_fd, &st, sizeof(st)) == (ssize_t)sizeof(st)) {
+        if (st.kind == AEGIS_IVI_CMD_SHM_HIJACK) {
+            if (st.count > g_shm_hijack_blocks) {
+                g_shm_hijack_blocks = st.count;
+                g_shm_hijack_err = st.last_err;
+                push_event("KERNEL SHM DENY: aegis-infotainment (uid=200) shm_open_handle() blocked errno=%d (%s)",
+                           st.last_err, strerror(st.last_err));
+                push_wire_tap("SHM_OPEN_HANDLE_DENY", AEGIS_LIDAR_PATH, st.last_err, &st, sizeof(st));
+            }
+        }
+    }
+}
+
+static void attempt_shm_hijack_test(void) {
+    if (!g_procs[IDX_LIDAR].alive || !g_procs[IDX_PLANNER].alive || !g_procs[IDX_INFOTAINMENT].alive) {
+        return;
+    }
+    if (g_lidar_fd < 0) g_lidar_fd = open(AEGIS_LIDAR_PATH, O_RDWR | O_CLOEXEC);
+    if (g_lidar_fd < 0) return;
+    aegis_lidar_shm_t req;
+    memset(&req, 0, sizeof(req));
+    req.authorized_pid = (int32_t)g_procs[IDX_PLANNER].pid;
+    if (devctl(g_lidar_fd, DCMD_AEGIS_GET_LIDAR_SHM, &req, sizeof(req), NULL) == EOK && req.shm_handle != 0) {
+        push_wire_tap("DCMD_AEGIS_GET_LIDAR_SHM", AEGIS_LIDAR_PATH, 0, &req, sizeof(req));
+        aegis_ivi_cmd_t hcmd;
+        memset(&hcmd, 0, sizeof(hcmd));
+        hcmd.kind = AEGIS_IVI_CMD_SHM_HIJACK;
+        hcmd.payload_len = (uint32_t)sizeof(uint64_t);
+        memcpy(hcmd.payload, &req.shm_handle, sizeof(uint64_t));
+        send_ivi_cmd(&hcmd);
+        sleep_ms(6);
+        drain_ivi_stats();
+    }
+}
+
 static void handle_chaos(const char *line) {
     if (strstr(line, "\"kill_lidar\"")) {
         push_event("CHAOS INJECTED: SIGKILL -> lidar & mono");
@@ -668,8 +842,12 @@ static void handle_chaos(const char *line) {
         aegis_ivi_cmd_t icmd = { .kind = AEGIS_IVI_CMD_ROGUE_MOTOR };
         send_ivi_cmd(&icmd);
         g_mono_pending_fault |= MONO_FAULT_ROGUE_MOTOR;
+    } else if (strstr(line, "\"shm_hijack\"")) {
+        push_event("CHAOS INJECTED: UID-200 shm_open_handle() hijack attempt on planner LiDAR handle");
+        attempt_shm_hijack_test();
     } else if (strstr(line, "\"chaos_storm\"")) {
-        push_event("CHAOS STORM INJECTED: CPU flood + UID-200 brake/motor spoofs + SIGKILL lidar & mono");
+        push_event("CHAOS STORM INJECTED: CPU flood (SCHED_SPORADIC) + UID-200 brake/motor spoofs + SHM hijack + SIGKILL lidar & mono");
+        attempt_shm_hijack_test();
         aegis_ivi_cmd_t bcmd = { .kind = AEGIS_IVI_CMD_ROGUE_BRAKE };
         aegis_ivi_cmd_t mcmd = { .kind = AEGIS_IVI_CMD_ROGUE_MOTOR };
         aegis_ivi_cmd_t ccmd = { .kind = AEGIS_IVI_CMD_CPU_FLOOD };
@@ -909,6 +1087,8 @@ static void handle_reset(void) {
     g_prev_motor_rogue = 0;
     g_prev_brake_wd = 0;
     g_prev_motor_wd = 0;
+    g_shm_hijack_blocks = 0;
+    g_shm_hijack_err = 0;
     g_event_count = 0;
     g_wire_tap_count = 0;
     g_mono_pending_fault = MONO_FAULT_NONE;
@@ -916,21 +1096,25 @@ static void handle_reset(void) {
 
     for (int i = 0; i < NUM_QNX_PROCS; i++) {
         if (g_procs[i].alive && g_procs[i].pid > 0) {
-            kill(g_procs[i].pid, SIGKILL);
-            waitpid_retry(g_procs[i].pid, NULL, 0);
+            if (kill(g_procs[i].pid, SIGKILL) == 0) {
+                waitpid_retry(g_procs[i].pid, NULL, 0);
+            }
         }
         g_procs[i].alive = 0;
         g_procs[i].last_signal = 0;
         g_procs[i].restarts = 0;
         g_procs[i].prio = k_base_prios[i];
         g_procs[i].real_prio = k_base_prios[i];
+        g_procs[i].policy = (i == IDX_INFOTAINMENT) ? SCHED_SPORADIC : SCHED_FIFO;
         g_procs[i].state = 0;
         g_procs[i].respawn_at_tick = -1;
+        snprintf(g_procs[i].secpol_type, sizeof(g_procs[i].secpol_type), "%s", g_procs[i].default_secpol_type);
     }
     if (g_lidar_fd >= 0) { close(g_lidar_fd); g_lidar_fd = -1; }
     if (g_motor_fd >= 0) { close(g_motor_fd); g_motor_fd = -1; }
     if (g_brake_fd >= 0) { close(g_brake_fd); g_brake_fd = -1; }
     if (g_ivi_cmd_fd >= 0) { close(g_ivi_cmd_fd); g_ivi_cmd_fd = -1; }
+    if (g_ivi_stat_fd >= 0) { close(g_ivi_stat_fd); g_ivi_stat_fd = -1; }
 
     drain_pulses_and_reap(0);
     g_in_reset = 0;
@@ -955,11 +1139,14 @@ static void handle_step(const char *line, int reply_fd) {
     parse_uint(line, "tick", &qnx_scan.tick);
     parse_uint(line, "hazard", &qnx_scan.hazard_active);
     parse_uint(line, "track_count", &qnx_scan.track_count);
+    parse_uint(line, "target_lane", &qnx_scan.target_lane);
     parse_double(line, "ego_speed", &qnx_scan.ego_speed_mps);
     parse_double(line, "obstacle_dist", &qnx_scan.obstacle_dist_m);
     parse_double(line, "obstacle_rel", &qnx_scan.obstacle_rel_mps);
     parse_double(line, "lane_offset", &qnx_scan.lane_offset_m);
     parse_double(line, "target_speed", &qnx_scan.target_speed_mps);
+    parse_double(line, "adj_left", &qnx_scan.adj_left_dist_m);
+    parse_double(line, "adj_right", &qnx_scan.adj_right_dist_m);
 
     aegis_scan_t mono_scan = qnx_scan;
     double m_speed = mono_scan.ego_speed_mps;
@@ -1010,15 +1197,13 @@ static void handle_step(const char *line, int reply_fd) {
         }
     }
 
-    /* 2. Step QNX Microkernel pipeline via blocking event-driven IPC */
+    /* 2. Step QNX Microkernel pipeline via blocking event-driven IPC + full per-tick wire taps */
     if (g_procs[IDX_LIDAR].alive) {
         if (g_lidar_fd < 0) g_lidar_fd = open(AEGIS_LIDAR_PATH, O_RDWR | O_CLOEXEC);
         if (g_lidar_fd >= 0) {
             int lrc = devctl(g_lidar_fd, DCMD_AEGIS_SET_SCAN, &qnx_scan, sizeof(qnx_scan), NULL);
-            if (g_tick == 1 || qnx_scan.hazard_active) {
-                push_wire_tap("DCMD_AEGIS_SET_SCAN", AEGIS_LIDAR_PATH, (lrc == EOK) ? 0 : errno,
-                              &qnx_scan, sizeof(qnx_scan));
-            }
+            push_wire_tap("DCMD_AEGIS_SET_SCAN", AEGIS_LIDAR_PATH, (lrc == EOK) ? 0 : errno,
+                          &qnx_scan, sizeof(qnx_scan));
             if (lrc != EOK) {
                 close(g_lidar_fd);
                 g_lidar_fd = -1;
@@ -1034,10 +1219,8 @@ static void handle_step(const char *line, int reply_fd) {
             mst.current_tick = qnx_scan.tick;
             mst.rpm = qnx_scan.ego_speed_mps;
             int mrc = devctl(g_motor_fd, DCMD_AEGIS_WAIT_MOTOR_STATUS, &mst, sizeof(mst), NULL);
-            if (g_tick == 1 || mst.rogue_blocks > g_prev_motor_rogue || mst.watchdog_tripped) {
-                push_wire_tap("DCMD_AEGIS_WAIT_MOTOR", AEGIS_MOTOR_PATH, (mrc == EOK) ? 0 : errno,
-                              &mst, sizeof(mst));
-            }
+            push_wire_tap("DCMD_AEGIS_WAIT_MOTOR", AEGIS_MOTOR_PATH, (mrc == EOK) ? 0 : errno,
+                          &mst, sizeof(mst));
             if (mrc != EOK) {
                 close(g_motor_fd);
                 g_motor_fd = -1;
@@ -1053,16 +1236,15 @@ static void handle_step(const char *line, int reply_fd) {
             st.current_tick = qnx_scan.tick;
             st.hazard_active = qnx_scan.hazard_active;
             int brc = devctl(g_brake_fd, DCMD_AEGIS_WAIT_STATUS, &st, sizeof(st), NULL);
-            if (g_tick == 1 || st.rogue_blocks > g_prev_brake_rogue || st.watchdog_tripped) {
-                push_wire_tap("DCMD_AEGIS_WAIT_STATUS", AEGIS_ACTUATOR_PATH, (brc == EOK) ? 0 : errno,
-                              &st, sizeof(st));
-            }
+            push_wire_tap("DCMD_AEGIS_WAIT_STATUS", AEGIS_ACTUATOR_PATH, (brc == EOK) ? 0 : errno,
+                          &st, sizeof(st));
             if (brc != EOK) {
                 close(g_brake_fd);
                 g_brake_fd = -1;
             }
         }
     }
+    drain_ivi_stats();
 
     if (st.watchdog_tripped && !g_prev_brake_wd) {
         push_event("WATCHDOG AEB HOLD tripped tick=%u last_cmd_tick=%u (brake=100%%, torque_cut=1)",
@@ -1091,23 +1273,32 @@ static void handle_step(const char *line, int reply_fd) {
         g_prev_motor_rogue = mst.rogue_blocks;
     }
 
-    int mono_prio = PRIO_MONO, mono_rprio = PRIO_MONO, mono_state = 0;
-    if (g_mono_alive) query_tid_status(g_mono_pid, &mono_prio, &mono_rprio, &mono_state);
+    int mono_prio = PRIO_MONO, mono_rprio = PRIO_MONO, mono_policy = SCHED_FIFO, mono_state = 0;
+    char mono_secpol[40] = "aegis_mono_t";
+    if (g_mono_alive) {
+        query_tid_status(g_mono_pid, &mono_prio, &mono_rprio, &mono_policy, &mono_state,
+                         mono_secpol, sizeof(mono_secpol));
+    }
     for (int i = 0; i < NUM_QNX_PROCS; i++) {
         if (g_procs[i].alive) {
-            query_tid_status(g_procs[i].pid, &g_procs[i].prio, &g_procs[i].real_prio, &g_procs[i].state);
+            query_tid_status(g_procs[i].pid, &g_procs[i].prio, &g_procs[i].real_prio,
+                             &g_procs[i].policy, &g_procs[i].state,
+                             g_procs[i].secpol_type, sizeof(g_procs[i].secpol_type));
         }
     }
 
-    char out[8192];
+    char out[16384];
     size_t pos = 0;
     append_fmt(out, sizeof(out), &pos,
         "{\"tick\":%u,"
         "\"mono\":{\"alive\":%s,\"pid\":%d,\"uid\":%u,\"last_signal\":%d,\"brake_pct\":%.1f,"
-        "\"motor_torque_nm\":%.1f,\"steer_rad\":%.4f,\"aeb_active\":%s,\"prio\":%d,\"state\":\"%s\"},"
+        "\"motor_torque_nm\":%.1f,\"steer_rad\":%.4f,\"aeb_active\":%s,\"prio\":%d,\"real_prio\":%d,"
+        "\"sched_policy\":\"%s\",\"secpol_type\":\"%s\",\"state\":\"%s\"},"
         "\"qnx\":{\"brake_pct\":%.1f,\"steer_rad\":%.4f,\"aeb_active\":%s,"
         "\"watchdog_tripped\":%s,\"rogue_blocks\":%u,\"respawn_count\":%u,\"last_cmd_tick\":%u,"
         "\"ability\":\"%s\","
+        "\"secpol_active\":%s,\"secpol_immutable\":%s,\"secpol_id\":\"0x%08x\","
+        "\"shm_rays\":%u,\"shm_hijack_blocks\":%u,\"shm_hijack_err\":%d,"
         "\"motor\":{\"torque_nm\":%.1f,\"rpm\":%.1f,\"power_kw\":%.2f,\"regen_pct\":%.1f,"
         "\"torque_cut\":%s,\"watchdog_tripped\":%s,\"rogue_blocks\":%u,\"last_err\":%d,"
         "\"ability_denied_uid\":%u,\"ability_denied_pid\":%d},"
@@ -1115,10 +1306,13 @@ static void handle_step(const char *line, int reply_fd) {
         qnx_scan.tick,
         g_mono_alive ? "true" : "false", (int)g_mono_pid, AEGIS_MONO_UID, g_mono_last_sig,
         mono_cmd.brake_pct, mono_cmd.motor_torque_nm, mono_cmd.steer_rad,
-        mono_cmd.aeb_active ? "true" : "false", mono_prio, state_name(g_mono_alive, mono_state),
+        mono_cmd.aeb_active ? "true" : "false", mono_prio, mono_rprio,
+        policy_name(mono_policy), mono_secpol, state_name(g_mono_alive, mono_state),
         st.brake_pct, st.steer_rad, st.aeb_active ? "true" : "false",
         st.watchdog_tripped ? "true" : "false", st.rogue_blocks, g_total_respawns, st.last_cmd_tick,
         AEGIS_ABILITY_BRAKE_WRITE,
+        g_secpol_active ? "true" : "false", g_secpol_immutable ? "true" : "false", (unsigned)g_secpol_id,
+        AEGIS_LIDAR_RAYS, g_shm_hijack_blocks, g_shm_hijack_err,
         mst.torque_nm, mst.rpm, mst.power_kw, mst.regen_pct,
         mst.torque_cut ? "true" : "false", mst.watchdog_tripped ? "true" : "false",
         mst.rogue_blocks, mst.last_err, mst.ability_denied_uid, mst.ability_denied_pid);
@@ -1127,11 +1321,11 @@ static void handle_step(const char *line, int reply_fd) {
         proc_entry_t *p = &g_procs[i];
         append_fmt(out, sizeof(out), &pos,
             "%s\"%s\":{\"alive\":%s,\"pid\":%d,\"uid\":%u,\"prio\":%d,\"real_prio\":%d,"
-            "\"state\":\"%s\",\"restarts\":%d,\"last_signal\":%d}",
+            "\"sched_policy\":\"%s\",\"secpol_type\":\"%s\",\"state\":\"%s\",\"restarts\":%d,\"last_signal\":%d}",
             i > 0 ? "," : "",
             p->name, p->alive ? "true" : "false", (int)p->pid, (unsigned)p->uid,
-            p->prio, p->real_prio, state_name(p->alive, p->state),
-            p->restarts, p->last_signal);
+            p->prio, p->real_prio, policy_name(p->policy), p->secpol_type,
+            state_name(p->alive, p->state), p->restarts, p->last_signal);
     }
 
     append_fmt(out, sizeof(out), &pos, "}},\"events\":[");
@@ -1144,9 +1338,9 @@ static void handle_step(const char *line, int reply_fd) {
     append_fmt(out, sizeof(out), &pos, "],\"wire_taps\":[");
     for (int i = 0; i < g_wire_tap_count; i++) {
         append_fmt(out, sizeof(out), &pos,
-                   "%s{\"op\":\"%s\",\"target\":\"%s\",\"err\":%d,\"hex\":\"%s\"}",
+                   "%s{\"op\":\"%s\",\"target\":\"%s\",\"err\":%d,\"corr_id\":%u,\"hex\":\"%s\"}",
                    i > 0 ? "," : "", g_wire_taps[i].op, g_wire_taps[i].target,
-                   g_wire_taps[i].err, g_wire_taps[i].hex);
+                   g_wire_taps[i].err, g_wire_taps[i].corr_id, g_wire_taps[i].hex);
     }
     append_fmt(out, sizeof(out), &pos, "]}\n");
     g_event_count = 0;
@@ -1262,7 +1456,16 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
 
+    struct rlimit rl = { .rlim_cur = 0, .rlim_max = 0 };
+    (void)setrlimit(RLIMIT_CORE, &rl);
+
     init_slog();
+
+    if (secpol_get_policy_id(&g_secpol_id) == 0 && g_secpol_id != SECPOL_POLICY_ID_NO_POLICY) {
+        g_secpol_active = 1;
+        g_secpol_immutable = ((g_secpol_id & SECPOL_POLICY_ID_IMMUTABLE) != 0) ? 1 : 0;
+        (void)secpol_transition_type(NULL, "aegis_guardian_t", SECPOL_TYPE_NAME);
+    }
 
     g_brake_ability = create_or_lookup_ability(AEGIS_ABILITY_BRAKE_WRITE);
     g_motor_write_ability = create_or_lookup_ability(AEGIS_ABILITY_MOTOR_WRITE);
