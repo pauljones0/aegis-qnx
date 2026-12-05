@@ -44,6 +44,7 @@ function parseEvidenceFromMarkdown(raw: string, sums: CaptureChecksum[]): Eviden
   return {
     uname: extractFence('## Guest Environment & Serial Devices'),
     pidin: extractFence('## Real Guest `pidin` Snapshot'),
+    abilities: extractFence('## Real Guest Process Abilities'),
     slog2info: extractFence('## Real Guest `slog2info` Tail'),
     checksums: sums,
   };
@@ -52,7 +53,7 @@ function parseEvidenceFromMarkdown(raw: string, sums: CaptureChecksum[]): Eviden
 function getInitialQuery() {
   const sp = new URLSearchParams(window.location.search);
   const s = sp.get('scenario') as ScenarioId | null;
-  const scenario: ScenarioId = s && SCENARIO_ORDER.includes(s) ? s : 'kill_lidar';
+  const scenario: ScenarioId = s && SCENARIO_ORDER.includes(s) ? s : 'chaos_storm';
   const tickParam = sp.get('tick');
   const initialTick = tickParam ? Math.max(0, Number(tickParam) || 0) : null;
   const paused = sp.get('paused') === '1';
@@ -77,7 +78,6 @@ export function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const appliedInitialTickRef = useRef<boolean>(false);
 
-  // Poll /api/health if bridge is running
   useEffect(() => {
     let alive = true;
     const checkHealth = async () => {
@@ -100,7 +100,6 @@ export function App() {
     };
   }, []);
 
-  // Load cryptographic QNX evidence once
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
@@ -114,7 +113,7 @@ export function App() {
           }
         }
       } catch {
-        // Static build fallback below
+        // Static build fallback
       }
       try {
         const [mdRes, sumRes] = await Promise.all([
@@ -137,7 +136,6 @@ export function App() {
     };
   }, []);
 
-  // Load verified JSONL capture in Replay mode
   useEffect(() => {
     if (mode !== 'replay') return;
     let cancelled = false;
@@ -165,7 +163,7 @@ export function App() {
               .map((l) => JSON.parse(l) as TelemetryFrame);
           }
         } catch {
-          // Handled cleanly via empty state
+          // Handled via empty state
         }
       }
 
@@ -187,7 +185,6 @@ export function App() {
     };
   }, [mode, scenario, initial.initialTick, initial.paused]);
 
-  // Replay playback loop (20Hz nominal at 1x, 10Hz at 0.5x)
   useEffect(() => {
     if (mode !== 'replay' || !playing || frames.length <= 1) return;
     const intervalMs = speedMult === 0.5 ? 100 : 50;
@@ -203,7 +200,6 @@ export function App() {
     return () => window.clearInterval(id);
   }, [mode, playing, frames.length, speedMult]);
 
-  // Live QNX 8.0 WebSocket session
   const startLiveRun = useCallback((targetScenario: ScenarioId, autoFault: boolean) => {
     if (wsRef.current) {
       wsRef.current.close();
@@ -285,6 +281,15 @@ export function App() {
     }
   };
 
+  const handleInjectLiveFault = (fault: ScenarioId) => {
+    if (mode !== 'live') return;
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'chaos', fault }));
+    } else {
+      startLiveRun(fault, true);
+    }
+  };
+
   const handleTriggerFault = () => {
     if (mode === 'live') {
       if (liveManualArmed && wsRef.current?.readyState === WebSocket.OPEN) {
@@ -295,7 +300,6 @@ export function App() {
       }
       return;
     }
-    // In Replay mode, jump cleanly to the fault injection moment (tick 22 -> index 21) and play
     const idx = Math.max(0, frames.findIndex((f) => f.tick >= 21));
     setCursor(idx);
     setPlaying(true);
@@ -325,16 +329,15 @@ export function App() {
 
   return (
     <div className="cockpit-shell">
-      {/* TOP BAR */}
       <header className="top-bar">
         <div className="brand-group">
           <div className="brand-mark">
-            <Shield size={17} />
+            <Shield size={16} />
           </div>
           <div className="brand-title">
             <strong>AegisQNX</strong>
             <span className="brand-badge">
-              {mode === 'live' ? liveStatus || 'LIVE QNX 8.0' : 'QNX 8.0 · x86_64'}
+              {mode === 'live' ? liveStatus || 'LIVE QNX 8.0' : 'QNX 8.0 · ISO 26262 FFI'}
             </span>
           </div>
         </div>
@@ -363,7 +366,9 @@ export function App() {
             <button
               key={id}
               type="button"
-              className={`scenario-pill ${scenario === id ? 'active' : ''}`}
+              className={`scenario-pill ${scenario === id ? 'active' : ''} ${
+                id === 'chaos_storm' ? 'storm' : ''
+              }`}
               onClick={() => handleScenarioClick(id)}
             >
               {SCENARIOS[id].shortLabel}
@@ -374,12 +379,8 @@ export function App() {
         <div className="controls-group">
           {mode === 'replay' && (
             <>
-              <button
-                type="button"
-                className="ctrl-btn"
-                onClick={() => setPlaying((p) => !p)}
-              >
-                {playing ? <Pause size={14} /> : <Play size={14} />}
+              <button type="button" className="ctrl-btn" onClick={() => setPlaying((p) => !p)}>
+                {playing ? <Pause size={13} /> : <Play size={13} />}
                 {playing ? 'Pause' : 'Play'}
               </button>
               <button
@@ -392,31 +393,30 @@ export function App() {
             </>
           )}
           <button type="button" className="ctrl-btn" onClick={handleReset}>
-            <RotateCcw size={14} />
+            <RotateCcw size={13} />
             Reset
           </button>
           <button type="button" className="ctrl-btn danger" onClick={handleTriggerFault}>
-            <Zap size={14} />
+            <Zap size={13} />
             {mode === 'live' && liveManualArmed ? 'Inject Now' : 'Fault View'}
           </button>
-          <button
-            type="button"
-            className="ctrl-btn proof"
-            onClick={() => setEvidenceOpen(true)}
-          >
-            <FileCheck2 size={14} />
+          <button type="button" className="ctrl-btn proof" onClick={() => setEvidenceOpen(true)}>
+            <FileCheck2 size={13} />
             Evidence
           </button>
         </div>
       </header>
 
-      {/* SPLIT 3D FSD v15 STAGE */}
       <main className="split-stage">
         <SplitFsdCanvas frame={currentFrame} />
-        <ViewportHudOverlay frame={currentFrame} scenario={scenario} />
+        <ViewportHudOverlay
+          frame={currentFrame}
+          scenario={scenario}
+          mode={mode}
+          onInjectLiveFault={handleInjectLiveFault}
+        />
       </main>
 
-      {/* BOTTOM 3-COLUMN TELEMETRY DOCK */}
       <TelemetryDock
         frames={frames}
         frame={currentFrame}
@@ -436,4 +436,5 @@ export function App() {
     </div>
   );
 }
+
 export default App;

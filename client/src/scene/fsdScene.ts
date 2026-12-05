@@ -18,47 +18,122 @@ export interface LaneVisualState {
 }
 
 const CORRIDOR_SEGMENTS = 18;
-const DASH_COUNT = 22;
+const DASH_COUNT = 24;
 const DASH_SPACING = 6.0;
+const POLE_COUNT = 10;
+const POLE_SPACING = 14.0;
+const LIDAR_POINTS = 480;
 
-function makeBoxMesh(
-  w: number,
-  h: number,
-  d: number,
+function makeDistanceMarker(label: string): THREE.Mesh {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 256, 64);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(8, 32);
+    ctx.lineTo(86, 32);
+    ctx.moveTo(170, 32);
+    ctx.lineTo(248, 32);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(148, 210, 255, 0.85)';
+    ctx.font = '700 26px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 128, 32);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.72,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(3.5, 0.9), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  return mesh;
+}
+
+function buildExtrudedProfile(
+  points: Array<[number, number]>,
+  width: number,
   color: number,
   wireColor: number,
-  wireOpacity = 0.65,
+  wireOpacity: number,
   bodyOpacity = 1.0,
 ): { group: THREE.Group; mat: THREE.MeshStandardMaterial; wireMat: THREE.LineBasicMaterial } {
-  const group = new THREE.Group();
-  const geo = new THREE.BoxGeometry(w, h, d);
+  const shape = new THREE.Shape();
+  shape.moveTo(points[0][0], points[0][1]);
+  for (let i = 1; i < points.length; i += 1) {
+    shape.lineTo(points[i][0], points[i][1]);
+  }
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: width,
+    bevelEnabled: true,
+    bevelThickness: 0.05,
+    bevelSize: 0.04,
+    bevelSegments: 2,
+  });
+  // Rotate so X (length) aligns with +Z forward and extrude depth centers on X
+  geo.translate(0, 0, -width / 2);
+  geo.rotateY(-Math.PI / 2);
+
   const mat = new THREE.MeshStandardMaterial({
     color,
-    roughness: 0.35,
-    metalness: 0.45,
+    roughness: 0.32,
+    metalness: 0.55,
     transparent: bodyOpacity < 1.0,
     opacity: bodyOpacity,
   });
   const mesh = new THREE.Mesh(geo, mat);
-  group.add(mesh);
 
-  const edges = new THREE.EdgesGeometry(geo);
+  const edges = new THREE.EdgesGeometry(geo, 18);
   const wireMat = new THREE.LineBasicMaterial({
     color: wireColor,
     transparent: true,
     opacity: wireOpacity,
   });
-  group.add(new THREE.LineSegments(edges, wireMat));
+  const wire = new THREE.LineSegments(edges, wireMat);
+
+  const group = new THREE.Group();
+  group.add(mesh, wire);
   return { group, mat, wireMat };
+}
+
+function addWheels(group: THREE.Group, wheelPositions: Array<[number, number]>, rimColor: number): void {
+  const tireGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.24, 18);
+  tireGeo.rotateZ(Math.PI / 2);
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x090d14, roughness: 0.65 });
+  const rimGeo = new THREE.TorusGeometry(0.21, 0.03, 8, 18);
+  rimGeo.rotateY(Math.PI / 2);
+  const rimMat = new THREE.MeshBasicMaterial({ color: rimColor });
+
+  for (const [wx, wz] of wheelPositions) {
+    const tire = new THREE.Mesh(tireGeo, tireMat);
+    tire.position.set(wx, 0.34, wz);
+    const rim = new THREE.Mesh(rimGeo, rimMat);
+    rim.position.set(wx + (wx > 0 ? 0.13 : -0.13), 0.34, wz);
+    group.add(tire, rim);
+  }
 }
 
 export class FsdLaneWorld {
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(45, 1, 0.2, 160);
+  readonly camera = new THREE.PerspectiveCamera(45, 1, 0.2, 165);
   private readonly isQnx: boolean;
 
   private readonly dashesLeft: THREE.Mesh[] = [];
   private readonly dashesRight: THREE.Mesh[] = [];
+  private readonly polesLeft: THREE.Mesh[] = [];
+  private readonly polesRight: THREE.Mesh[] = [];
+
   private readonly egoGroup = new THREE.Group();
   private readonly egoBodyMat: THREE.MeshStandardMaterial;
   private readonly egoWireMat: THREE.LineBasicMaterial;
@@ -68,10 +143,19 @@ export class FsdLaneWorld {
   private readonly lidarSweepMat: THREE.MeshBasicMaterial;
   private readonly lidarRingMat: THREE.MeshBasicMaterial;
 
+  private readonly lidarCloudPositions = new Float32Array(LIDAR_POINTS * 3);
+  private readonly lidarCloudColors = new Float32Array(LIDAR_POINTS * 3);
+  private readonly lidarCloudGeo = new THREE.BufferGeometry();
+  private readonly lidarCloudPoints: THREE.Points | null = null;
+
   private readonly hazardGroup = new THREE.Group();
   private readonly hazardCageMat: THREE.LineBasicMaterial;
   private readonly hazardBlinkLeftMat: THREE.MeshBasicMaterial;
   private readonly hazardBlinkRightMat: THREE.MeshBasicMaterial;
+  private readonly cutInArcGeo = new THREE.BufferGeometry();
+  private readonly cutInArcMat: THREE.LineBasicMaterial;
+  private readonly cutInArcLine: THREE.Line;
+
   private readonly crashRingMesh: THREE.Mesh;
   private readonly crashRingMat: THREE.MeshBasicMaterial;
   private readonly safeArcMesh: THREE.Mesh;
@@ -93,62 +177,54 @@ export class FsdLaneWorld {
   constructor(isQnx: boolean) {
     this.isQnx = isQnx;
     this.scene.background = new THREE.Color(0x070b10);
-    this.scene.fog = new THREE.FogExp2(0x070b10, 0.0125);
+    this.scene.fog = new THREE.FogExp2(0x070b10, 0.0115);
 
-    this.camera.position.set(0, 4.35, -7.2);
-    this.camera.lookAt(0, 0.9, 13.5);
+    this.camera.position.set(0, 4.45, -7.4);
+    this.camera.lookAt(0, 0.9, 14.0);
 
-    const ambient = new THREE.AmbientLight(0xdbeafe, 1.0);
-    this.scene.add(ambient);
-
-    const hemi = new THREE.HemisphereLight(0x7dd3fc, 0x0f172a, 0.75);
-    this.scene.add(hemi);
-
-    const dir = new THREE.DirectionalLight(0xf8fafc, 1.15);
-    dir.position.set(8, 16, -6);
+    this.scene.add(new THREE.AmbientLight(0xdbeafe, 1.05));
+    this.scene.add(new THREE.HemisphereLight(0x7dd3fc, 0x0f172a, 0.8));
+    const dir = new THREE.DirectionalLight(0xf8fafc, 1.25);
+    dir.position.set(9, 17, -7);
     this.scene.add(dir);
 
-    // Roadbed (3 lanes across -5.8 .. +5.8)
+    // Three-lane highway + subtle outer ground plane
     const road = new THREE.Mesh(
-      new THREE.PlaneGeometry(12.2, 160),
-      new THREE.MeshStandardMaterial({ color: 0x0b121c, roughness: 0.85, metalness: 0.1 }),
+      new THREE.PlaneGeometry(12.4, 165),
+      new THREE.MeshStandardMaterial({ color: 0x0b121c, roughness: 0.85, metalness: 0.12 }),
     );
     road.rotation.x = -Math.PI / 2;
     road.position.set(0, 0, 62);
     this.scene.add(road);
 
-    // Subtle ground shoulders
-    const groundMat = new THREE.MeshBasicMaterial({ color: 0x06090e });
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(90, 170), groundMat);
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(96, 175),
+      new THREE.MeshBasicMaterial({ color: 0x06090e }),
+    );
     ground.rotation.x = -Math.PI / 2;
     ground.position.set(0, -0.02, 62);
     this.scene.add(ground);
 
-    // Outer boundary neon rails
-    const shoulderColor = isQnx ? 0x0e7490 : 0x334155;
-    for (const sx of [-5.85, 5.85]) {
+    const shoulderColor = isQnx ? 0x0ea5e9 : 0x475569;
+    for (const sx of [-5.95, 5.95]) {
       const rail = new THREE.Mesh(
-        new THREE.BoxGeometry(0.11, 0.03, 155),
+        new THREE.BoxGeometry(0.11, 0.04, 160),
         new THREE.MeshBasicMaterial({ color: shoulderColor }),
       );
-      rail.position.set(sx, 0.015, 62);
+      rail.position.set(sx, 0.02, 62);
       this.scene.add(rail);
     }
 
-    // Distance reference ticks ahead of ego (10m, 20m, 30m, 40m mapped via 2.15 + d*0.72)
-    for (const d of [10, 20, 30, 40]) {
-      const tickStrip = new THREE.Mesh(
-        new THREE.PlaneGeometry(3.4, 0.09),
-        new THREE.MeshBasicMaterial({ color: 0x1e3a5f, transparent: true, opacity: 0.6 }),
-      );
-      tickStrip.rotation.x = -Math.PI / 2;
-      tickStrip.position.set(0, 0.008, 2.15 + d * 0.72);
-      this.scene.add(tickStrip);
+    // Canvas-textured 10m / 20m / 30m distance markers
+    for (const d of [10, 20, 30]) {
+      const marker = makeDistanceMarker(`${d}M`);
+      marker.position.set(0, 0.012, 2.25 + d * 0.72);
+      this.scene.add(marker);
     }
 
-    // Animated dashed lane dividers
-    const dashGeo = new THREE.PlaneGeometry(0.11, 2.2);
-    const dashMat = new THREE.MeshBasicMaterial({ color: 0x475569, transparent: true, opacity: 0.8 });
+    // Scrolling highway lane dashes
+    const dashGeo = new THREE.PlaneGeometry(0.11, 2.25);
+    const dashMat = new THREE.MeshBasicMaterial({ color: 0x475569, transparent: true, opacity: 0.82 });
     for (let i = 0; i < DASH_COUNT; i += 1) {
       const dl = new THREE.Mesh(dashGeo, dashMat);
       dl.rotation.x = -Math.PI / 2;
@@ -163,7 +239,20 @@ export class FsdLaneWorld {
       this.dashesRight.push(dr);
     }
 
-    // Dynamic FSD drive corridor (preallocated typed arrays)
+    // Scrolling subtle roadside light poles for speed sensation
+    const poleGeo = new THREE.BoxGeometry(0.08, 3.2, 0.08);
+    const poleMat = new THREE.MeshBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.7 });
+    for (let i = 0; i < POLE_COUNT; i += 1) {
+      const pl = new THREE.Mesh(poleGeo, poleMat);
+      pl.position.set(-6.8, 1.6, i * POLE_SPACING - 5);
+      const pr = new THREE.Mesh(poleGeo, poleMat);
+      pr.position.set(6.8, 1.6, i * POLE_SPACING - 5);
+      this.scene.add(pl, pr);
+      this.polesLeft.push(pl);
+      this.polesRight.push(pr);
+    }
+
+    // Dynamic curved FSD vector drive corridor
     this.corridorGeo = new THREE.BufferGeometry();
     const vertCount = (CORRIDOR_SEGMENTS + 1) * 2;
     this.corridorGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vertCount * 3), 3));
@@ -183,96 +272,110 @@ export class FsdLaneWorld {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const corridorMesh = new THREE.Mesh(this.corridorGeo, this.corridorMat);
-    this.scene.add(corridorMesh);
+    this.scene.add(new THREE.Mesh(this.corridorGeo, this.corridorMat));
 
     this.railLeftGeo = new THREE.BufferGeometry();
     this.railRightGeo = new THREE.BufferGeometry();
-    this.railLeftGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(new Float32Array((CORRIDOR_SEGMENTS + 1) * 3), 3),
-    );
-    this.railRightGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(new Float32Array((CORRIDOR_SEGMENTS + 1) * 3), 3),
-    );
+    this.railLeftGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((CORRIDOR_SEGMENTS + 1) * 3), 3));
+    this.railRightGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((CORRIDOR_SEGMENTS + 1) * 3), 3));
     this.railMat = new THREE.LineBasicMaterial({
       color: isQnx ? 0x00e5c8 : 0x7dd3fc,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
     });
     this.scene.add(new THREE.Line(this.railLeftGeo, this.railMat));
     this.scene.add(new THREE.Line(this.railRightGeo, this.railMat));
 
-    // Ego Sedan (Tesla FSD vector silhouette)
+    // Sculpted Tesla-style fastback Ego Sedan (length -2.2 .. +2.25 along Z)
     const accentWire = isQnx ? 0x00e5c8 : 0x94a3b8;
-    const chassis = makeBoxMesh(1.88, 0.56, 4.3, 0x162231, accentWire, 0.78);
-    chassis.group.position.set(0, 0.44, 0);
-    this.egoBodyMat = chassis.mat;
-    this.egoWireMat = chassis.wireMat;
-    this.egoGroup.add(chassis.group);
+    const sedanProfile: Array<[number, number]> = [
+      [-2.18, 0.24],
+      [2.12, 0.22],
+      [2.24, 0.44],
+      [2.05, 0.62],
+      [0.95, 0.78],
+      [0.25, 1.24],
+      [-0.72, 1.25],
+      [-1.72, 0.88],
+      [-2.18, 0.78],
+    ];
+    const body = buildExtrudedProfile(sedanProfile, 1.84, 0x162232, accentWire, 0.82);
+    this.egoBodyMat = body.mat;
+    this.egoWireMat = body.wireMat;
+    this.egoGroup.add(body.group);
 
-    const cabin = makeBoxMesh(1.48, 0.48, 2.05, 0x0e1824, accentWire, 0.65);
-    cabin.group.position.set(0, 0.94, -0.2);
-    this.egoGroup.add(cabin.group);
+    // Sleek dark canopy inset
+    const glassProfile: Array<[number, number]> = [
+      [-1.55, 0.89],
+      [0.86, 0.8],
+      [0.22, 1.23],
+      [-0.68, 1.24],
+    ];
+    const canopy = buildExtrudedProfile(glassProfile, 1.54, 0x070d16, accentWire, 0.55);
+    this.egoGroup.add(canopy.group);
 
-    // Wheels
-    const wheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.24, 16);
-    wheelGeo.rotateZ(Math.PI / 2);
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x090d14, roughness: 0.6 });
-    for (const [wx, wz] of [
-      [-0.92, 1.32],
-      [0.92, 1.32],
-      [-0.92, -1.32],
-      [0.92, -1.32],
-    ]) {
-      const wheel = new THREE.Mesh(wheelGeo, wheelMat);
-      wheel.position.set(wx, 0.32, wz);
-      this.egoGroup.add(wheel);
-    }
+    addWheels(
+      this.egoGroup,
+      [
+        [-0.9, 1.34],
+        [0.9, 1.34],
+        [-0.9, -1.32],
+        [0.9, -1.32],
+      ],
+      isQnx ? 0x38bdf8 : 0x64748b,
+    );
 
-    // Front DRL strip + subtle ground headlight beams
+    // Front DRL eyebrow + volumetric twin headlight floor beams
     const drl = new THREE.Mesh(
-      new THREE.BoxGeometry(1.66, 0.07, 0.06),
+      new THREE.BoxGeometry(1.68, 0.06, 0.06),
       new THREE.MeshBasicMaterial({ color: 0xe0f2fe }),
     );
-    drl.position.set(0, 0.47, 2.15);
+    drl.position.set(0, 0.47, 2.24);
     this.egoGroup.add(drl);
 
-    const beamGeo = new THREE.PlaneGeometry(2.6, 8.5);
-    const beamMat = new THREE.MeshBasicMaterial({
-      color: 0xbae6fd,
-      transparent: true,
-      opacity: 0.08,
-      depthWrite: false,
-    });
-    const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.rotation.x = -Math.PI / 2;
-    beam.position.set(0, 0.02, 6.4);
+    const beamShape = new THREE.Shape();
+    beamShape.moveTo(-0.55, 0);
+    beamShape.lineTo(0.55, 0);
+    beamShape.lineTo(1.7, 9.5);
+    beamShape.lineTo(-1.7, 9.5);
+    beamShape.closePath();
+    const beamGeo = new THREE.ShapeGeometry(beamShape);
+    beamGeo.rotateX(Math.PI / 2);
+    const beam = new THREE.Mesh(
+      beamGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xbae6fd,
+        transparent: true,
+        opacity: 0.075,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    beam.position.set(0, 0.02, 2.22);
     this.egoGroup.add(beam);
 
-    // Rear Brake Bar + Brake Flare Glow
+    // Rear Brake Lightbar + Bloom Glow
     this.brakeBarMat = new THREE.MeshBasicMaterial({ color: 0x7f1d1d });
-    const brakeBar = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.11, 0.06), this.brakeBarMat);
-    brakeBar.position.set(0, 0.56, -2.15);
+    const brakeBar = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.1, 0.06), this.brakeBarMat);
+    brakeBar.position.set(0, 0.66, -2.2);
     this.egoGroup.add(brakeBar);
 
     this.brakeGlowMat = new THREE.MeshBasicMaterial({
       color: 0xef4444,
       transparent: true,
-      opacity: 0.0,
+      opacity: 0,
       depthWrite: false,
     });
-    const brakeGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.75), this.brakeGlowMat);
-    brakeGlow.position.set(0, 0.56, -2.22);
+    const brakeGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 0.78), this.brakeGlowMat);
+    brakeGlow.position.set(0, 0.66, -2.26);
     brakeGlow.rotation.y = Math.PI;
     this.egoGroup.add(brakeGlow);
 
-    // Roof LiDAR Puck & Volumetric Sweep Cone (QNX pane only)
+    // Roof LiDAR Puck, Radar Wedge & Real-Time 3D Point Cloud (QNX lane)
     this.lidarSweepMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.22,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -283,94 +386,185 @@ export class FsdLaneWorld {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
+
     if (isQnx) {
       const puck = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.22, 0.26, 0.14, 16),
+        new THREE.CylinderGeometry(0.22, 0.26, 0.14, 18),
         new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
       );
-      puck.position.set(0, 1.24, -0.15);
+      puck.position.set(0, 1.32, -0.2);
       this.egoGroup.add(puck);
 
       const wedge = new THREE.Mesh(new THREE.CircleGeometry(10.5, 24, -0.35, 0.7), this.lidarSweepMat);
       wedge.rotation.x = -Math.PI / 2;
-      wedge.position.set(0, 1.24, -0.15);
+      wedge.position.set(0, 1.32, -0.2);
       this.lidarGroup.add(wedge);
 
-      const ring = new THREE.Mesh(new THREE.RingGeometry(1.85, 2.0, 36), this.lidarRingMat);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(1.9, 2.06, 36), this.lidarRingMat);
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(0, 0.04, 0);
       this.lidarGroup.add(ring);
-
       this.egoGroup.add(this.lidarGroup);
+
+      this.lidarCloudGeo.setAttribute(
+        'position',
+        new THREE.BufferAttribute(this.lidarCloudPositions, 3),
+      );
+      this.lidarCloudGeo.setAttribute(
+        'color',
+        new THREE.BufferAttribute(this.lidarCloudColors, 3),
+      );
+      this.lidarCloudPoints = new THREE.Points(
+        this.lidarCloudGeo,
+        new THREE.PointsMaterial({
+          size: 0.22,
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.9,
+          depthWrite: false,
+        }),
+      );
+      this.scene.add(this.lidarCloudPoints);
     }
 
     this.scene.add(this.egoGroup);
 
-    // Hazard Cut-In SUV + FSD Wireframe Cage
-    const suvBody = makeBoxMesh(2.04, 0.78, 4.5, 0x261d19, 0xf59e0b, 0.75);
-    suvBody.group.position.set(0, 0.56, 0);
-    this.hazardGroup.add(suvBody.group);
+    // Sculpted Cut-In Hazard SUV + Corner Perception Cage
+    const suvProfile: Array<[number, number]> = [
+      [-2.2, 0.28],
+      [2.16, 0.26],
+      [2.26, 0.65],
+      [1.86, 0.96],
+      [1.06, 0.98],
+      [0.48, 1.62],
+      [-1.78, 1.62],
+      [-2.18, 1.02],
+    ];
+    const suv = buildExtrudedProfile(suvProfile, 2.0, 0x291e19, 0xf59e0b, 0.8);
+    this.hazardGroup.add(suv.group);
+    addWheels(
+      this.hazardGroup,
+      [
+        [-0.98, 1.36],
+        [0.98, 1.36],
+        [-0.98, -1.36],
+        [0.98, -1.36],
+      ],
+      0xf59e0b,
+    );
 
-    const suvCabin = makeBoxMesh(1.8, 0.62, 2.7, 0x191512, 0xf59e0b, 0.6);
-    suvCabin.group.position.set(0, 1.22, -0.15);
-    this.hazardGroup.add(suvCabin.group);
-
-    const cageGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(2.34, 1.72, 4.82));
-    this.hazardCageMat = new THREE.LineBasicMaterial({
-      color: 0xf59e0b,
-      transparent: true,
-      opacity: 0.85,
-    });
+    const cageGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(2.36, 1.82, 4.86));
+    this.hazardCageMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.86 });
     const cage = new THREE.LineSegments(cageGeo, this.hazardCageMat);
-    cage.position.set(0, 0.9, 0);
+    cage.position.set(0, 0.94, 0);
     this.hazardGroup.add(cage);
 
     this.hazardBlinkLeftMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
     this.hazardBlinkRightMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
-    const blinkL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.08), this.hazardBlinkLeftMat);
-    blinkL.position.set(-0.74, 0.66, -2.26);
-    const blinkR = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.08), this.hazardBlinkRightMat);
-    blinkR.position.set(0.74, 0.66, -2.26);
+    const blinkL = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.08), this.hazardBlinkLeftMat);
+    blinkL.position.set(-0.76, 0.76, -2.24);
+    const blinkR = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.08), this.hazardBlinkRightMat);
+    blinkR.position.set(0.76, 0.76, -2.24);
     this.hazardGroup.add(blinkL, blinkR);
     this.scene.add(this.hazardGroup);
 
-    // Crash Shockwave Ring & Safe Stop Clearance Indicator
+    // Cut-in trajectory arc prediction line
+    this.cutInArcGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(20 * 3), 3));
+    this.cutInArcMat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0,
+    });
+    this.cutInArcLine = new THREE.Line(this.cutInArcGeo, this.cutInArcMat);
+    this.scene.add(this.cutInArcLine);
+
+    // Crash Shockwave Ring & Safe Stop Clearance Strip
     this.crashRingMat = new THREE.MeshBasicMaterial({
       color: 0xef4444,
       transparent: true,
-      opacity: 0.0,
+      opacity: 0,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    this.crashRingMesh = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.45, 36), this.crashRingMat);
+    this.crashRingMesh = new THREE.Mesh(new THREE.RingGeometry(1.15, 1.52, 36), this.crashRingMat);
     this.crashRingMesh.rotation.x = -Math.PI / 2;
-    this.crashRingMesh.position.set(0, 0.05, 2.2);
+    this.crashRingMesh.position.set(0, 0.05, 2.25);
     this.scene.add(this.crashRingMesh);
 
     this.safeArcMat = new THREE.MeshBasicMaterial({
       color: 0x00e5c8,
       transparent: true,
-      opacity: 0.0,
+      opacity: 0,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    this.safeArcMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.28), this.safeArcMat);
+    this.safeArcMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.3), this.safeArcMat);
     this.safeArcMesh.rotation.x = -Math.PI / 2;
     this.safeArcMesh.position.set(0, 0.04, 8.2);
     this.scene.add(this.safeArcMesh);
 
-    // Subtle adjacent traffic FSD ghosts for Tesla perception depth
+    // Sculpted passing ghost sedans in adjacent lanes
     const ghostOffsets = [
-      { laneX: -3.7, baseZ: 18, relSpeed: 0.35 },
-      { laneX: 3.7, baseZ: 34, relSpeed: 0.55 },
-      { laneX: 3.7, baseZ: 74, relSpeed: 0.42 },
+      { laneX: -3.75, baseZ: 18, relSpeed: 0.35 },
+      { laneX: 3.75, baseZ: 34, relSpeed: 0.55 },
+      { laneX: 3.75, baseZ: 74, relSpeed: 0.42 },
     ];
     for (const g of ghostOffsets) {
-      const ghost = makeBoxMesh(1.85, 1.15, 4.2, 0x0f172a, 0x475569, 0.45, 0.48);
-      ghost.group.position.set(g.laneX, 0.62, g.baseZ);
+      const ghost = buildExtrudedProfile(sedanProfile, 1.8, 0x0f172a, 0x475569, 0.45, 0.42);
+      ghost.group.position.set(g.laneX, 0, g.baseZ);
       this.scene.add(ghost.group);
       this.ambientCars.push({ mesh: ghost.group, ...g });
     }
+  }
+
+  private updateLidarCloud(lidarAlive: boolean, hazardX: number, hazardZ: number, nowSec: number): void {
+    if (!this.lidarCloudPoints) return;
+    this.lidarCloudPoints.visible = lidarAlive;
+    if (!lidarAlive) return;
+
+    const pos = this.lidarCloudPositions;
+    const col = this.lidarCloudColors;
+    const flash = this.respawnFlash > 0.05;
+    const sweepPulse = (nowSec * 14) % 24;
+
+    // 320 road/rail arc points + 160 concentrated hazard SUV hits
+    for (let i = 0; i < LIDAR_POINTS; i += 1) {
+      const idx = i * 3;
+      if (i < 320) {
+        const ring = Math.floor(i / 40); // 8 concentric scan rings
+        const sector = (i % 40) / 39;
+        const radius = 5.0 + ((ring * 3.8 + sweepPulse) % 30.0);
+        const angle = (sector - 0.5) * 1.45;
+        const px = Math.sin(angle) * radius;
+        const clampedX = Math.max(-5.85, Math.min(5.85, px));
+        const isRail = Math.abs(px) > 5.85;
+        pos[idx] = clampedX;
+        pos[idx + 1] = isRail ? 0.35 + ((i * 7) % 5) * 0.08 : 0.05;
+        pos[idx + 2] = 0.4 + Math.cos(angle) * radius;
+
+        if (flash) {
+          col[idx] = 0.96; col[idx + 1] = 0.62; col[idx + 2] = 0.04;
+        } else {
+          col[idx] = 0.22; col[idx + 1] = 0.74; col[idx + 2] = 0.97;
+        }
+      } else {
+        const j = i - 320;
+        const u = (j % 16) / 15 - 0.5;
+        const v = Math.floor(j / 16) / 9;
+        const jitter = Math.sin(nowSec * 9.0 + j * 1.3) * 0.04;
+        pos[idx] = hazardX + u * 2.1 + jitter;
+        pos[idx + 1] = 0.35 + v * 1.25;
+        pos[idx + 2] = hazardZ - 2.28 + (j % 3) * 0.14;
+        // Target hits glow bright nominal teal/cyan (or amber on respawn burst)
+        if (flash) {
+          col[idx] = 0.98; col[idx + 1] = 0.75; col[idx + 2] = 0.14;
+        } else {
+          col[idx] = 0.0; col[idx + 1] = 0.92; col[idx + 2] = 0.8;
+        }
+      }
+    }
+    this.lidarCloudGeo.attributes.position.needsUpdate = true;
+    this.lidarCloudGeo.attributes.color.needsUpdate = true;
   }
 
   private updateCorridor(
@@ -389,23 +583,23 @@ export class FsdLaneWorld {
 
     for (let i = 0; i <= CORRIDOR_SEGMENTS; i += 1) {
       const t = i / CORRIDOR_SEGMENTS;
-      const z = 2.25 + t * lengthZ;
+      const z = 2.3 + t * lengthZ;
       const cx = Math.sin(steerRad * 1.6) * (t * t) * 4.5;
 
       const vIdx = i * 6;
       posArr[vIdx] = cx - widthHalf;
-      posArr[vIdx + 1] = 0.025;
+      posArr[vIdx + 1] = 0.028;
       posArr[vIdx + 2] = z;
       posArr[vIdx + 3] = cx + widthHalf;
-      posArr[vIdx + 4] = 0.025;
+      posArr[vIdx + 4] = 0.028;
       posArr[vIdx + 5] = z;
 
       const rIdx = i * 3;
       leftArr[rIdx] = cx - widthHalf;
-      leftArr[rIdx + 1] = 0.04;
+      leftArr[rIdx + 1] = 0.042;
       leftArr[rIdx + 2] = z;
       rightArr[rIdx] = cx + widthHalf;
-      rightArr[rIdx + 1] = 0.04;
+      rightArr[rIdx + 1] = 0.042;
       rightArr[rIdx + 2] = z;
     }
     this.corridorGeo.attributes.position.needsUpdate = true;
@@ -427,27 +621,29 @@ export class FsdLaneWorld {
   }
 
   update(state: LaneVisualState, dtSec: number, nowSec: number): void {
-    // Scroll road dashes with pos_m
-    const scrollOffset = state.posM % DASH_SPACING;
+    const dashOff = state.posM % DASH_SPACING;
     for (let i = 0; i < DASH_COUNT; i += 1) {
-      const z = i * DASH_SPACING - scrollOffset - 8;
+      const z = i * DASH_SPACING - dashOff - 8;
       this.dashesLeft[i].position.z = z;
       this.dashesRight[i].position.z = z;
     }
 
-    // Move ambient neighbor traffic gently relative to ego speed
-    for (const ac of this.ambientCars) {
-      const drift = (state.posM * ac.relSpeed) % 120;
-      const wrapped = ((ac.baseZ - drift + 120) % 110) - 10;
-      ac.mesh.position.z = wrapped;
+    const poleOff = state.posM % POLE_SPACING;
+    for (let i = 0; i < POLE_COUNT; i += 1) {
+      const z = i * POLE_SPACING - poleOff - 5;
+      this.polesLeft[i].position.z = z;
+      this.polesRight[i].position.z = z;
     }
 
-    // Lateral sway & brake dive pitch
-    const egoPitch = state.brakePct > 10 ? 0.028 * (state.brakePct / 100) : 0;
+    for (const ac of this.ambientCars) {
+      const drift = (state.posM * ac.relSpeed) % 120;
+      ac.mesh.position.z = ((ac.baseZ - drift + 120) % 110) - 10;
+    }
+
+    const egoPitch = state.brakePct > 10 ? 0.026 * (state.brakePct / 100) : 0;
     this.egoGroup.rotation.x = egoPitch;
     this.egoGroup.rotation.y = state.steerRad * 0.35;
 
-    // Trigger collision shockwave on rising edge
     if (state.collided && !this.prevCollided) {
       this.crashShake = 1.0;
     }
@@ -460,7 +656,6 @@ export class FsdLaneWorld {
     this.prevRespawns = state.respawnCount;
     this.respawnFlash = Math.max(0, this.respawnFlash - dtSec * 1.4);
 
-    // Ego chassis wire state
     if (state.collided || !state.alive) {
       this.egoWireMat.color.setHex(0xef4444);
       this.egoBodyMat.color.setHex(0x281317);
@@ -469,23 +664,42 @@ export class FsdLaneWorld {
       this.egoBodyMat.color.setHex(0x1e293b);
     } else {
       this.egoWireMat.color.setHex(this.isQnx ? 0x00e5c8 : 0x94a3b8);
-      this.egoBodyMat.color.setHex(0x162231);
+      this.egoBodyMat.color.setHex(0x162232);
     }
 
-    // Rear brake lightbar intensity
     if (state.brakePct > 5) {
       this.brakeBarMat.color.setHex(0xff2e43);
-      this.brakeGlowMat.opacity = 0.25 + (state.brakePct / 100) * 0.55;
+      this.brakeGlowMat.opacity = 0.28 + (state.brakePct / 100) * 0.58;
     } else {
       this.brakeBarMat.color.setHex(0x7f1d1d);
       this.brakeGlowMat.opacity = 0;
     }
 
-    // QNX Roof LiDAR spinner
+    const cutInProgress = Math.max(0, Math.min(1, (state.tick - 12) / 6));
+    const smoothMerge = cutInProgress * cutInProgress * (3 - 2 * cutInProgress);
+    const hazardX = state.hazard ? 0.0 : -3.7 * (1.0 - smoothMerge);
+    const hazardZ = 4.45 + state.obstacleDistM * 0.72;
+    this.hazardGroup.position.set(hazardX, 0, hazardZ);
+
+    // Cut-in trajectory prediction arc visible around lane-change phase (ticks 12..24)
+    if (state.tick >= 12 && state.tick <= 26) {
+      const arcPos = (this.cutInArcGeo.getAttribute('position') as THREE.BufferAttribute).array as Float32Array;
+      for (let i = 0; i < 20; i += 1) {
+        const u = i / 19;
+        arcPos[i * 3] = hazardX * (1 - u);
+        arcPos[i * 3 + 1] = 0.08;
+        arcPos[i * 3 + 2] = hazardZ - 2.3 - u * 4.5;
+      }
+      this.cutInArcGeo.attributes.position.needsUpdate = true;
+      this.cutInArcMat.opacity = 0.75;
+    } else {
+      this.cutInArcMat.opacity = 0;
+    }
+
     if (this.isQnx) {
       this.lidarGroup.visible = state.lidarAlive;
       if (state.lidarAlive) {
-        this.lidarAngle += dtSec * 4.2;
+        this.lidarAngle += dtSec * 4.4;
         this.lidarGroup.rotation.y = this.lidarAngle;
         if (this.respawnFlash > 0.05) {
           this.lidarSweepMat.color.setHex(0xf59e0b);
@@ -495,14 +709,8 @@ export class FsdLaneWorld {
           this.lidarRingMat.color.setHex(0x38bdf8);
         }
       }
+      this.updateLidarCloud(state.lidarAlive, hazardX, hazardZ, nowSec);
     }
-
-    // Cut-in hazard SUV placement & lane merge animation
-    const cutInProgress = Math.max(0, Math.min(1, (state.tick - 12) / 6));
-    const smoothMerge = cutInProgress * cutInProgress * (3 - 2 * cutInProgress);
-    const hazardX = state.hazard ? 0.0 : -3.7 * (1.0 - smoothMerge);
-    const hazardZ = 4.4 + state.obstacleDistM * 0.72;
-    this.hazardGroup.position.set(hazardX, 0, hazardZ);
 
     const blinkOn = Math.floor(nowSec * 3.5) % 2 === 0;
     const blinkColor = state.hazard && blinkOn ? 0xfbbf24 : 0x78350f;
@@ -519,23 +727,21 @@ export class FsdLaneWorld {
       this.hazardCageMat.color.setHex(0x38bdf8);
     }
 
-    // Collision shockwave ring vs safe-stop clearance strip
     if (state.collided) {
       const pulse = 1.0 + Math.sin(nowSec * 6.0) * 0.16;
       this.crashRingMesh.scale.set(pulse * 1.4, pulse * 1.4, 1);
-      this.crashRingMat.opacity = 0.65;
+      this.crashRingMat.opacity = 0.68;
       this.safeArcMat.opacity = 0;
     } else {
       this.crashRingMat.opacity = 0;
       if (state.hazard && state.speedMps <= 0.25 && state.obstacleDistM > 1.0) {
-        this.safeArcMesh.position.z = 2.15 + state.obstacleDistM * 0.36;
-        this.safeArcMat.opacity = 0.72;
+        this.safeArcMesh.position.z = 2.25 + state.obstacleDistM * 0.36;
+        this.safeArcMat.opacity = 0.74;
       } else {
         this.safeArcMat.opacity = 0;
       }
     }
 
-    // Update FSD vector corridor
     this.updateCorridor(
       state.steerRad,
       state.obstacleDistM,
@@ -545,19 +751,26 @@ export class FsdLaneWorld {
       state.watchdogTripped,
     );
 
-    // Subtle chase camera shake on collision
     const sx = this.crashShake > 0 ? Math.sin(nowSec * 52) * 0.22 * this.crashShake : 0;
     const sy = this.crashShake > 0 ? Math.cos(nowSec * 44) * 0.14 * this.crashShake : 0;
-    this.camera.position.set(sx, 4.35 + sy - egoPitch * 2.5, -7.2);
-    this.camera.lookAt(0, 0.9, 13.5);
+    this.camera.position.set(sx, 4.45 + sy - egoPitch * 2.5, -7.4);
+    this.camera.lookAt(0, 0.9, 14.0);
   }
 
   dispose(): void {
     this.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Line) {
+      if (
+        obj instanceof THREE.Mesh ||
+        obj instanceof THREE.LineSegments ||
+        obj instanceof THREE.Line ||
+        obj instanceof THREE.Points
+      ) {
         obj.geometry.dispose();
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) m.dispose();
+        for (const m of mats) {
+          if (m.map) m.map.dispose();
+          m.dispose();
+        }
       }
     });
   }

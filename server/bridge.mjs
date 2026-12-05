@@ -21,26 +21,32 @@ const SCENARIO_META = {
   kill_lidar: {
     id: 'kill_lidar',
     title: 'Sensor Kill (SIGKILL)',
-    faultLabel: 'SIGKILL -> aegis-lidar & aegis-mono',
-    description: 'Kills LiDAR resource manager mid-hazard. Monolithic loses all control; QNX Brake holds AEB via watchdog and Guardian respawns LiDAR with a new PID.',
+    faultLabel: 'SIGKILL -> aegis-lidar (uid=101) & aegis-mono (uid=104)',
+    description: 'Kills LiDAR resource manager mid-hazard. Monolithic loses all control; QNX Brake kernel watchdog locks 100% AEB while Guardian respawns LiDAR with a new PID.',
   },
   segv_planner: {
     id: 'segv_planner',
     title: 'Planner Fault (SIGSEGV)',
-    faultLabel: 'SIGSEGV -> aegis-planner & aegis-mono',
-    description: 'Triggers an illegal memory dereference in planning. Monolithic aborts on Signal 11; QNX isolates fault to Planner while Brake locks AEB and Guardian respawns.',
+    faultLabel: 'SIGSEGV -> aegis-planner (uid=102) & aegis-mono (uid=104)',
+    description: 'Triggers a null-pointer dereference in planning. Monolithic aborts on Signal 11; QNX isolates fault to Planner while Brake holds AEB and Guardian respawns.',
   },
   cpu_flood: {
     id: 'cpu_flood',
-    title: 'CPU Saturation (Priority Starvation)',
-    faultLabel: 'Prio-10 CPU flood in aegis-infotainment',
-    description: 'Floods CPU from low-priority infotainment. Monolithic priority 9 starves behind infotainment; QNX real-time priority preemption keeps Brake responsive.',
+    title: 'CPU Saturation (Priority & Lock Interference)',
+    faultLabel: 'Equal Prio-10 CPU flood in aegis-infotainment & mono worker',
+    description: 'Spawns a Prio-10 CPU flood inside infotainment AND inside Monolithic peer thread. Monolithic lock/CPU stalls; QNX real-time priority preemption keeps safety loop responsive.',
   },
   rogue_brake: {
     id: 'rogue_brake',
-    title: 'Rogue Brake Release (EPERM)',
-    faultLabel: 'UID-200 unauthorized DCMD_AEGIS_ROGUE_RELEASE',
-    description: 'Untrusted UID-200 module attempts to drop brakes mid-AEB. Monolithic lacks credential isolation and releases; QNX Actuator blocks with EPERM.',
+    title: 'Rogue Brake Release (Kernel Ability EPERM)',
+    faultLabel: 'UID-200 unauthorized DCMD_AEGIS_SET_CMD',
+    description: 'Untrusted UID-200 module sends DCMD_AEGIS_SET_CMD to drop braking. Monolithic lacks address/privilege isolation; QNX Brake rejects with EPERM via iofunc_client_info_able(aegis/brake_write).',
+  },
+  chaos_storm: {
+    id: 'chaos_storm',
+    title: 'Chaos Storm (All 4 Simultaneous Faults)',
+    faultLabel: 'CPU flood + UID-200 SET_CMD + SIGKILL LiDAR + SIGSEGV Planner',
+    description: 'Combines CPU flood, unauthorized DCMD_AEGIS_SET_CMD, SIGKILL on LiDAR, and SIGSEGV on Planner during a single emergency cut-in. QNX contains every fault, blocks EPERM, holds AEB, respawns both servers, and stops safely.',
   },
 };
 
@@ -174,9 +180,56 @@ async function loadEvidence() {
   return {
     uname: extractFence('## Guest Environment & Serial Devices'),
     pidin: extractFence('## Real Guest `pidin` Snapshot'),
+    abilities: extractFence('## Real Guest Process Abilities'),
     slog2info: extractFence('## Real Guest `slog2info` Tail'),
     checksums: Array.from(shaMap.entries()).map(([file, sha256]) => ({ file, sha256 })),
     rawMarkdown,
+  };
+}
+
+const QNX_API_INVENTORY = [
+  { api: 'procmgr_ability_create / procmgr_ability', role: 'Registers custom kernel ability aegis/brake_write & grants least-privilege capabilities per UID', file: 'qnx/aegis_guardian.c' },
+  { api: 'iofunc_client_info_able + iofunc_client_info_ext_free', role: 'Kernel-verified client ability inspection enforcing EPERM on DCMD_AEGIS_SET_CMD', file: 'qnx/aegis_brake.c' },
+  { api: '_RESMGR_NOREPLY + MsgReply + unblock/close_ocb', role: 'Event-driven blocking IPC without polling loops across LiDAR & Brake resource managers', file: 'qnx/aegis_lidar.c' },
+  { api: 'pulse_attach + message_connect + timer_create', role: 'Deterministic 35ms kernel timer pulse Watchdog AEB hold on upstream planner/sensor stall', file: 'qnx/aegis_brake.c' },
+  { api: 'MsgRegisterEvent(&ev, SYSMGR_COID) + procmgr_event_notify_add', role: 'Registered PROCMGR_EVENT_PROCESS_DEATH pulse trigger for Guardian respawn', file: 'qnx/aegis_guardian.c' },
+  { api: 'DCMD_PROC_TIDSTATUS (/proc/<pid>/as)', role: 'Live Neutrino thread state and MsgSend priority-inheritance introspection', file: 'qnx/aegis_guardian.c' },
+  { api: 'slog2_register + slog2f', role: 'Kernel-backed structured safety & EPERM logging captured by slog2info', file: 'qnx/aegis_brake.c' },
+  { api: 'secpol_resmgr_attach', role: 'Resource manager attachment under QNX security policy APIs', file: 'qnx/aegis_brake.c' },
+];
+
+async function buildAuditBundle() {
+  const [evidence, captures] = await Promise.all([
+    loadEvidence(),
+    Promise.all(
+      Array.from(VALID_SCENARIOS).map(async (id) => {
+        const cap = await loadCapture(id);
+        return {
+          id,
+          title: SCENARIO_META[id].title,
+          faultLabel: SCENARIO_META[id].faultLabel,
+          sha256: cap.sha256,
+          expectedSha256: cap.expectedSha256,
+          verified: cap.verified,
+          summary: cap.summary,
+        };
+      }),
+    ),
+  ]);
+  return {
+    schemaVersion: '1.0.0',
+    generatedAt: new Date().toISOString(),
+    qnxRelease: 'QNX aegis-qnx 8.0.0 x86_64',
+    framework: 'ISO 26262 Freedom From Interference (Spatial, Temporal, Privilege, Fault)',
+    section46iComplianceNotice: 'Architectural isolation comparison only (Monolithic single-process vs. QNX 8.0 Microkernel-isolated architectures, both executing C11 on QNX 8.0). Zero Linux/other-OS comparisons or raw OS performance benchmarks.',
+    captures,
+    qnxApiInventory: QNX_API_INVENTORY,
+    evidence: {
+      uname: evidence.uname,
+      pidin: evidence.pidin,
+      abilities: evidence.abilities,
+      slog2info: evidence.slog2info,
+    },
   };
 }
 
@@ -500,6 +553,17 @@ async function main() {
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/api/audit-bundle') {
+        const bundle = await buildAuditBundle();
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="aegis-qnx-iso26262-audit-bundle.json"',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify(bundle, null, 2));
+        return;
+      }
+
       if (opts.serveDist && fs.existsSync(DIST_DIR)) {
         await serveStatic(pathname, res);
         return;
@@ -536,7 +600,7 @@ async function main() {
         return;
       }
 
-      const runToken = { cancelled: false, manualFault: null };
+      const runToken = { cancelled: false, manualFaultQueue: [] };
       activeRun = runToken;
 
       try {
@@ -573,13 +637,22 @@ async function main() {
           }
           const obsRel = hazard ? 4.0 : 26.0;
 
-          if (!faultInjected && ((autoFault && tick === chaosTick) || runToken.manualFault)) {
-            const faultName = runToken.manualFault ?? scenario;
-            runToken.manualFault = null;
+          if (autoFault && tick === chaosTick && !faultInjected) {
+            await qemu.guardian.request({ type: 'chaos', fault: scenario }, (m) => m.ack === 'chaos', 8000);
+            faultInjected = true;
+            if (runToken.cancelled) break;
+          } else if (autoFault && scenario === 'chaos_storm' && tick === 26) {
+            await qemu.guardian.request({ type: 'chaos', fault: 'segv_planner' }, (m) => m.ack === 'chaos', 8000);
+            if (runToken.cancelled) break;
+          }
+
+          while (runToken.manualFaultQueue.length > 0) {
+            const faultName = runToken.manualFaultQueue.shift();
             await qemu.guardian.request({ type: 'chaos', fault: faultName }, (m) => m.ack === 'chaos', 8000);
             faultInjected = true;
             if (runToken.cancelled) break;
           }
+          if (runToken.cancelled) break;
 
           const resp = await qemu.guardian.request(
             {
@@ -587,6 +660,8 @@ async function main() {
               tick,
               ego_speed: round3(qnxSpeed),
               obstacle_dist: round3(Math.max(0.0, qnxDist)),
+              mono_speed: round3(monoSpeed),
+              mono_dist: round3(Math.max(0.0, monoDist)),
               obstacle_rel: round3(obsRel),
               lane_offset: tick % 20 < 10 ? 0.08 : -0.06,
               hazard,
@@ -684,7 +759,7 @@ async function main() {
       } else if (msg.type === 'chaos') {
         const fault = msg.fault;
         if (VALID_SCENARIOS.has(fault) && activeRun) {
-          activeRun.manualFault = fault;
+          activeRun.manualFaultQueue.push(fault);
         }
       } else if (msg.type === 'stop' || msg.type === 'reset') {
         stopActiveRun();

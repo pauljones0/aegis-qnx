@@ -332,10 +332,44 @@ def main() -> int:
                 ).decode("utf-8", errors="replace")
                 chan.request({"type": "reset"})
                 raw_pidin = q.cmd("pidin -f anWp | grep aegis", PROMPT_RE).decode("utf-8", errors="replace")
-                raw_abilities = q.cmd(
-                    "pidin abilities | grep -E 'aegis-|brake_write|xprocess_able|pathspace' | head -n 45",
-                    PROMPT_RE,
-                ).decode("utf-8", errors="replace")
+
+                def _clean_lines(txt: str) -> list[str]:
+                    return [
+                        ln.rstrip()
+                        for ln in txt.replace("\r", "").splitlines()
+                        if ln.strip()
+                        and not ln.startswith("ev=/dev/")
+                        and "pidin -f" not in ln
+                        and "pidin -p" not in ln
+                        and "slog2info |" not in ln
+                        and ln.strip() != "#"
+                    ]
+
+                seen_pids: list[str] = []
+                for ln in _clean_lines(raw_pidin):
+                    parts = ln.strip().split()
+                    if parts and parts[0].isdigit() and "aegis-" in ln and parts[0] not in seen_pids:
+                        seen_pids.append(parts[0])
+
+                ability_blocks: list[str] = []
+                keep_tokens = (
+                    "aegis-",
+                    "aegis/brake_write",
+                    "pathspace",
+                    "public_channel",
+                    "xprocess_able",
+                    "priority",
+                )
+                for pid_str in seen_pids:
+                    raw_p_ab = q.cmd(f"pidin -p {pid_str} abilities", PROMPT_RE).decode("utf-8", errors="replace")
+                    filtered = [
+                        ln
+                        for ln in _clean_lines(raw_p_ab)
+                        if any(tok in ln for tok in keep_tokens) or ln.strip().startswith("pid ")
+                    ]
+                    if filtered:
+                        ability_blocks.append("\n".join(filtered))
+                raw_abilities = "\n".join(ability_blocks)
             finally:
                 chan.close()
 
@@ -345,12 +379,12 @@ def main() -> int:
         out = [
             ln for ln in lines
             if ln and not ln.startswith("ev=/dev/") and "pidin -f" not in ln
-            and "pidin abilities |" not in ln and "slog2info |" not in ln and ln.strip() != "#"
+            and "pidin -p" not in ln and "slog2info |" not in ln and ln.strip() != "#"
         ]
         return "\n".join(out)
 
     pidin_out = clean_shell_lines(raw_pidin)
-    abilities_out = clean_shell_lines(raw_abilities)
+    abilities_out = raw_abilities.strip()
     slog_out = clean_shell_lines(raw_slog)
 
     # Assertions proving all 5 scenarios + least-privilege abilities + blocking IPC passed authentically
@@ -393,7 +427,11 @@ def main() -> int:
         assert proc_name in pidin_out, f"Missing {proc_name} in pidin output:\n{pidin_out}"
     for uid_str in ("101", "102", "103", "104", "200"):
         assert uid_str in pidin_out, f"Missing non-root EUid {uid_str} in pidin output:\n{pidin_out}"
-    assert "aegis/brake_write" in abilities_out, f"Missing custom ability in pidin abilities:\n{abilities_out}"
+    assert (
+        "aegis/brake_write" in abilities_out
+        and "aegis-planner" in abilities_out
+        and "aegis-infotainment" in abilities_out
+    ), f"Missing custom ability or process headers in pidin abilities:\n{abilities_out}"
     assert "EPERM kernel ability" in slog_out and "Watchdog pulse tripped" in slog_out, f"Missing EPERM/Watchdog in slog2info:\n{slog_out}"
     assert "failed to send unregistered event" not in console_log.read_text(encoding="utf-8", errors="replace")
 

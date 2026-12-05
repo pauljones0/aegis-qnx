@@ -1,10 +1,11 @@
-export type ScenarioId = 'kill_lidar' | 'segv_planner' | 'cpu_flood' | 'rogue_brake';
+export type ScenarioId = 'kill_lidar' | 'segv_planner' | 'cpu_flood' | 'rogue_brake' | 'chaos_storm';
 
 export type TransportMode = 'replay' | 'live';
 
 export interface QnxProcInfo {
   alive: boolean;
   pid: number;
+  uid?: number;
   prio: number;
   real_prio: number;
   state: string;
@@ -15,6 +16,7 @@ export interface QnxProcInfo {
 export interface MonoState {
   alive: boolean;
   pid: number;
+  uid?: number;
   last_signal: number;
   brake_pct: number;
   steer_rad: number;
@@ -52,6 +54,7 @@ export interface TelemetryFrame {
     rogue_blocks: number;
     respawn_count: number;
     last_cmd_tick: number;
+    ability?: string;
     procs: {
       brake: QnxProcInfo;
       lidar: QnxProcInfo;
@@ -67,6 +70,7 @@ export interface ScenarioSpec {
   shortLabel: string;
   title: string;
   faultTag: string;
+  ffiAxis: string;
   monoFailureLabel: string;
   qnxMechanismLabel: string;
   qnxApis: string[];
@@ -81,6 +85,7 @@ export interface CaptureChecksum {
 export interface EvidenceData {
   uname: string;
   pidin: string;
+  abilities?: string;
   slog2info: string;
   checksums: CaptureChecksum[];
 }

@@ -1,15 +1,22 @@
-import { AlertTriangle, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Cpu, ShieldAlert, ShieldCheck, Skull, Zap } from 'lucide-react';
 import { SCENARIOS } from '../data/scenarios';
-import type { ScenarioId, TelemetryFrame } from '../types';
+import type { ScenarioId, TelemetryFrame, TransportMode } from '../types';
 
 interface ViewportHudOverlayProps {
   frame: TelemetryFrame | null;
   scenario: ScenarioId;
+  mode: TransportMode;
+  onInjectLiveFault?: (fault: ScenarioId) => void;
 }
 
 const MPS_TO_MPH = 2.23694;
 
-export function ViewportHudOverlay({ frame, scenario }: ViewportHudOverlayProps) {
+export function ViewportHudOverlay({
+  frame,
+  scenario,
+  mode,
+  onInjectLiveFault,
+}: ViewportHudOverlayProps) {
   const spec = SCENARIOS[scenario];
   const f = frame;
 
@@ -30,7 +37,7 @@ export function ViewportHudOverlay({ frame, scenario }: ViewportHudOverlayProps)
     monoChipLabel = `CRASHED SIG ${f?.mono.last_signal ?? 9}`;
     monoChipClass = 'fault';
   } else if (monoStalled) {
-    monoChipLabel = scenario === 'cpu_flood' ? 'STARVED PRIO 9' : 'BRAKE OVERRIDDEN';
+    monoChipLabel = scenario === 'cpu_flood' ? 'LOCK STALLED PRIO 10' : 'THREAD OVERRIDE';
     monoChipClass = 'warn';
   } else if (f?.mono.aeb_active) {
     monoChipLabel = 'AEB BRAKING';
@@ -63,6 +70,10 @@ export function ViewportHudOverlay({ frame, scenario }: ViewportHudOverlayProps)
   }
 
   const procs = f?.qnx.procs;
+  const lidarAlive = procs ? procs.lidar.alive : true;
+  const plannerAlive = procs ? procs.planner.alive : true;
+  const link1Flow = lidarAlive && plannerAlive && (f?.tick ?? 0) > 0;
+  const link2Flow = plannerAlive && (f?.tick ?? 0) > 0;
 
   return (
     <>
@@ -76,7 +87,7 @@ export function ViewportHudOverlay({ frame, scenario }: ViewportHudOverlayProps)
               <div className="arch-pill mono-arch">
                 <span className="arch-title">MONOLITHIC SINGLE-PROCESS</span>
                 <span className="arch-sub mono">
-                  aegis-mono · pid={f?.mono.pid ?? '—'} · p{f?.mono.prio ?? 9}
+                  aegis-mono · uid={f?.mono.uid ?? 104} · p{f?.mono.prio ?? 10}
                 </span>
               </div>
               <div className={`status-chip ${monoChipClass}`}>{monoChipLabel}</div>
@@ -91,8 +102,8 @@ export function ViewportHudOverlay({ frame, scenario }: ViewportHudOverlayProps)
                     : !monoAlive
                       ? `PROCESS TERMINATED (SIGNAL ${f?.mono.last_signal ?? 9}) — ZERO BRAKE CONTROL`
                       : scenario === 'cpu_flood'
-                        ? 'SHARED THREAD STARVED BY PRIO-10 CPU BURN'
-                        : 'IN-PROCESS ROGUE MODULE RELEASED BRAKES'}
+                        ? 'PEER PRIO-10 THREAD HELD SHARED MUTEX — STALLED'
+                        : 'IN-PROCESS THREAD OVERWROTE SHARED ACTUATOR STATE'}
                 </span>
               </div>
             )}
@@ -135,7 +146,7 @@ export function ViewportHudOverlay({ frame, scenario }: ViewportHudOverlayProps)
                 <span className="arch-title" style={{ color: 'var(--accent-nominal)' }}>
                   QNX 8.0 MICROKERNEL
                 </span>
-                <span className="arch-sub mono">4 isolated processes · MsgSend IPC</span>
+                <span className="arch-sub mono">4 UIDs · aegis/brake_write · MsgReply IPC</span>
               </div>
               <div className={`status-chip ${qnxChipClass}`}>{qnxChipLabel}</div>
             </div>
@@ -143,54 +154,85 @@ export function ViewportHudOverlay({ frame, scenario }: ViewportHudOverlayProps)
             <div className="ipc-strip">
               <span
                 className={`ipc-node ${
-                  procs && !procs.lidar.alive
-                    ? 'dead'
-                    : procs && procs.lidar.restarts > 0
-                      ? 'respawned'
-                      : ''
+                  !lidarAlive ? 'dead' : procs && procs.lidar.restarts > 0 ? 'respawned' : ''
                 }`}
               >
-                LIDAR {procs?.lidar.pid ?? '—'}
+                LIDAR u101 · {procs?.lidar.pid ?? '—'}
                 {procs && procs.lidar.restarts > 0 ? ' ↺' : ''}
               </span>
-              <span className="ipc-arrow">→</span>
+
+              <span className={`ipc-pipe ${link1Flow ? 'flowing' : 'stalled'}`}>
+                <span className="ipc-pipe-line" />
+                {link1Flow && <span className="ipc-packet" />}
+              </span>
+
               <span
                 className={`ipc-node ${
-                  procs && !procs.planner.alive
-                    ? 'dead'
-                    : procs && procs.planner.restarts > 0
-                      ? 'respawned'
-                      : ''
+                  !plannerAlive ? 'dead' : procs && procs.planner.restarts > 0 ? 'respawned' : ''
                 }`}
               >
-                PLANNER {procs?.planner.pid ?? '—'}
+                PLANNER u102 ✓ · {procs?.planner.pid ?? '—'}
                 {procs && procs.planner.restarts > 0 ? ' ↺' : ''}
               </span>
-              <span className="ipc-arrow">→</span>
-              <span className="ipc-node">
-                BRAKE p{procs?.brake.prio ?? 18}
+
+              <span className={`ipc-pipe ${link2Flow ? 'flowing' : 'stalled'}`}>
+                <span className="ipc-pipe-line" />
+                {link2Flow && <span className="ipc-packet" />}
               </span>
+
+              <span className="ipc-node">BRAKE u103 p{procs?.brake.prio ?? 18}</span>
+
               <span className="ipc-arrow">|</span>
               <span className={`ipc-node ${rogueBlocks > 0 ? 'eperm' : 'untrusted'}`}>
-                INFOTAIN uid=200 {rogueBlocks > 0 ? 'EPERM!' : `p${procs?.infotainment.prio ?? 10}`}
+                INFO u200 {rogueBlocks > 0 ? 'EPERM!' : `p${procs?.infotainment.prio ?? 10}`}
               </span>
             </div>
 
+            {mode === 'live' && onInjectLiveFault && (
+              <div className="live-sandbox-row" role="group" aria-label="Live QEMU fault stack injector">
+                <span className="sandbox-label mono">STACK LIVE FAULT:</span>
+                <button
+                  type="button"
+                  className="sandbox-btn"
+                  onClick={() => onInjectLiveFault('kill_lidar')}
+                >
+                  <Skull size={11} /> +SIGKILL LiDAR
+                </button>
+                <button
+                  type="button"
+                  className="sandbox-btn"
+                  onClick={() => onInjectLiveFault('segv_planner')}
+                >
+                  <Zap size={11} /> +SIGSEGV Planner
+                </button>
+                <button
+                  type="button"
+                  className="sandbox-btn"
+                  onClick={() => onInjectLiveFault('cpu_flood')}
+                >
+                  <Cpu size={11} /> +CPU Flood
+                </button>
+                <button
+                  type="button"
+                  className="sandbox-btn"
+                  onClick={() => onInjectLiveFault('rogue_brake')}
+                >
+                  <ShieldAlert size={11} /> +Rogue Brake
+                </button>
+              </div>
+            )}
+
             {(qnxWatchdog || qnxSafeStop || rogueBlocks > 0 || respawns > 0) && (
               <div className={`outcome-banner ${qnxWatchdog ? 'warn' : 'safe'}`}>
-                {rogueBlocks > 0 ? (
-                  <ShieldAlert size={14} />
-                ) : (
-                  <ShieldCheck size={14} />
-                )}
+                {rogueBlocks > 0 ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
                 <span>
                   {qnxWatchdog
-                    ? 'WATCHDOG AEB HOLD ACTIVE (100%) WHILE GUARDIAN RESPAWNS'
+                    ? '35MS KERNEL WATCHDOG AEB HOLD ACTIVE (100%) — ZERO DROPPED BRAKING'
                     : qnxSafeStop
                       ? `SAFE STOP AT ${qnxDist.toFixed(2)}M CLEARANCE · ${spec.qnxMechanismLabel}`
                       : rogueBlocks > 0
-                        ? `EPERM REJECTED UID-200 ROGUE RELEASE (${rogueBlocks} BLOCKED)`
-                        : `GUARDIAN RESPAWNED ISOLATED SERVER (#${respawns}) — BRAKES UNINTERRUPTED`}
+                        ? `KERNEL ABILITY 'aegis/brake_write' BLOCKED UID-200 (${rogueBlocks} EPERM)`
+                        : `PROCMGR_EVENT GUARDIAN RESPAWNED ISOLATED SERVER (#${respawns})`}
                 </span>
               </div>
             )}

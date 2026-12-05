@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { TelemetryEvent, TelemetryFrame } from '../types';
 
 interface TelemetryDockProps {
@@ -9,6 +10,12 @@ interface TelemetryDockProps {
 }
 
 const PROC_ORDER = ['brake', 'lidar', 'planner', 'infotainment'] as const;
+const DEFAULT_UIDS: Record<(typeof PROC_ORDER)[number], number> = {
+  brake: 103,
+  lidar: 101,
+  planner: 102,
+  infotainment: 200,
+};
 const BASE_PRIOS: Record<(typeof PROC_ORDER)[number], number> = {
   brake: 18,
   lidar: 16,
@@ -17,12 +24,9 @@ const BASE_PRIOS: Record<(typeof PROC_ORDER)[number], number> = {
 };
 
 function eventClass(msg: string): string {
-  if (msg.includes('FAULT') || msg.includes('CRASH') || msg.includes('EPERM') || msg.includes('CHAOS')) {
-    return msg.includes('EPERM') ? 'safe' : 'fault';
-  }
-  if (msg.includes('RESPAWNED') || msg.includes('Watchdog')) {
-    return 'respawn';
-  }
+  if (msg.includes('EPERM')) return 'safe';
+  if (msg.includes('FAULT') || msg.includes('CRASH') || msg.includes('CHAOS')) return 'fault';
+  if (msg.includes('RESPAWNED') || msg.includes('WATCHDOG')) return 'respawn';
   return '';
 }
 
@@ -33,31 +37,45 @@ export function TelemetryDock({
   eventsUpToTick,
   onSeek,
 }: TelemetryDockProps) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const f = frame;
   const maxIdx = Math.max(0, frames.length - 1);
 
-  // Build SVG speed curves across all available frames
-  const svgW = 420;
+  const svgW = 430;
   const svgH = 114;
-  const padX = 10;
+  const padL = 28;
+  const padR = 10;
   const padY = 10;
-  const plotW = svgW - padX * 2;
+  const plotW = svgW - padL - padR;
   const plotH = svgH - padY * 2;
 
   const mapX = (i: number) =>
-    frames.length > 1 ? padX + (i / (frames.length - 1)) * plotW : padX;
+    frames.length > 1 ? padL + (i / (frames.length - 1)) * plotW : padL;
   const mapY = (speed: number) => padY + (1 - Math.min(1, Math.max(0, speed / 28))) * plotH;
+  const mapBrakeY = (brakePct: number) => padY + (1 - Math.min(1, Math.max(0, brakePct / 100))) * plotH;
 
-  const monoPoints = frames.map((item, i) => `${mapX(i).toFixed(1)},${mapY(item.mono_world.speed_mps).toFixed(1)}`).join(' ');
-  const qnxPoints = frames.map((item, i) => `${mapX(i).toFixed(1)},${mapY(item.qnx_world.speed_mps).toFixed(1)}`).join(' ');
+  const monoPoints = frames
+    .map((item, i) => `${mapX(i).toFixed(1)},${mapY(item.mono_world.speed_mps).toFixed(1)}`)
+    .join(' ');
+  const qnxPoints = frames
+    .map((item, i) => `${mapX(i).toFixed(1)},${mapY(item.qnx_world.speed_mps).toFixed(1)}`)
+    .join(' ');
+
+  const qnxBrakeArea =
+    frames.length > 1
+      ? `${mapX(0).toFixed(1)},${(svgH - padY).toFixed(1)} ` +
+        frames.map((item, i) => `${mapX(i).toFixed(1)},${mapBrakeY(item.qnx.brake_pct).toFixed(1)}`).join(' ') +
+        ` ${mapX(frames.length - 1).toFixed(1)},${(svgH - padY).toFixed(1)}`
+      : '';
 
   const hazardIdx = frames.findIndex((item) => item.hazard);
   const faultIdx = frames.findIndex((item) => item.fault_injected);
   const curX = mapX(currentIndex);
+  const hoveredFrame = hoverIdx !== null ? frames[hoverIdx] : null;
 
   return (
     <footer className="telemetry-dock">
-      {/* COLUMN 1: QNX PROCESS MATRIX (DCMD_PROC_TIDSTATUS) */}
+      {/* COLUMN 1: QNX PROCESS MATRIX */}
       <div className="dock-col">
         <div className="dock-heading">
           <span>QNX Process Matrix · DCMD_PROC_TIDSTATUS</span>
@@ -70,16 +88,19 @@ export function TelemetryDock({
             <tr>
               <th>Process</th>
               <th>PID</th>
+              <th>UID / Ability</th>
               <th>Prio</th>
               <th>State</th>
-              <th>Lifecycle</th>
+              <th>Sig</th>
             </tr>
           </thead>
           <tbody>
             {PROC_ORDER.map((name) => {
               const p = f?.qnx.procs[name];
+              const uid = p?.uid ?? DEFAULT_UIDS[name];
               const stateLower = (p?.state ?? 'READY').toLowerCase();
-              const inherited = p && p.prio > BASE_PRIOS[name];
+              const prioVal = p?.prio ?? BASE_PRIOS[name];
+              const piActive = p && prioVal !== BASE_PRIOS[name];
               return (
                 <tr key={name}>
                   <td className="mono">aegis-{name}</td>
@@ -88,16 +109,26 @@ export function TelemetryDock({
                     {p && p.restarts > 0 ? <span className="respawn-tag">↺{p.restarts}</span> : null}
                   </td>
                   <td className="mono">
-                    {p?.prio ?? BASE_PRIOS[name]}
-                    {inherited ? (
-                      <span style={{ color: 'var(--accent-ipc)', marginLeft: 4, fontSize: 10 }}>PI</span>
+                    u{uid}{' '}
+                    {name === 'planner' ? (
+                      <span style={{ color: 'var(--accent-nominal)', fontSize: 10 }}>✓ able</span>
+                    ) : name === 'infotainment' ? (
+                      <span style={{ color: '#fca5a5', fontSize: 10 }}>✕ lock</span>
+                    ) : (
+                      <span style={{ color: 'var(--text-muted)', fontSize: 10 }}>—</span>
+                    )}
+                  </td>
+                  <td className="mono">
+                    {prioVal}
+                    {piActive ? (
+                      <span style={{ color: 'var(--accent-ipc)', marginLeft: 3, fontSize: 9.5 }}>PI</span>
                     ) : null}
                   </td>
                   <td>
                     <span className={`state-pill mono ${stateLower}`}>{p?.state ?? '—'}</span>
                   </td>
                   <td className="mono" style={{ color: p?.last_signal ? '#fca5a5' : 'var(--text-muted)' }}>
-                    {p?.last_signal ? `sig=${p.last_signal}` : name === 'infotainment' ? 'uid=200' : 'uid=0'}
+                    {p?.last_signal ? `sig=${p.last_signal}` : 'ok'}
                   </td>
                 </tr>
               );
@@ -107,45 +138,77 @@ export function TelemetryDock({
                 aegis-mono
               </td>
               <td className="mono">{f?.mono.pid ?? '—'}</td>
-              <td className="mono">{f?.mono.prio ?? 9}</td>
+              <td className="mono" style={{ color: 'var(--text-muted)' }}>
+                u{f?.mono.uid ?? 104} shared
+              </td>
+              <td className="mono">{f?.mono.prio ?? 10}</td>
               <td>
                 <span className={`state-pill mono ${(f?.mono.state ?? 'ACTIVE').toLowerCase()}`}>
                   {f?.mono.state ?? '—'}
                 </span>
               </td>
               <td className="mono" style={{ color: f?.mono.last_signal ? '#fca5a5' : 'var(--text-muted)' }}>
-                {f?.mono.last_signal ? `sig=${f.mono.last_signal}` : 'baseline'}
+                {f?.mono.last_signal ? `sig=${f.mono.last_signal}` : 'ok'}
               </td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      {/* COLUMN 2: DUAL DECELERATION CHART & SCRUBBER */}
+      {/* COLUMN 2: DUAL DECELERATION & BRAKE PROFILE + SCRUBBER */}
       <div className="dock-col">
         <div className="dock-heading">
-          <span>Speed & Braking Trajectory</span>
+          <span>Speed & AEB Trajectory</span>
           <span className="mono">
-            {f ? `t=${f.t_sec.toFixed(2)}s` : 't=0.00s'} · {frames.length} ticks
+            {hoveredFrame
+              ? `T${hoveredFrame.tick}: QNX ${hoveredFrame.qnx_world.speed_mps.toFixed(1)} | Mono ${hoveredFrame.mono_world.speed_mps.toFixed(1)} m/s`
+              : `${f ? `t=${f.t_sec.toFixed(2)}s` : 't=0.00s'} · ${frames.length} ticks`}
           </span>
         </div>
         <div className="chart-wrap">
-          <svg className="chart-svg" viewBox={`0 0 ${svgW} ${svgH}`} preserveAspectRatio="none">
-            {[0, 0.5, 1].map((g) => {
-              const y = padY + g * plotH;
+          <svg
+            className="chart-svg"
+            viewBox={`0 0 ${svgW} ${svgH}`}
+            preserveAspectRatio="none"
+            onMouseLeave={() => setHoverIdx(null)}
+            onMouseMove={(e) => {
+              if (frames.length <= 1) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const relX = ((e.clientX - rect.left) / rect.width) * svgW;
+              const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
+              setHoverIdx(Math.round(ratio * (frames.length - 1)));
+            }}
+            onClick={() => {
+              if (hoverIdx !== null) onSeek(hoverIdx);
+            }}
+          >
+            {[26, 13, 0].map((val) => {
+              const y = mapY(val);
               return (
-                <line
-                  key={g}
-                  x1={padX}
-                  x2={svgW - padX}
-                  y1={y}
-                  y2={y}
-                  stroke="#1e2c3d"
-                  strokeDasharray="3 3"
-                  strokeWidth="1"
-                />
+                <g key={val}>
+                  <line
+                    x1={padL}
+                    x2={svgW - padR}
+                    y1={y}
+                    y2={y}
+                    stroke="#1e2c3d"
+                    strokeDasharray="3 3"
+                    strokeWidth="1"
+                  />
+                  <text
+                    x={padL - 4}
+                    y={y + 3}
+                    fill="#64748b"
+                    fontSize="8.5"
+                    fontFamily="monospace"
+                    textAnchor="end"
+                  >
+                    {val}
+                  </text>
+                </g>
               );
             })}
+            {qnxBrakeArea && <polygon fill="rgba(0, 229, 200, 0.12)" points={qnxBrakeArea} />}
             {hazardIdx >= 0 && (
               <line
                 x1={mapX(hazardIdx)}
@@ -169,31 +232,23 @@ export function TelemetryDock({
               />
             )}
             {monoPoints && (
-              <polyline
-                fill="none"
-                stroke="#ef4444"
-                strokeWidth="2.2"
-                strokeLinejoin="round"
-                points={monoPoints}
-              />
+              <polyline fill="none" stroke="#ef4444" strokeWidth="2.1" strokeLinejoin="round" points={monoPoints} />
             )}
             {qnxPoints && (
-              <polyline
-                fill="none"
-                stroke="#00e5c8"
-                strokeWidth="2.4"
-                strokeLinejoin="round"
-                points={qnxPoints}
+              <polyline fill="none" stroke="#00e5c8" strokeWidth="2.4" strokeLinejoin="round" points={qnxPoints} />
+            )}
+            <line x1={curX} x2={curX} y1={4} y2={svgH - 4} stroke="#e2e8f0" strokeWidth="1.4" />
+            {hoverIdx !== null && (
+              <line
+                x1={mapX(hoverIdx)}
+                x2={mapX(hoverIdx)}
+                y1={4}
+                y2={svgH - 4}
+                stroke="#38bdf8"
+                strokeDasharray="2 2"
+                strokeWidth="1.2"
               />
             )}
-            <line
-              x1={curX}
-              x2={curX}
-              y1={4}
-              y2={svgH - 4}
-              stroke="#e2e8f0"
-              strokeWidth="1.4"
-            />
           </svg>
 
           <div className="scrubber-row">
@@ -217,7 +272,7 @@ export function TelemetryDock({
           <div className="milestone-row">
             <span className="milestone-dot">
               <i style={{ width: 8, height: 8, borderRadius: 2, background: '#00e5c8', display: 'inline-block' }} />
-              QNX Speed
+              QNX Speed + AEB
             </span>
             <span className="milestone-dot">
               <i style={{ width: 8, height: 8, borderRadius: 2, background: '#ef4444', display: 'inline-block' }} />
@@ -278,7 +333,7 @@ export function TelemetryDock({
             </div>
           ) : (
             eventsUpToTick
-              .slice(-18)
+              .slice(-20)
               .reverse()
               .map((ev, idx) => (
                 <div key={`${ev.tick}-${idx}`} className={`event-item ${eventClass(ev.msg)}`}>

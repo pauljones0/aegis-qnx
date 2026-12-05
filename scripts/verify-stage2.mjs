@@ -50,27 +50,40 @@ async function main() {
     const capsRes = await fetch(`${baseUrl}/api/captures`);
     assert.equal(capsRes.status, 200);
     const caps = await capsRes.json();
-    assert.equal(caps.captures.length, 4);
+    assert.equal(caps.captures.length, 5, 'Expected all 5 captures including chaos_storm');
+    assert(caps.captures.some((c) => c.id === 'chaos_storm'), 'Missing chaos_storm capture');
     for (const c of caps.captures) {
       assert.equal(c.verified, true, `Capture not verified: ${c.id}`);
     }
-    console.log('Verified all 4 SHA-256 captures via /api/captures');
+    console.log('Verified all 5 SHA-256 captures via /api/captures');
 
     const evRes = await fetch(`${baseUrl}/api/evidence`);
     assert.equal(evRes.status, 200);
     const ev = await evRes.json();
     assert(ev.pidin.includes('aegis-brake'), 'pidin missing aegis-brake');
+    assert(ev.abilities.includes('aegis/brake_write'), 'abilities missing aegis/brake_write');
     assert(ev.slog2info.includes('EPERM'), 'slog2info missing EPERM');
-    console.log('Verified /api/evidence pidin + slog2info');
+    console.log('Verified /api/evidence pidin + abilities + slog2info');
 
-    // Run live kill_lidar scenario end-to-end over WebSocket against real QNX 8.0 QEMU
+    const bundleRes = await fetch(`${baseUrl}/api/audit-bundle`);
+    assert.equal(bundleRes.status, 200);
+    const bundle = await bundleRes.json();
+    assert.equal(bundle.captures.length, 5, 'Audit bundle expected 5 captures');
+    assert(bundle.qnxApiInventory.length >= 7, 'Audit bundle expected >= 7 QNX API inventory entries');
+    assert(bundle.section46iComplianceNotice, 'Audit bundle missing section46iComplianceNotice');
+    for (const c of bundle.captures) {
+      assert.equal(c.verified, true, `Audit bundle capture unverified: ${c.id}`);
+    }
+    console.log(`Verified /api/audit-bundle (${bundle.qnxApiInventory.length} APIs, 5 verified captures)`);
+
+    // Run live chaos_storm scenario end-to-end over WebSocket against real QNX 8.0 QEMU
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
     const liveFrames = [];
 
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('WebSocket live simulation timed out')), 45000);
       ws.on('open', () => {
-        ws.send(JSON.stringify({ type: 'start', scenario: 'kill_lidar', autoFault: true }));
+        ws.send(JSON.stringify({ type: 'start', scenario: 'chaos_storm', autoFault: true }));
       });
       ws.on('message', (raw) => {
         const msg = JSON.parse(raw.toString('utf8'));
@@ -95,17 +108,31 @@ async function main() {
     assert(liveFrames.length >= 75, `Expected >=75 live frames, got ${liveFrames.length}`);
     const first = liveFrames[0];
     const last = liveFrames[liveFrames.length - 1];
-    assert.equal(last.mono_world.collided, true, 'Expected mono collision in live kill_lidar');
-    assert.equal(last.qnx_world.collided, false, 'Expected QNX safe stop in live kill_lidar');
+    const maxRogueBlocks = Math.max(...liveFrames.map((f) => Number(f.qnx?.rogue_blocks ?? 0)));
+    const maxRespawns = Math.max(...liveFrames.map((f) => Number(f.qnx?.respawn_count ?? 0)));
+    const sawWatchdog = liveFrames.some((f) => Boolean(f.qnx?.watchdog_tripped));
+
+    assert.equal(last.mono_world.collided, true, 'Expected mono collision in live chaos_storm');
+    assert.equal(last.qnx_world.collided, false, 'Expected QNX safe stop in live chaos_storm');
     assert(last.qnx_world.obstacle_dist_m > 0, 'Expected positive clearance');
+    assert(maxRespawns >= 2, `Expected >=2 Guardian respawns in chaos_storm, got ${maxRespawns}`);
     assert.notEqual(
       last.qnx.procs.lidar.pid,
       first.qnx.procs.lidar.pid,
       'Expected Guardian to respawn lidar with a new PID',
     );
+    assert.notEqual(
+      last.qnx.procs.planner.pid,
+      first.qnx.procs.planner.pid,
+      'Expected Guardian to respawn planner with a new PID',
+    );
+    assert(maxRogueBlocks >= 1, `Expected >=1 EPERM rogue block in chaos_storm, got ${maxRogueBlocks}`);
+    assert.equal(sawWatchdog, true, 'Expected Watchdog AEB activation during chaos_storm');
     console.log(
-      `LIVE WS PASS: ${liveFrames.length} frames, mono_collided=${last.mono_world.collided}, ` +
-        `qnx_dist=${last.qnx_world.obstacle_dist_m}m, lidar PID ${first.qnx.procs.lidar.pid} -> ${last.qnx.procs.lidar.pid}`,
+      `LIVE WS PASS (chaos_storm): ${liveFrames.length} frames, mono_collided=${last.mono_world.collided}, ` +
+        `qnx_dist=${last.qnx_world.obstacle_dist_m}m, respawns=${maxRespawns}, rogue_blocks=${maxRogueBlocks}, ` +
+        `watchdog=${sawWatchdog}, lidar ${first.qnx.procs.lidar.pid}->${last.qnx.procs.lidar.pid}, ` +
+        `planner ${first.qnx.procs.planner.pid}->${last.qnx.procs.planner.pid}`,
     );
   } finally {
     bridge.kill('SIGTERM');
