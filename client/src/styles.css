@@ -820,8 +820,7 @@ body,
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(4, 8, 14, 0.72);
-  backdrop-filter: blur(4px);
+  background: rgba(4, 8, 14, 0.82);
   display: flex;
   justify-content: flex-end;
   z-index: 50;
@@ -928,4 +927,50 @@ body,
   font-weight: 700;
   background: rgba(0, 229, 200, 0.16);
   color: var(--accent-nominal);
+}
+
+.scenario-pills {
+  scrollbar-width: none;
+}
+
+.scenario-pills::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 1400px) {
+  .top-bar {
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .brand-badge {
+    display: none;
+  }
+
+  .mode-btn,
+  .scenario-pill,
+  .ctrl-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+
+  .scenario-pills {
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .ipc-strip {
+    padding: 4px 7px;
+    gap: 4px;
+  }
+
+  .ipc-node {
+    padding: 2px 5px;
+    font-size: 9px;
+    gap: 3px;
+  }
+
+  .ipc-pipe {
+    width: 12px;
+  }
 }

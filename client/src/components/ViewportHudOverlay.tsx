@@ -125,7 +125,7 @@ export function ViewportHudOverlay({
                   className="mono"
                   style={{ color: monoCollided ? 'var(--accent-fault)' : 'var(--text-primary)' }}
                 >
-                  {monoDist.toFixed(2)}m
+                  {(Math.round((monoDist + 1e-9) * 100) / 100).toFixed(2)}m
                 </strong>
               </div>
               <div className="metric-mini">
@@ -229,7 +229,7 @@ export function ViewportHudOverlay({
                   {qnxWatchdog
                     ? '35MS KERNEL WATCHDOG AEB HOLD ACTIVE (100%) — ZERO DROPPED BRAKING'
                     : qnxSafeStop
-                      ? `SAFE STOP AT ${qnxDist.toFixed(2)}M CLEARANCE · ${spec.qnxMechanismLabel}`
+                      ? `SAFE STOP AT ${(Math.round((qnxDist + 1e-9) * 100) / 100).toFixed(2)}M CLEARANCE · ${spec.qnxMechanismLabel}`
                       : rogueBlocks > 0
                         ? `KERNEL ABILITY 'aegis/brake_write' BLOCKED UID-200 (${rogueBlocks} EPERM)`
                         : `PROCMGR_EVENT GUARDIAN RESPAWNED ISOLATED SERVER (#${respawns})`}
@@ -254,7 +254,7 @@ export function ViewportHudOverlay({
                   className="mono"
                   style={{ color: qnxSafeStop ? 'var(--accent-nominal)' : 'var(--text-primary)' }}
                 >
-                  {qnxDist.toFixed(2)}m
+                  {(Math.round((qnxDist + 1e-9) * 100) / 100).toFixed(2)}m
                 </strong>
               </div>
               <div className="metric-mini">

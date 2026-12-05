@@ -13,58 +13,61 @@ AegisQNX is a split-screen autonomous driving fault-isolation cockpit running re
 
 ## Core Flow
 ```text
-INPUT:  Scenario selection (kill_lidar | segv_planner | cpu_flood | rogue_brake) + Fault Trigger
-PROCESS: Host physics steps dual lanes -> streams vehicle scan to real QNX 8.0 QEMU guest
-         -> QNX processes execute real IPC (devctl/MsgSend), fault handlers, watchdog AEB, & guardian respawn
-         -> Guardian returns real PIDs, DCMD_PROC_TIDSTATUS thread priorities/states, brake %, steer, EPERM count
+INPUT:  Scenario selection (kill_lidar | segv_planner | cpu_flood | rogue_brake | chaos_storm) + Fault Trigger
+PROCESS: Host physics steps dual lanes independently -> streams dual vehicle states to real QNX 8.0 QEMU guest
+         -> QNX processes execute event-driven blocking IPC (devctl _RESMGR_NOREPLY/MsgReply), custom ability
+            checks (iofunc_client_info_able on aegis/brake_write), 35ms timer-pulse watchdog AEB, & Guardian respawn
+         -> Guardian returns real PIDs, UIDs, DCMD_PROC_TIDSTATUS thread priorities/states, brake %, steer, EPERM count
 OUTPUT:  Split-screen 3D WebGL FSD HUD renders Monolithic crash/collision vs. QNX Microkernel safe stop,
-         live PID lifecycle badges, IPC message telemetry, and SHA-256-verifiable session capture
+         animated IPC packet flow, live PID/UID/ability badges, SVG telemetry chart, & ISO 26262 audit bundle
 ```
 
 ## Core Features (MVP)
-1. **QNX 8.0 Microkernel Process Pipeline (C11, `qcc`):**
-   - `aegis-lidar`: QNX resource manager (`/dev/aegis/lidar`, priority `18`).
-   - `aegis-brake`: High-priority QNX resource manager (`/dev/aegis/actuator`, priority `25`) with deterministic fail-safe AEB watchdog and explicit caller UID/PID authorization blocking untrusted processes with `EPERM`.
-   - `aegis-planner`: Isolated lane-keep + TTC AEB planner (priority `15`) with intentional `SIGSEGV` trigger (`SIGUSR1`).
-   - `aegis-infotainment`: Non-privileged low-priority (`10`, UID `200`) workload capable of bounded CPU saturation (`SIGUSR1`) and unauthorized brake-release injection (`SIGUSR2`).
-   - `aegis-guardian`: Supervisor (priority `28`) using `PROCMGR_EVENT_PROCESS_DEATH`, `DCMD_PROC_TIDSTATUS`, `slog2f`, automatic microkernel service respawn, and JSON bridge (`--port 9100` TCP or `--serial /dev/ser2`).
-   - `aegis-mono`: Single-process baseline implementing the identical lane-keep + TTC braking math for architectural comparison.
-2. **4 Live Fault-Injection Scenarios:**
-   - `kill_lidar`: `SIGKILL` kills `aegis-lidar` & `aegis-mono`; monolithic car collides while `aegis-brake` holds AEB and `aegis-guardian` respawns `aegis-lidar` with a new PID so QNX car stops with positive clearance.
-   - `segv_planner`: Real null-pointer `SIGSEGV` (`signal 11`) kills `aegis-planner` & `aegis-mono`; monolithic car collides while QNX car stops safely and respawns `aegis-planner`.
-   - `cpu_flood`: Low-priority (`10`) CPU burn runs inside `aegis-infotainment`; QNX preemptive scheduling keeps priority-`25` `aegis-brake` responsive and avoids collision.
-   - `rogue_brake`: Untrusted UID-`200` `aegis-infotainment` attempts to zero braking via `/dev/aegis/actuator`; `aegis-brake` rejects with `EPERM` (`rogue_blocks >= 1`) and holds AEB.
-3. **Dual-Mode 3D ADAS Cockpit:**
-   - **LIVE QNX 8.0 QEMU** mode over host WebSocket bridge.
-   - **VERIFIED QNX REPLAY** mode replaying verbatim SHA-256-verified JSONL captures from real QNX 8.0 QEMU runs.
+1. **QNX 8.0 Microkernel Process Pipeline (C11, `qcc`, Least-Privilege Non-Root UIDs):**
+   - `aegis-lidar`: QNX resource manager (`/dev/aegis/lidar`, UID `101`, base priority `16`, inherits `20` from `aegis-guardian` over `MsgSend`), blocking `DCMD_AEGIS_WAIT_SCAN` via `_RESMGR_NOREPLY` + `MsgReply` + `unblock`/`close_ocb` (zero polling).
+   - `aegis-brake`: High-priority QNX resource manager (`/dev/aegis/actuator`, UID `103`, base priority `18`, inherits `14` from blocking `aegis-planner`), enforcing `procmgr_ability_lookup("aegis/brake_write")` + `iofunc_client_info_able()` (`EPERM` for unauthorized callers) and a 35ms kernel timer pulse Watchdog AEB hold (`pulse_attach` + `message_connect` + `timer_create`).
+   - `aegis-planner`: Isolated lane-keep + TTC AEB planner (UID `102`, priority `14`), sole non-root holder of `aegis/brake_write` (`RNLI`), blocked event-driven on `DCMD_AEGIS_WAIT_SCAN`, with intentional `SIGSEGV` fault injection (`SIGUSR1`).
+   - `aegis-infotainment`: Unprivileged low-priority (`10`, UID `200`) workload lacking `aegis/brake_write` (`R-LI`), capable of bounded CPU saturation (`SIGUSR1`) and rogue `DCMD_AEGIS_SET_CMD` injection (`SIGUSR2`).
+   - `aegis-guardian`: Supervisor (UID `0`, priority `20`) registering `aegis/brake_write` (`procmgr_ability_create(..., PROCMGR_ADN_ROOT)` + locked `procmgr_ability()` allow/deny masks), listening for `PROCMGR_EVENT_PROCESS_DEATH` pulses (`MsgRegisterEvent(&ev, SYSMGR_COID)`), polling `DCMD_PROC_TIDSTATUS`, respawning crashed safety servers, and exposing JSON control over `--port 9100` or `--serial /dev/ser2`.
+   - `aegis-mono`: Single-process baseline (UID `104`, equal baseline priority `10`) running identical `aegis_compute_control()` C11 logic with internal mutex contention (`MONO_FAULT_CPU_FLOOD`) and unsandboxed shared actuator state (`MONO_FAULT_ROGUE_BRAKE`).
+2. **5 Live Fault-Injection Scenarios:**
+   - `kill_lidar`: `SIGKILL` kills `aegis-lidar` & `aegis-mono`; monolithic car collides while `aegis-brake` timer watchdog holds 100% AEB and `aegis-guardian` respawns `aegis-lidar` with a new PID so QNX stops with `12.23m` clearance.
+   - `segv_planner`: Real null-pointer `SIGSEGV` (`signal 11`) kills `aegis-planner` & `aegis-mono`; monolithic car collides while QNX holds AEB, respawns `aegis-planner`, and stops with `12.40m` clearance.
+   - `cpu_flood`: Priority-`10` CPU burn runs inside `aegis-infotainment` vs internal mutex contention in `aegis-mono`; QNX preemptive scheduling + PI (`brake=14`, `lidar=20` > `infotainment=10`) keeps QNX responsive (`12.04m` clearance).
+   - `rogue_brake`: Untrusted UID-`200` `aegis-infotainment` sends standard `DCMD_AEGIS_SET_CMD` (`brake_pct=0`) to `/dev/aegis/actuator`; `aegis-brake` denies via `aegis/brake_write` ability check (`EPERM`, `rogue_blocks=1`) while `aegis-mono` stalls and collides.
+   - `chaos_storm`: Compound simultaneous attack — CPU flood + UID-`200` rogue brake attempt + `SIGKILL` (`aegis-lidar`) + delayed `SIGSEGV` (`aegis-planner`); Monolithic crashes (`sig=9`, `0.0m`), while QNX survives 2 respawns, blocks rogue `EPERM`, trips Watchdog AEB hold, and stops safely (`12.23m` clearance).
+3. **Dual-Mode 3D ADAS Cockpit & Audit Export:**
+   - **LIVE QNX 8.0 QEMU** mode over host WebSocket bridge (`/ws`) with live Fault Stack injection buttons (`kill_lidar`, `segv_planner`, `cpu_flood`, `rogue_brake`).
+   - **VERIFIED QNX REPLAY** mode replaying verbatim SHA-256-verified JSONL captures from real QNX 8.0 QEMU runs, plus downloadable `/api/audit-bundle` (`aegis-qnx-iso26262-audit-bundle.json`).
 
 ## Pages / Screens
 | Page | Purpose | Key Elements |
 | --- | --- | --- |
-| `/` (Cockpit View) | Split-screen live simulation & QNX process HUD | Mode switch (`LIVE` / `REPLAY`), Scenario selector, Chaos trigger button, Dual 3D Three.js FSD vector viewports (Monolithic Left vs. QNX Microkernel Right), live PID/priority/IPC inspector, kernel event ticker, and safety outcome banner. |
-| `/evidence` (Modal / Drawer) | Judge verification & reproducibility view | Capture SHA-256 digest table, `DCMD_PROC_TIDSTATUS` snapshot proof, QNX API usage map, and quickstart commands. |
+| `/` (Cockpit View) | Split-screen live simulation & QNX process HUD | Mode switch (`VERIFIED QNX REPLAY` / `LIVE QNX QEMU`), 5-scenario selector, Live Fault Stack Bar, Dual 3D Three.js FSD vector viewports (sculpted fastbacks, 480-point 3D LiDAR cloud, animated IPC packet beads), SVG velocity/clearance/AEB chart with hover crosshair, live PID/UID/ability inspector, kernel event ticker, and safety outcome banner. |
+| Evidence & Audit Drawer | Judge verification & ISO 26262 reproducibility modal | Tabbed drawer (`Kernel Proof & Digests`, `QNX 8.0 API Code Map`) with SHA-256 capture digests, `pidin -f anWp` & per-PID `pidin abilities` proofs, `slog2info` log tail, and `Export Audit (.json)` button (`/api/audit-bundle`). |
 
 ## Data Model & Wire Protocol
 Newline-delimited JSON between host bridge and `aegis-guardian`:
 - **Host -> QNX:**
-  - `{"type":"step","tick":N,"ego_speed":V,"obstacle_dist":D,"obstacle_rel":R,"lane_offset":L,"hazard":bool}`
-  - `{"type":"chaos","fault":"kill_lidar"|"segv_planner"|"cpu_flood"|"rogue_brake"}`
+  - `{"type":"step","tick":N,"ego_speed":V,"obstacle_dist":D,"mono_speed":MV,"mono_dist":MD,"obstacle_rel":R,"lane_offset":L,"hazard":bool}`
+  - `{"type":"chaos","fault":"kill_lidar"|"segv_planner"|"cpu_flood"|"rogue_brake"|"chaos_storm"}`
   - `{"type":"reset"}`
 - **QNX -> Host:**
-  - `tick`, `mono` (`alive`, `pid`, `last_signal`, `brake_pct`, `steer_rad`, `aeb_active`, `prio`), `qnx` (`brake_pct`, `steer_rad`, `aeb_active`, `watchdog_tripped`, `rogue_blocks`, `respawn_count`, `procs`: map of `{lidar, planner, brake, infotainment}` with `alive`, `pid`, `prio`, `real_prio`, `state`, `restarts`), and `events` array (`tick`, `msg`).
+  - `tick`, `mono` (`alive`, `pid`, `uid`, `last_signal`, `brake_pct`, `steer_rad`, `aeb_active`, `prio`, `state`), `qnx` (`brake_pct`, `steer_rad`, `aeb_active`, `watchdog_tripped`, `rogue_blocks`, `respawn_count`, `last_cmd_tick`, `ability`, `procs`: map of `{lidar, planner, brake, infotainment}` with `alive`, `pid`, `uid`, `prio`, `real_prio`, `state`, `restarts`, `last_signal`), and `events` array (`tick`, `msg`).
 
 ## Backend Needed?
-**Yes — thin local host bridge only (no database, no accounts, no cloud secrets).** Bridges browser WebSocket frames to the live QNX 8.0 QEMU TCP (`127.0.0.1:9100`) or serial socket (`127.0.0.1:9101`) and serves verified static captures.
+**Yes — thin local host bridge only (no database, no accounts, no cloud secrets).** Bridges browser WebSocket frames (`/ws`) to the live QNX 8.0 QEMU serial socket (`127.0.0.1:9101`) or TCP (`127.0.0.1:9100`), serves verified static captures (`/api/captures`), kernel proofs (`/api/evidence`), and ISO 26262 audit bundles (`/api/audit-bundle`).
 
 ## Domain Constraints
-1. **QNX Non-Commercial License Section 4.6(i):** NEVER compare QNX OS against Linux/other OSes and NEVER publish raw QNX OS latency, throughput, or performance benchmarks. Frame every metric around *architectural fault isolation* (Monolithic Single-Process vs. QNX Microkernel-Isolated, both running our C11 code on QNX 8.0) and functional safety outcomes (PID death/respawn, `EPERM` blocks, obstacle clearance).
+1. **QNX Non-Commercial License Section 4.6(i):** NEVER compare QNX OS against Linux/other OSes and NEVER publish raw QNX OS latency, throughput, or performance benchmarks. Frame every metric around *architectural fault isolation* (Monolithic Single-Process vs. QNX Microkernel-Isolated, both running our C11 code on QNX 8.0) and ISO 26262 Freedom From Interference (PID death/respawn, `EPERM` ability denials, Watchdog AEB hold, obstacle clearance).
 2. **Zero Hardware Spend:** Must compile with QNX SDP 8.0 (`qcc`) and execute end-to-end on QEMU x86-64.
 3. **Zero Synthetic QNX Telemetry:** Frontend replay captures must be byte-for-byte SHA-256-verified outputs from real QNX 8.0 QEMU execution.
 
 ## Success Criteria
-1. All 6 C11 binaries build cleanly under `qcc -Vgcc_ntox86_64 -std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror`.
-2. `scripts/spike-verify.py` passes all 4 scenarios live on QEMU, recording new respawned PIDs, `DCMD_PROC_TIDSTATUS` priorities (`25`/`18`/`15`/`10`), `EPERM` blocks, and safe stops (`clearance > 0m`) on all 4 QNX runs vs. collisions on Monolithic `kill_lidar`/`segv_planner`.
-3. Interactive 3D split-screen web app runs smoothly in headless Chromium & desktop browsers with clean zero-overlap layout and instant replay fallback.
+1. All 6 C11 binaries build cleanly under `qcc -Vgcc_ntox86_64 -std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror` and `./scripts/build-qnx.sh` builds a bootable QEMU image.
+2. `/usr/bin/python3 scripts/spike-verify.py` passes all **5** scenarios live on QEMU, recording new respawned PIDs, non-root UIDs (`101/102/103/104/200`), custom ability `aegis/brake_write` (`RNLI` vs `R-LI`), `DCMD_PROC_TIDSTATUS` priorities (`20/18/16/14/10` + PI), `EPERM` blocks, and safe stops (`clearance > 0m`) on all 5 QNX runs vs. collisions on all 5 Monolithic runs.
+3. `/home/paul/.local/share/mise/installs/node/latest/bin/node scripts/verify-stage2.mjs` passes all 5 verified captures, `/api/evidence`, `/api/audit-bundle`, and live `chaos_storm` over WebSocket against real QEMU.
+4. Interactive 3D split-screen web app + hero PNGs/GIF/MP4 in `assets/` render cleanly in headless Chromium (`1280×800`, `1440×900`, `1920×1080`) with zero console errors.
 
 ## What This Is NOT
 - Not a production ISO 26262 certified ADAS stack or sensor perception model.

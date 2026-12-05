@@ -44,6 +44,11 @@ const QNX_API_MAP = [
     purpose: 'Emits structured kernel-logged safety events verified by guest slog2info',
     location: 'qnx/aegis_brake.c & aegis_guardian.c',
   },
+  {
+    api: 'secpol_resmgr_attach',
+    purpose: 'Resource manager path attachment under QNX security policy APIs',
+    location: 'qnx/aegis_brake.c & aegis_lidar.c',
+  },
 ];
 
 export function EvidenceDrawer({ open, evidence, onClose }: EvidenceDrawerProps) {

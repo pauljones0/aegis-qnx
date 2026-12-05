@@ -48,7 +48,7 @@ export const SCENARIOS: Record<ScenarioId, ScenarioSpec> = {
     faultTag: 'CPU Flood + UID-200 SET_CMD + SIGKILL LiDAR + SIGSEGV Planner',
     ffiAxis: 'Full ISO 26262 FFI Compound Faults',
     monoFailureLabel: 'COMPOUND MONOLITHIC FAILURE · COLLISION 0.0m',
-    qnxMechanismLabel: 'EPERM + WATCHDOG + DUAL PID RESPAWN · SAFE STOP',
+    qnxMechanismLabel: 'EPERM + WATCHDOG + DUAL PID RESPAWN',
     qnxApis: ['aegis/brake_write EPERM', 'PROCMGR_EVENT dual respawn', '35ms kernel timer watchdog'],
   },
 };
