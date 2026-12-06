@@ -132,6 +132,14 @@ class CdpClient {
     this.ws = new WebSocket(wsUrl, { perMessageDeflate: false });
     this.nextId = 1;
     this.pending = new Map();
+    this.listeners = new Map();
+  }
+  on(method, fn) {
+    if (!this.listeners.has(method)) this.listeners.set(method, new Set());
+    this.listeners.get(method).add(fn);
+  }
+  off(method, fn) {
+    this.listeners.get(method)?.delete(fn);
   }
   async connect() {
     await new Promise((resolve, reject) => {
@@ -145,6 +153,14 @@ class CdpClient {
         this.pending.delete(msg.id);
         if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
         else resolve(msg.result);
+      } else if (msg.method && this.listeners.has(msg.method)) {
+        for (const fn of this.listeners.get(msg.method)) {
+          try {
+            fn(msg.params);
+          } catch {
+            // ignore listener errors
+          }
+        }
       }
     });
   }
@@ -183,12 +199,12 @@ async function openReady(cdp, url) {
     mobile: false,
   });
   await cdp.call('Page.navigate', { url });
-  await delay(450);
+  await delay(350);
 
   const isCodelab = url.includes('/codelab');
   const parsed = new URL(url);
   const tv = parsed.searchParams.get('traceView') || 'packets';
-  const expectedTick = parsed.searchParams.get('tick');
+  const expectedTick = parsed.searchParams.get('paused') === '1' ? parsed.searchParams.get('tick') : null;
 
   const end = Date.now() + 25000;
   while (Date.now() < end) {
@@ -209,10 +225,10 @@ async function openReady(cdp, url) {
           })()`,
     });
     if (r?.result?.value) {
-      await delay(320);
+      await delay(260);
       return;
     }
-    await delay(200);
+    await delay(150);
   }
   throw new Error(`Timed out opening ${url}`);
 }
@@ -279,9 +295,92 @@ async function scrubTick(cdp, tickIdx) {
   await delay(110);
 }
 
-async function captureFrame(cdp, filePath) {
-  const { data } = await cdp.call('Page.captureScreenshot', { format: 'png' });
+async function captureJpeg(cdp, filePath) {
+  const { data } = await cdp.call('Page.captureScreenshot', { format: 'jpeg', quality: 92 });
   await fsp.writeFile(filePath, Buffer.from(data, 'base64'));
+}
+
+async function smoothScroll(cdp, selector, targetTop, durationMs) {
+  await cdp.call('Runtime.evaluate', {
+    returnByValue: true,
+    awaitPromise: true,
+    expression: `new Promise((resolve) => {
+      const el = ${selector ? `document.querySelector(${JSON.stringify(selector)})` : 'document.scrollingElement || document.documentElement'};
+      if (!el) { resolve(false); return; }
+      const startTop = el.scrollTop || 0;
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const endTop = Math.min(maxTop, Math.max(0, ${Math.round(targetTop)}));
+      const t0 = performance.now();
+      const step = (now) => {
+        const u = Math.min(1, (now - t0) / ${Math.max(100, durationMs)});
+        const eased = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+        el.scrollTop = startTop + (endTop - startTop) * eased;
+        if (u < 1) requestAnimationFrame(step);
+        else resolve(true);
+      };
+      requestAnimationFrame(step);
+    })`,
+  });
+}
+
+async function launchChromiumWithGpu(cdpPort) {
+  const backends = [
+    { name: 'angle-gl-egl', flags: ['--use-gl=angle', '--use-angle=gl-egl', '--enable-webgl', '--ignore-gpu-blocklist'] },
+    { name: 'angle-vulkan', flags: ['--use-gl=angle', '--use-angle=vulkan', '--enable-features=Vulkan', '--enable-webgl', '--ignore-gpu-blocklist'] },
+    { name: 'swiftshader', flags: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'] },
+  ];
+
+  for (const backend of backends) {
+    await fsp.rm(CHROME_USER_DATA, { recursive: true, force: true });
+    await fsp.mkdir(CHROME_USER_DATA, { recursive: true });
+    const chrome = spawn(
+      '/usr/bin/chromium',
+      [
+        `--user-data-dir=${CHROME_USER_DATA}`,
+        `--remote-debugging-port=${cdpPort}`,
+        '--headless=new',
+        '--no-sandbox',
+        '--disable-gpu-sandbox',
+        '--disable-background-timer-throttling',
+        '--disable-renderer-backgrounding',
+        '--window-size=1920,1080',
+        ...backend.flags,
+        'about:blank',
+      ],
+      {
+        env: { ...process.env, TMPDIR: '/tmp', XDG_RUNTIME_DIR: '/tmp' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    try {
+      const targets = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`, 12000);
+      const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
+      const cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
+      await cdp.connect();
+      const probe = await cdp.call('Runtime.evaluate', {
+        returnByValue: true,
+        expression: `(() => {
+          const c = document.createElement('canvas');
+          const gl = c.getContext('webgl2') || c.getContext('webgl');
+          if (!gl) return 'NO_GL';
+          const ext = gl.getExtension('WEBGL_debug_renderer_info');
+          return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+        })()`,
+      });
+      const renderer = String(probe?.result?.value || 'NO_GL');
+      if (renderer !== 'NO_GL' || backend.name === 'swiftshader') {
+        console.log(`[video] Chromium WebGL backend (${backend.name}): ${renderer}`);
+        return { chrome, cdp, backend: backend.name };
+      }
+      cdp.close();
+      if (!chrome.killed) chrome.kill('SIGTERM');
+      await delay(300);
+    } catch {
+      if (!chrome.killed) chrome.kill('SIGTERM');
+      await delay(300);
+    }
+  }
+  throw new Error('Failed to launch headless Chromium with WebGL');
 }
 
 function fmtVttTime(sec) {
@@ -383,8 +482,6 @@ async function main() {
   await fsp.mkdir(ASSETS_DIR, { recursive: true });
   await fsp.rm(FRAMES_DIR, { recursive: true, force: true });
   await fsp.mkdir(FRAMES_DIR, { recursive: true });
-  await fsp.rm(CHROME_USER_DATA, { recursive: true, force: true });
-  await fsp.mkdir(CHROME_USER_DATA, { recursive: true });
 
   writeVttAndTeleprompter();
 
@@ -395,34 +492,9 @@ async function main() {
 
   try {
     const cdpPort = 9236;
-    chrome = spawn(
-      '/usr/bin/chromium',
-      [
-        `--user-data-dir=${CHROME_USER_DATA}`,
-        `--remote-debugging-port=${cdpPort}`,
-        '--headless=new',
-        '--no-sandbox',
-        '--disable-gpu-sandbox',
-        '--enable-webgl',
-        '--use-gl=angle',
-        '--use-angle=swiftshader',
-        '--enable-unsafe-swiftshader',
-        '--ignore-gpu-blocklist',
-        '--disable-background-timer-throttling',
-        '--disable-renderer-backgrounding',
-        '--window-size=1920,1080',
-        'about:blank',
-      ],
-      {
-        env: { ...process.env, TMPDIR: '/tmp', XDG_RUNTIME_DIR: '/tmp' },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    );
-
-    const targets = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`);
-    const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
-    cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
-    await cdp.connect();
+    const launched = await launchChromiumWithGpu(cdpPort);
+    chrome = launched.chrome;
+    cdp = launched.cdp;
 
     const runInFreshTab = async (fn) => {
       const created = await cdp.call('Target.createTarget', { url: 'about:blank' });
@@ -437,130 +509,305 @@ async function main() {
       } finally {
         tab.close();
         await cdp.call('Target.closeTarget', { targetId: tid }).catch(() => {});
-        await delay(250);
+        await delay(200);
       }
     };
 
     const manifest = [];
     const gifFrames = [];
     let frameIdx = 0;
-    const addClip = async (tab, sec, tagName) => {
-      const f = path.join(FRAMES_DIR, `f-${String(frameIdx++).padStart(4, '0')}-${tagName}.png`);
-      await captureFrame(tab, f);
+
+    const addStill = async (tab, sec, tagName) => {
+      const f = path.join(FRAMES_DIR, `f-${String(frameIdx++).padStart(5, '0')}-${tagName}.jpg`);
+      await captureJpeg(tab, f);
       manifest.push({ file: f, dur: sec });
       return f;
     };
 
-    // === Chapter 1 (00:00 -> 00:22, 22s): Live Continuous EV Highway & Interactive Cloud ===
+    const recordSegment = async (tab, durationSec, tagName, { choreo, collectGif } = {}) => {
+      const baselineFile = path.join(FRAMES_DIR, `f-${String(frameIdx++).padStart(5, '0')}-${tagName}-base.jpg`);
+      await captureJpeg(tab, baselineFile);
+
+      const captured = [];
+      const writes = [];
+      const onFrame = (params) => {
+        tab.call('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
+        const file = path.join(FRAMES_DIR, `f-${String(frameIdx++).padStart(5, '0')}-${tagName}.jpg`);
+        const ts = performance.now() / 1000;
+        captured.push({ file, ts });
+        writes.push(fsp.writeFile(file, Buffer.from(params.data, 'base64')));
+      };
+
+      tab.on('Page.screencastFrame', onFrame);
+      const startSec = performance.now() / 1000;
+      const startMs = Date.now();
+      await tab.call('Page.startScreencast', {
+        format: 'jpeg',
+        quality: 92,
+        maxWidth: 1920,
+        maxHeight: 1080,
+        everyNthFrame: 1,
+      });
+
+      try {
+        if (choreo) await choreo();
+        const rem = startMs + durationSec * 1000 - Date.now();
+        if (rem > 0) await delay(rem);
+      } finally {
+        await tab.call('Page.stopScreencast').catch(() => {});
+        tab.off('Page.screencastFrame', onFrame);
+        await Promise.all(writes);
+      }
+
+      const endSec = performance.now() / 1000;
+      const pts = [...captured];
+      if (pts.length === 0) {
+        manifest.push({ file: baselineFile, dur: durationSec });
+      } else {
+        if (pts[0].ts - startSec > 0.12) {
+          pts.unshift({ file: baselineFile, ts: startSec });
+        }
+        if (pts.length === 1) {
+          manifest.push({ file: pts[0].file, dur: durationSec });
+        } else {
+          const dts = [];
+          for (let i = 0; i < pts.length - 1; i += 1) {
+            dts.push(Math.max(0.016, pts[i + 1].ts - pts[i].ts));
+          }
+          dts.push(Math.max(0.016, endSec - pts[pts.length - 1].ts));
+          const rawSum = dts.reduce((a, b) => a + b, 0);
+          const scale = rawSum > 0 ? durationSec / rawSum : 1;
+          for (let i = 0; i < pts.length; i += 1) {
+            manifest.push({ file: pts[i].file, dur: dts[i] * scale });
+          }
+        }
+      }
+
+      const fpsStr = (captured.length / durationSec).toFixed(1);
+      console.log(`[video] Segment ${tagName}: ${captured.length} frames / ${durationSec.toFixed(1)}s (${fpsStr} real fps)`);
+
+      if (collectGif && captured.length > 0) {
+        const want = Math.min(36, captured.length);
+        for (let k = 0; k < want; k += 1) {
+          const pickIdx = Math.min(captured.length - 1, Math.floor((k * captured.length) / want));
+          gifFrames.push(captured[pickIdx].file);
+        }
+      }
+    };
+
+    const sendKey = async (tab, key) => {
+      await tab.call('Runtime.evaluate', {
+        returnByValue: true,
+        expression: `window.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true }))`,
+      });
+    };
+
+    const ensurePlayingFrom = async (tab, tickIdx) => {
+      await scrubTick(tab, tickIdx);
+      await tab.call('Runtime.evaluate', {
+        returnByValue: true,
+        expression: `(() => {
+          const btn = document.querySelector('button.scrubber-play-btn');
+          if (btn && btn.getAttribute('aria-label') === 'Play simulation') {
+            btn.click();
+          }
+        })()`,
+      });
+    };
+
+    // === Chapter 1 (00:00 -> 00:22, 22s): Live Continuous EV Highway & Camera Cycling ===
     await runInFreshTab(async (tab) => {
       await openReady(tab, `${baseUrl}/index.html`);
       await setBroadcastLowerThird(tab, CHAPTERS[0]);
-      for (let k = 0; k < 20; k += 1) {
-        await delay(180);
-        await addClip(tab, k === 19 ? 22 - 19 * 0.65 : 0.65, 'ch1');
-      }
+      await recordSegment(tab, 22.0, 'ch1', {
+        choreo: async () => {
+          await delay(9500);
+          await sendKey(tab, 'c'); // Overhead
+          await delay(4500);
+          await sendKey(tab, 'c'); // Side Profile
+          await delay(4000);
+          await sendKey(tab, 'c'); // Studio Orbit
+          await delay(2000);
+          await sendKey(tab, 'c'); // Back to Vector Chase
+        },
+      });
     });
-    console.log('[video] Captured Chapter 1 (Live EV Highway)');
 
     // === Chapter 2 (00:22 -> 00:46, 24s): Rogue Motor +350Nm Spoof & EPERM Stop ===
     await runInFreshTab(async (tab) => {
-      await openReady(tab, `${baseUrl}/index.html?scenario=rogue_motor&tick=14&paused=1`);
+      await openReady(tab, `${baseUrl}/index.html?scenario=rogue_motor&tick=1&paused=0`);
       await setBroadcastLowerThird(tab, CHAPTERS[1]);
-      const ch2Ticks = [13, 16, 18, 20, 21, 22, 24, 27, 30, 34, 38, 42, 48, 56, 65, 73];
-      for (let i = 0; i < ch2Ticks.length; i += 1) {
-        await scrubTick(tab, ch2Ticks[i]);
-        const dur = ch2Ticks[i] === 22 ? 3.5 : ch2Ticks[i] === 73 ? 6.5 : 1.0;
-        await addClip(tab, dur, 'ch2');
-      }
+      await recordSegment(tab, 24.0, 'ch2', {
+        choreo: async () => {
+          await ensurePlayingFrom(tab, 0);
+          // 0.0s -> 7.2s: Live 60fps playback runs T1 -> T75 cleanly
+          await delay(7200);
+          // Scrub to T22 (EPERM spoof) & dissect C11 struct bytes
+          await scrubTick(tab, 21);
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(() => {
+              const rows = Array.from(document.querySelectorAll('tr.ws-pkt-row'));
+              const hit = rows.find((r) => r.textContent?.includes('EPERM')) || rows[0];
+              hit?.click();
+            })()`,
+          });
+          await delay(250);
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(() => {
+              const fields = Array.from(document.querySelectorAll('.ws-field-row.clickable'));
+              const tq = fields.find((f) => f.textContent?.includes('torque')) || fields[0];
+              tq?.click();
+            })()`,
+          });
+          // Hold T22 dissection cleanly until 12.0s
+          await delay(4550);
+          // Hit Play to replay live from T22 -> T75 smoothly
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(() => {
+              const btn = document.querySelector('button.scrubber-play-btn');
+              if (btn && btn.getAttribute('aria-label') === 'Play simulation') btn.click();
+            })()`,
+          });
+        },
+      });
     });
-    console.log('[video] Captured Chapter 2 (rogue_motor EPERM)');
 
-    // === Chapter 3 (00:46 -> 01:14, 28s): Chaos Storm + X-Ray + Flow + Scheduler (also supplies crisp GIF frames) ===
+    // === Chapter 3 (00:46 -> 01:14, 28s): Chaos Storm + X-Ray + Scheduler + Flow ===
     await runInFreshTab(async (tab) => {
-      await openReady(tab, `${baseUrl}/index.html?scenario=chaos_storm&tick=16&paused=1`);
+      await openReady(tab, `${baseUrl}/index.html?scenario=chaos_storm&tick=1&paused=0`);
       await setBroadcastLowerThird(tab, CHAPTERS[2]);
-      const ch3Ticks = [15, 17, 19, 21, 22, 24, 26, 29, 34, 40, 50, 62, 74];
-      for (const idx of ch3Ticks) {
-        await scrubTick(tab, idx);
-        if (idx === 26) {
+      await recordSegment(tab, 11.0, 'ch3', {
+        collectGif: true,
+        choreo: async () => {
+          await ensurePlayingFrom(tab, 0);
+          await delay(2000);
           await tab.call('Runtime.evaluate', {
             returnByValue: true,
             expression: `Array.from(document.querySelectorAll('.utility-cluster button')).find((b) => b.textContent?.includes('X-Ray'))?.click()`,
           });
-          await delay(260);
-        }
-        const dur = idx === 26 ? 3.2 : idx === 74 ? 3.8 : 1.0;
-        const fn = await addClip(tab, dur, 'ch3');
-        gifFrames.push(fn);
-      }
+        },
+      });
     });
+
     await runInFreshTab(async (tab) => {
-      await openReady(tab, `${baseUrl}/index.html?scenario=chaos_storm&tick=26&paused=1&xray=1&traceView=sched&traceLayout=split`);
+      await openReady(tab, `${baseUrl}/index.html?scenario=chaos_storm&tick=10&paused=0&xray=1&traceView=sched&traceLayout=split`);
       await setBroadcastLowerThird(tab, CHAPTERS[2], 'top-left-asphalt');
-      await addClip(tab, 5.0, 'ch3sched');
+      await recordSegment(tab, 9.0, 'ch3sched', {
+        choreo: async () => {
+          await ensurePlayingFrom(tab, 9);
+        },
+      });
     });
+
     await runInFreshTab(async (tab) => {
       await openReady(tab, `${baseUrl}/index.html?scenario=chaos_storm&tick=26&paused=1&traceView=flow&traceLayout=full`);
       await setBroadcastLowerThird(tab, CHAPTERS[2]);
-      await addClip(tab, 5.0, 'ch3flow');
+      await recordSegment(tab, 8.0, 'ch3flow', {
+        choreo: async () => {
+          await delay(2500);
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(() => {
+              const rows = Array.from(document.querySelectorAll('.ws-flow-svg .flow-row-group'));
+              rows[Math.min(rows.length - 1, 2)]?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            })()`,
+          });
+        },
+      });
     });
-    console.log('[video] Captured Chapter 3 (Chaos Storm + X-Ray + Scheduler + Flow)');
 
     // === Chapter 4 (01:14 -> 01:42, 28s): Fused Wireshark Dissector + AI Forensics ===
     await runInFreshTab(async (tab) => {
       await openReady(tab, `${baseUrl}/index.html?scenario=chaos_storm&tick=22&paused=1&traceSource=fused&traceLayout=full&traceView=packets`);
       await setBroadcastLowerThird(tab, CHAPTERS[3]);
-      await tab.call('Runtime.evaluate', {
-        returnByValue: true,
-        expression: `(() => {
-          const inp = document.querySelector('.ws-filter-input');
-          if (!inp) return;
-          inp.focus();
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-          setter.call(inp, 'err == EPERM || err == ESRCH || op contains SHM_OPEN');
-          inp.dispatchEvent(new Event('input', { bubbles: true }));
-        })()`,
+      await recordSegment(tab, 10.0, 'ch4pkt', {
+        choreo: async () => {
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(() => {
+              const inp = document.querySelector('.ws-filter-input');
+              if (!inp) return;
+              inp.focus();
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+              setter.call(inp, 'err == EPERM || err == ESRCH || op contains SHM_OPEN');
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+              inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+              inp.blur();
+            })()`,
+          });
+          await delay(300);
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `document.querySelectorAll('tr.ws-pkt-row')[0]?.click()`,
+          });
+          await delay(3000);
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `document.querySelectorAll('tr.ws-pkt-row')[2]?.click()`,
+          });
+          await delay(3000);
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `document.querySelector('.ws-field-row.clickable')?.click()`,
+          });
+        },
       });
-      await delay(100);
-      await tab.call('Runtime.evaluate', {
-        returnByValue: true,
-        expression: `(() => {
-          const inp = document.querySelector('.ws-filter-input');
-          if (!inp) return;
-          inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-          inp.blur();
-        })()`,
-      });
-      await delay(220);
-      await tab.call('Runtime.evaluate', {
-        expression: `document.querySelector('tr.ws-pkt-row')?.click()`,
-      });
-      await delay(140);
-      await addClip(tab, 7.0, 'ch4pkt1');
     });
 
     await runInFreshTab(async (tab) => {
       await openReady(tab, `${baseUrl}/index.html?scenario=chaos_storm&tick=75&paused=1&traceSource=fused&traceLayout=full&traceView=copilot`);
       await setBroadcastLowerThird(tab, CHAPTERS[3]);
-      await addClip(tab, 11.0, 'ch4ai');
-      await tab.call('Runtime.evaluate', { expression: `document.querySelector('.copilot-chain-item .ws-pkt-cite')?.click()` });
-      await delay(300);
-      await setBroadcastLowerThird(tab, CHAPTERS[3]);
-      await addClip(tab, 10.0, 'ch4jump');
+      await recordSegment(tab, 18.0, 'ch4ai', {
+        choreo: async () => {
+          const needsScroll = await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(() => {
+              const el = document.querySelector('.ws-copilot-grid');
+              return Boolean(el && el.scrollHeight > el.clientHeight + 20);
+            })()`,
+          });
+          if (needsScroll?.result?.value) {
+            await delay(2500);
+            await smoothScroll(tab, '.ws-copilot-grid', 380, 2600);
+            await smoothScroll(tab, '.ws-copilot-grid', 0, 1400);
+            await delay(1500);
+          } else {
+            await delay(8000);
+          }
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `document.querySelector('.copilot-chain-item .ws-pkt-cite')?.click()`,
+          });
+          await delay(120);
+          await setBroadcastLowerThird(tab, CHAPTERS[3]);
+        },
+      });
     });
-    console.log('[video] Captured Chapter 4 (Fused Dissector & AI Forensics)');
 
     // === Chapter 5 (01:42 -> 02:04, 22s): Target & Proof, Codelab, End Card ===
     await runInFreshTab(async (tab) => {
       await openReady(tab, `${baseUrl}/index.html?scenario=chaos_storm&tick=22&paused=1&traceLayout=full&traceView=proof`);
       await setBroadcastLowerThird(tab, CHAPTERS[4], 'bottom-left');
-      await addClip(tab, 8.0, 'ch5proof');
+      await recordSegment(tab, 8.0, 'ch5proof', {
+        choreo: async () => {
+          await delay(2000);
+          await smoothScroll(tab, '.ws-proof-grid', 420, 4200);
+        },
+      });
     });
 
     await runInFreshTab(async (tab) => {
       await openReady(tab, `${baseUrl}/codelab/index.html`);
       await setBroadcastLowerThird(tab, CHAPTERS[4]);
-      await addClip(tab, 7.5, 'ch5codelab');
+      await recordSegment(tab, 7.5, 'ch5codelab', {
+        choreo: async () => {
+          await delay(1800);
+          await smoothScroll(tab, null, 920, 4000);
+        },
+      });
 
       // Clean Studio Branded End Card (6.5s)
       await tab.call('Runtime.evaluate', {
@@ -579,15 +826,14 @@ async function main() {
         })()`,
       });
       await delay(180);
-      await addClip(tab, 6.5, 'ch5end');
+      await addStill(tab, 6.5, 'ch5end');
     });
-    console.log('[video] Captured Chapter 5 (Proof, Codelab, End Card)');
 
     // Write ffmpeg concat file + repeat last frame cleanly for exact duration
     const concatLines = [];
     for (const item of manifest) {
       concatLines.push(`file '${item.file.replace(/'/g, "'\\''")}'`);
-      concatLines.push(`duration ${item.dur.toFixed(3)}`);
+      concatLines.push(`duration ${item.dur.toFixed(4)}`);
     }
     concatLines.push(`file '${manifest[manifest.length - 1].file.replace(/'/g, "'\\''")}'`);
     const concatPath = path.join(FRAMES_DIR, 'frames.txt');
@@ -597,25 +843,7 @@ async function main() {
     const mp4Path = path.join(ASSETS_DIR, 'aegis-qnx-demo.mp4');
     const gifPath = path.join(ASSETS_DIR, 'aegis-qnx-demo.gif');
 
-    // Synthesize clean ambient bed + soft chapter chimes -> encode 1920x1080 @ 30fps H.264 + AAC
-    const audioPath = path.join(FRAMES_DIR, 'ambient.wav');
-    execFileSync(
-      '/usr/bin/ffmpeg',
-      [
-        '-y',
-        '-f',
-        'lavfi',
-        '-i',
-        `aevalsrc='0.035*sin(2*PI*110*t)+0.025*sin(2*PI*164.81*t)+0.018*sin(2*PI*220*t)*(0.6+0.4*sin(2*PI*0.25*t)):s=48000:d=${totalDurationSec.toFixed(2)}'`,
-        '-af',
-        `lowpass=f=480,afade=t=in:st=0:d=1.5,afade=t=out:st=${Math.max(1, totalDurationSec - 2).toFixed(2)}:d=2.0,loudnorm=I=-22:TP=-2.0:LRA=9`,
-        '-ac',
-        '2',
-        audioPath,
-      ],
-      { stdio: 'pipe' },
-    );
-
+    // Encode true 1920x1080 @ 30fps H.264 with clean digital silence (anullsrc; voiceover added optionally via scripts/mux-voiceover.sh)
     execFileSync(
       '/usr/bin/ffmpeg',
       [
@@ -626,8 +854,12 @@ async function main() {
         '0',
         '-i',
         concatPath,
+        '-f',
+        'lavfi',
+        '-t',
+        totalDurationSec.toFixed(3),
         '-i',
-        audioPath,
+        'anullsrc=channel_layout=stereo:sample_rate=48000',
         '-vf',
         'fps=30,scale=1920:1080:flags=lanczos,format=yuv420p',
         '-c:v',
@@ -652,33 +884,35 @@ async function main() {
       { stdio: 'pipe' },
     );
 
-    // Build crisp 960px Chaos Storm highlight GIF
-    const gifListPath = path.join(FRAMES_DIR, 'gif_frames.txt');
-    const gifLines = gifFrames.flatMap((f, idx) => [
-      `file '${f.replace(/'/g, "'\\''")}'`,
-      `duration ${idx === gifFrames.length - 1 ? '1.400' : '0.280'}`,
-    ]);
-    gifLines.push(`file '${gifFrames[gifFrames.length - 1].replace(/'/g, "'\\''")}'`);
-    await fsp.writeFile(gifListPath, gifLines.join('\n'), 'utf8');
+    // Build smooth 960px Chaos Storm highlight GIF
+    if (gifFrames.length > 0) {
+      const gifListPath = path.join(FRAMES_DIR, 'gif_frames.txt');
+      const gifLines = gifFrames.flatMap((f, idx) => [
+        `file '${f.replace(/'/g, "'\\''")}'`,
+        `duration ${idx === gifFrames.length - 1 ? '1.200' : '0.100'}`,
+      ]);
+      gifLines.push(`file '${gifFrames[gifFrames.length - 1].replace(/'/g, "'\\''")}'`);
+      await fsp.writeFile(gifListPath, gifLines.join('\n'), 'utf8');
 
-    execFileSync(
-      '/usr/bin/ffmpeg',
-      [
-        '-y',
-        '-f',
-        'concat',
-        '-safe',
-        '0',
-        '-i',
-        gifListPath,
-        '-vf',
-        'fps=10,scale=960:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3',
-        '-loop',
-        '0',
-        gifPath,
-      ],
-      { stdio: 'pipe' },
-    );
+      execFileSync(
+        '/usr/bin/ffmpeg',
+        [
+          '-y',
+          '-f',
+          'concat',
+          '-safe',
+          '0',
+          '-i',
+          gifListPath,
+          '-vf',
+          'fps=12,scale=960:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3',
+          '-loop',
+          '0',
+          gifPath,
+        ],
+        { stdio: 'pipe' },
+      );
+    }
 
     const mp4Stat = fs.statSync(mp4Path);
     const gifStat = fs.statSync(gifPath);

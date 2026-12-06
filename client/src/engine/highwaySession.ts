@@ -424,6 +424,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         // Playing back verified SHA-256 QNX 8.0 fault sequence
         setCursor((prev) => {
           const curFrames = framesRef.current;
+          if (curFrames.length === 0) return prev;
           if (prev >= curFrames.length - 1) {
             setPlaying(false);
             return prev;
