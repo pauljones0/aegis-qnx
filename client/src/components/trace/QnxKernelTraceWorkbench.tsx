@@ -321,6 +321,7 @@ export function QnxKernelTraceWorkbench({
             selectedPacketNo={selectedPacketNo}
             followPlayhead={followPlayhead}
             filterExpr={filterExpr}
+            traceSource={traceSource}
             draggingFault={draggingFault}
             onSelectPacket={(pkt) => {
               onSelectPacket(pkt);
@@ -351,6 +352,15 @@ export function QnxKernelTraceWorkbench({
               onViewChange('packets');
             }}
             onTriggerNodeFault={(nodeId, dropped) => {
+              if (!dropped && nodeId === 'mono') {
+                void onInjectCommand({
+                  action: 'kill',
+                  proc: 'mono',
+                  signal: 9,
+                  summary: 'IPC Flow Kill on aegis-mono',
+                });
+                return;
+              }
               const f = mapNodeToFault(nodeId, dropped);
               void onTriggerFaults([f], `IPC Flow Injection on ${nodeId}: ${f}`);
             }}

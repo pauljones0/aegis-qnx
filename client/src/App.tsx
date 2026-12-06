@@ -30,7 +30,13 @@ import { SCENARIOS } from './data/scenarios';
 import { useHighwaySession, type TraceSourceKind } from './engine/highwaySession';
 import { CAMERA_PRESETS, type CameraPreset } from './scene/fsdScene';
 import type { StudioTheme } from './scene/studioRenderer';
-import type { FaultChipId, QnxSandboxId, ScenarioId, TelemetryEvent } from './types';
+import type {
+  FaultChipId,
+  InjectedCommandSpec,
+  QnxSandboxId,
+  ScenarioId,
+  TelemetryEvent,
+} from './types';
 
 const VALID_SCENARIOS: ScenarioId[] = [
   'baseline_cruise',
@@ -225,15 +231,50 @@ export function App() {
     setCameraPreset((prev) => CAMERA_ORDER[(CAMERA_ORDER.indexOf(prev) + 1) % CAMERA_ORDER.length]);
   }, []);
 
+  const executeCommand = useCallback(
+    async (spec: InjectedCommandSpec): Promise<string> => {
+      if (spec.action === 'reset') {
+        pressedKeysRef.current.clear();
+        setManualDriveEnabled(false);
+        setManualDrive({ active: false, throttle: 0, brake: 0, steer: 0 });
+        setDropHazardMode(false);
+        setStagedFaults([]);
+        setBrushedRange(null);
+        setFilterExpr('');
+        setCameraMenuOpen(false);
+      }
+      return injectCustomCommand(spec);
+    },
+    [injectCustomCommand, setManualDrive],
+  );
+
+  const handleFullReset = useCallback(() => {
+    void executeCommand({ action: 'reset', summary: 'Reset to continuous EV cruise' });
+  }, [executeCommand]);
+
+  const playbackRef = useRef({ playing, cursor, frameCount: frames.length });
+  playbackRef.current = { playing, cursor, frameCount: frames.length };
+
+  const togglePlay = useCallback(() => {
+    const { playing: curPlaying, cursor: curCursor, frameCount } = playbackRef.current;
+    const endIdx = Math.max(0, frameCount - 1);
+    if (!curPlaying && curCursor >= endIdx) {
+      setCursor(0);
+      setPlaying(true);
+    } else {
+      setPlaying((p) => !p);
+    }
+  }, [setCursor, setPlaying]);
+
   // Keyboard shortcuts & WASD manual drive (ignored while typing inside input/textarea/select)
   useEffect(() => {
-    const syncDriveFromKeys = () => {
+    const syncDriveFromKeys = (forceActive = false) => {
       const ks = pressedKeysRef.current;
       const w = ks.has('w') || (manualDriveEnabled && ks.has('arrowup'));
       const s = ks.has('s') || (manualDriveEnabled && ks.has('arrowdown'));
       const a = ks.has('a') || (manualDriveEnabled && ks.has('arrowleft'));
       const d = ks.has('d') || (manualDriveEnabled && ks.has('arrowright'));
-      const anyActive = manualDriveEnabled || w || s || a || d;
+      const anyActive = forceActive || manualDriveEnabled || w || s || a || d;
       setManualDrive({
         active: anyActive,
         throttle: w ? 1 : 0,
@@ -243,13 +284,25 @@ export function App() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      const inputType = tag === 'INPUT' ? (targetEl as HTMLInputElement).type : '';
+      const isTextControl =
+        (tag === 'INPUT' && inputType !== 'range' && inputType !== 'checkbox' && inputType !== 'radio') ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(targetEl?.isContentEditable);
+      if (isTextControl) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const kl = e.key.toLowerCase();
 
       if (kl === 'w' || kl === 'a' || kl === 's' || kl === 'd') {
+        if (sessionMode === 'verified_replay') {
+          void injectCustomCommand({ action: 'reset', summary: 'WASD manual drive resumed in Interactive Sandbox' });
+        }
+        if (!manualDriveEnabled) setManualDriveEnabled(true);
         pressedKeysRef.current.add(kl);
-        syncDriveFromKeys();
+        syncDriveFromKeys(true);
         return;
       }
 
@@ -262,15 +315,17 @@ export function App() {
 
       if (e.key === ' ') {
         e.preventDefault();
-        setPlaying((p) => !p);
+        togglePlay();
       } else if (e.key === 'ArrowLeft') {
         setPlaying(false);
         setCursor((c) => Math.max(0, c - 1));
       } else if (e.key === 'ArrowRight') {
         setPlaying(false);
-        setCursor((c) => Math.min(Math.max(0, frames.length - 1), c + 1));
+        setCursor((c) => Math.min(Math.max(0, playbackRef.current.frameCount - 1), c + 1));
       } else if (kl === 'c') {
         cycleCamera();
+      } else if (kl === 'r') {
+        handleFullReset();
       } else if (kl === 'x') {
         setXrayOpen((v) => !v);
       } else if (kl === 'l') {
@@ -280,8 +335,12 @@ export function App() {
       } else if (kl === 'e') {
         setTraceOpen((v) => !v);
       } else if (e.key === 'Escape') {
-        setCameraMenuOpen(false);
-        setDropHazardMode(false);
+        if (e.defaultPrevented) return;
+        if (cameraMenuOpen || dropHazardMode) {
+          setCameraMenuOpen(false);
+          setDropHazardMode(false);
+          return;
+        }
         if (traceLayout === 'full') setTraceLayout('split');
       }
     };
@@ -309,7 +368,20 @@ export function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [frames.length, setPlaying, setCursor, cycleCamera, traceLayout, manualDriveEnabled, setManualDrive]);
+  }, [
+    setPlaying,
+    setCursor,
+    cycleCamera,
+    traceLayout,
+    manualDriveEnabled,
+    setManualDrive,
+    sessionMode,
+    executeCommand,
+    handleFullReset,
+    togglePlay,
+    cameraMenuOpen,
+    dropHazardMode,
+  ]);
 
   const handleBrushTickRange = useCallback((range: [number, number] | null) => {
     setBrushedRange(range);
@@ -404,7 +476,7 @@ export function App() {
               if (val) {
                 void loadVerifiedCapturePreset(val);
               } else {
-                void injectCustomCommand({ action: 'reset', summary: 'Interactive Sandbox resumed' });
+                handleFullReset();
               }
             }}
             title="Switch between continuous Interactive Sandbox and exact SHA-256 Verified QEMU Captures"
@@ -433,10 +505,7 @@ export function App() {
           <button
             type="button"
             className="scrubber-play-btn"
-            onClick={() => {
-              if (!playing && cursor >= maxIdx) setCursor(0);
-              setPlaying((p) => !p);
-            }}
+            onClick={togglePlay}
             aria-label={playing ? 'Pause simulation' : 'Play simulation'}
             title="Play / Pause (Space)"
           >
@@ -488,9 +557,9 @@ export function App() {
           <button
             type="button"
             className="scrubber-chip icon"
-            onClick={() => void injectCustomCommand({ action: 'reset', summary: 'Reset to continuous EV cruise' })}
+            onClick={handleFullReset}
             aria-label="Reset continuous cruise"
-            title="Resume clean continuous highway cruise"
+            title="Resume clean continuous highway cruise (R)"
           >
             <RotateCcw size={12} />
           </button>
@@ -736,7 +805,7 @@ export function App() {
           }
           onClearStage={() => setStagedFaults([])}
           onTriggerFaults={triggerFaults}
-          onInjectCommand={injectCustomCommand}
+          onInjectCommand={executeCommand}
           onSwitchTraceSource={switchTraceSource}
           onConnectTarget={connectTarget}
           onPullLiveKev={pullLiveKev}

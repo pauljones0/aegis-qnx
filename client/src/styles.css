@@ -2167,6 +2167,7 @@ body,
   padding: 0 2.5px;
   border-radius: 3px;
   color: var(--ink-primary);
+  cursor: pointer;
 }
 
 .ws-byte.mid-gap {
@@ -2175,6 +2176,7 @@ body,
 
 .ws-byte.pad {
   color: transparent;
+  cursor: default;
 }
 
 .ws-hex-ascii {
@@ -2186,6 +2188,7 @@ body,
 
 .ws-ascii-ch {
   border-radius: 2px;
+  cursor: pointer;
 }
 
 .ws-byte.hl.sev-crit,
@@ -2988,6 +2991,9 @@ body,
   position: fixed;
   z-index: 100;
   min-width: 210px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 5px;
   border-radius: 8px;
   border: 1px solid var(--border-strong);

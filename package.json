@@ -21,6 +21,7 @@
     "test:cli": "node scripts/test-qnxshark-cli.mjs",
     "test:extcap": "node scripts/test-wireshark-extcap.mjs",
     "test:ai": "node scripts/test-ai-forensics.mjs",
+    "test:ui": "node scripts/test-ui-exhaustive.mjs",
     "build:pages": "node scripts/build-pages.mjs",
     "capture:assets": "node scripts/capture-assets.mjs",
     "build:video": "node scripts/build-demo-video.mjs",

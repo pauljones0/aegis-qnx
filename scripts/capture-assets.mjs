@@ -113,7 +113,7 @@ async function openUrlReady(cdp, url, width, height) {
   const expectXray = parsedUrl.searchParams.get('xray') === '1';
 
   // Wait until GLB models loaded + split WebGL canvas sized + exact target tick & trace view settled
-  const deadline = Date.now() + 25000;
+  const deadline = Date.now() + 45000;
   let lastState = null;
   while (Date.now() < deadline) {
     const res = await cdp.call('Runtime.evaluate', {
@@ -304,41 +304,74 @@ async function main() {
     await waitForHttpOk(`${baseUrl}/api/health`);
     console.log('[capture] Bridge server online on port', appPort);
 
-    chrome = spawn(
-      '/usr/bin/chromium',
-      [
-        `--user-data-dir=${CHROME_USER_DATA}`,
-        `--remote-debugging-port=${cdpPort}`,
-        '--headless=new',
-        '--no-sandbox',
-        '--disable-gpu-sandbox',
-        '--enable-webgl',
-        '--use-gl=angle',
-        '--use-angle=swiftshader',
-        '--enable-unsafe-swiftshader',
-        '--ignore-gpu-blocklist',
-        '--disable-background-timer-throttling',
-        '--disable-renderer-backgrounding',
-        '--disable-backgrounding-occluded-windows',
-        '--window-size=1440,900',
-        'about:blank',
-      ],
-      {
-        env: { ...process.env, TMPDIR: '/tmp', XDG_RUNTIME_DIR: '/tmp' },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    );
-
-    await waitForHttpOk(`http://127.0.0.1:${cdpPort}/json/list`);
-    const targetsRes = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
-    const targets = await targetsRes.json();
-    const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
-    if (!pageTarget?.webSocketDebuggerUrl) {
+    const glBackends = [
+      { name: 'angle-gl-egl', flags: ['--use-gl=angle', '--use-angle=gl-egl'] },
+      { name: 'swiftshader', flags: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
+    ];
+    for (const backend of glBackends) {
+      await fsp.rm(CHROME_USER_DATA, { recursive: true, force: true });
+      await fsp.mkdir(CHROME_USER_DATA, { recursive: true });
+      chrome = spawn(
+        '/usr/bin/chromium',
+        [
+          `--user-data-dir=${CHROME_USER_DATA}`,
+          `--remote-debugging-port=${cdpPort}`,
+          '--headless=new',
+          '--no-sandbox',
+          '--disable-gpu-sandbox',
+          '--enable-webgl',
+          ...backend.flags,
+          '--ignore-gpu-blocklist',
+          '--disable-background-timer-throttling',
+          '--disable-renderer-backgrounding',
+          '--disable-backgrounding-occluded-windows',
+          '--window-size=1440,900',
+          'about:blank',
+        ],
+        {
+          env: { ...process.env, TMPDIR: '/tmp', XDG_RUNTIME_DIR: '/tmp' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      try {
+        await waitForHttpOk(`http://127.0.0.1:${cdpPort}/json/list`, 10000);
+        const targetsRes = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        const targets = await targetsRes.json();
+        const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
+        if (!pageTarget?.webSocketDebuggerUrl) {
+          throw new Error('Could not find Chromium CDP page target');
+        }
+        cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
+        await cdp.connect();
+        const glProbe = await cdp.call('Runtime.evaluate', {
+          returnByValue: true,
+          expression: `(() => { const c = document.createElement('canvas'); return Boolean(c.getContext('webgl2') || c.getContext('webgl')); })()`,
+        });
+        if (glProbe?.result?.value || backend.name === 'swiftshader') {
+          console.log(`[capture] Chromium WebGL backend: ${backend.name}`);
+          break;
+        }
+        cdp.close();
+        cdp = null;
+        chrome.kill('SIGTERM');
+        chrome = null;
+        await delay(300);
+      } catch (err) {
+        if (cdp) {
+          cdp.close();
+          cdp = null;
+        }
+        if (chrome && !chrome.killed) {
+          chrome.kill('SIGTERM');
+          chrome = null;
+        }
+        if (backend.name === 'swiftshader') throw err;
+        await delay(300);
+      }
+    }
+    if (!cdp) {
       throw new Error('Could not find Chromium CDP page target');
     }
-
-    cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
-    await cdp.connect();
     await cdp.call('Page.enable');
     await cdp.call('Runtime.enable');
     await cdp.call('Emulation.setFocusEmulationEnabled', { enabled: true });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp,
   ChevronDown,
@@ -26,6 +26,7 @@ import {
   QUICK_FILTERS,
   type FilterCompletionItem,
 } from '../../data/qnxFilter';
+import { copyTextSafe } from '../../utils/clipboard';
 import type { FaultChipId, InjectedCommandSpec } from '../../types';
 
 interface PacketDissectorViewProps {
@@ -33,6 +34,7 @@ interface PacketDissectorViewProps {
   selectedPacketNo: number | null;
   followPlayhead: boolean;
   filterExpr: string;
+  traceSource?: string;
   draggingFault?: FaultChipId | null;
   onSelectPacket: (pkt: QnxTracePacket) => void;
   onFollowPlayheadChange: (follow: boolean) => void;
@@ -74,6 +76,7 @@ export function PacketDissectorView({
   selectedPacketNo,
   followPlayhead,
   filterExpr,
+  traceSource,
   draggingFault,
   onSelectPacket,
   onFollowPlayheadChange,
@@ -83,6 +86,7 @@ export function PacketDissectorView({
 }: PacketDissectorViewProps) {
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const listWrapRef = useRef<HTMLDivElement | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [sortCol, setSortCol] = useState<SortColumn | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
@@ -94,8 +98,9 @@ export function PacketDissectorView({
   const [expandedLayers, setExpandedLayers] = useState<Record<string, boolean>>({});
   const [activeSlice, setActiveSlice] = useState<{ offset: number; length: number; name: string } | null>(null);
 
-  // Right-click context menu state
+  // Right-click context menu state + dynamic measured viewport clamp
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; pkt: QnxTracePacket } | null>(null);
+  const [ctxPos, setCtxPos] = useState<{ left: number; top: number } | null>(null);
 
   // Display filter autocomplete state
   const [acOpen, setAcOpen] = useState(false);
@@ -255,7 +260,7 @@ export function PacketDissectorView({
   // Keep selected packet scrolled into virtual viewport when moved by 3D playhead, arrows, filter clear, sort, or trace switch
   useEffect(() => {
     const el = listWrapRef.current;
-    if (!el || selectedIndex < 0) return;
+    if (!el || selectedIndex < 0 || el.clientHeight <= 28) return;
     const rowTop = selectedIndex * ROW_HEIGHT;
     const headerH = 26;
     const viewTop = el.scrollTop;
@@ -268,7 +273,7 @@ export function PacketDissectorView({
       el.scrollTop = target;
       setScrollTop(el.scrollTop);
     }
-  }, [selectedIndex, filterExpr, sortCol, sortAsc, packets.length]);
+  }, [selectedIndex, filterExpr, sortCol, sortAsc, packets.length, viewportHeight]);
 
   // Live tail: scroll to bottom cleanly and keep virtualizer synced with DOM offset
   useEffect(() => {
@@ -296,20 +301,34 @@ export function PacketDissectorView({
     setActiveSlice(pkt.defaultSlice ?? null);
   }, [selectedPacket?.no]);
 
-  // Clear stale Diff & byte slice when switching traces cleanly
-  const traceSignature = `${packets.length}:${packets[0]?.op ?? ''}:${packets[0]?.tUs ?? 0}`;
+  // Clear stale Diff & Stream ONLY when trace source/origin changes (NOT on every 85ms sandbox frame append)
+  const traceIdentity = `${traceSource ?? 'live_ipc'}:${packets[0]?.op ?? ''}:${packets[0]?.tUs ?? 0}:${packets[0]?.src ?? ''}`;
   useEffect(() => {
     setDiffBasePkt(null);
     setDiffTargetPkt(null);
     setStreamCenterPkt(null);
     setActiveSlice(selectedPktRef.current?.defaultSlice ?? null);
-  }, [traceSignature]);
+  }, [traceIdentity]);
+
+  // Global Ctrl+F / Cmd+F focuses display filter even when 3D canvas had focus
+  useEffect(() => {
+    const onGlobalFind = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        filterInputRef.current?.focus();
+        filterInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onGlobalFind);
+    return () => window.removeEventListener('keydown', onGlobalFind);
+  }, []);
 
   // Close open Packet Diff or Follow IPC Stream modal cleanly on Escape before workbench resize
   useEffect(() => {
     if (!diffTargetPkt && !streamCenterPkt) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopImmediatePropagation();
         if (diffTargetPkt) setDiffTargetPkt(null);
         if (streamCenterPkt) setStreamCenterPkt(null);
@@ -372,17 +391,37 @@ export function PacketDissectorView({
     setCrafterOpen(true);
   };
 
+  useLayoutEffect(() => {
+    if (!ctxMenu) {
+      setCtxPos(null);
+      return;
+    }
+    const el = ctxMenuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - rect.width - 8, ctxMenu.x));
+    const top = Math.max(8, Math.min(window.innerHeight - rect.height - 8, ctxMenu.y));
+    setCtxPos({ left, top });
+  }, [ctxMenu]);
+
   useEffect(() => {
     if (!ctxMenu) return;
-    const close = () => setCtxMenu(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
+    const onOutsideMouseDown = (e: MouseEvent) => {
+      if (ctxMenuRef.current && ctxMenuRef.current.contains(e.target as Node)) return;
+      setCtxMenu(null);
     };
-    window.addEventListener('click', close);
-    window.addEventListener('keydown', onKey);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setCtxMenu(null);
+      }
+    };
+    window.addEventListener('mousedown', onOutsideMouseDown);
+    window.addEventListener('keydown', onKey, true);
     return () => {
-      window.removeEventListener('click', close);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onOutsideMouseDown);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [ctxMenu]);
 
@@ -450,8 +489,38 @@ export function PacketDissectorView({
     }
   };
 
+  const handleSelectByteOffset = (absIdx: number) => {
+    if (!selectedPacket) return;
+    let bestLayerId: string | null = null;
+    let bestField: StructFieldSlice | null = null;
+    for (const layer of selectedPacket.layers) {
+      for (const f of layer.fields) {
+        if (f.length > 0 && absIdx >= f.offset && absIdx < f.offset + f.length) {
+          if (!bestField || f.length <= bestField.length) {
+            bestField = f;
+            bestLayerId = layer.id;
+          }
+        }
+      }
+    }
+    if (bestField && bestLayerId) {
+      setExpandedLayers((prev) => ({ ...prev, [bestLayerId!]: true }));
+      setActiveSlice({ offset: bestField.offset, length: bestField.length, name: bestField.name });
+    } else {
+      setActiveSlice({
+        offset: absIdx,
+        length: 1,
+        name: `byte[0x${absIdx.toString(16).padStart(2, '0')}]`,
+      });
+    }
+  };
+
   const handleHexDraftChange = (nextHex: string) => {
     setCraftHex(nextHex);
+    if (nextHex.trim() && /[^0-9a-fA-F\s:,-]/.test(nextHex)) {
+      setCraftError('Invalid hex characters — use hexadecimal digits 0-9, a-f only');
+      return;
+    }
     const bytes = hexStringToBytes(nextHex);
     if (bytes.length !== 40) {
       setCraftError(`Hex payload must be exactly 40 bytes (80 hex chars; got ${bytes.length}B)`);
@@ -471,6 +540,7 @@ export function PacketDissectorView({
 
   const handleInjectCrafted = async () => {
     if (!onInjectCommand) return;
+    if (craftError) return;
     const parsedBytes = craftHex ? hexStringToBytes(craftHex) : new Uint8Array(0);
     if (craftHex && parsedBytes.length !== 40) {
       setCraftError(`Cannot inject: need exact 40B struct payload (currently ${parsedBytes.length}B)`);
@@ -561,6 +631,10 @@ export function PacketDissectorView({
             }}
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
+                if (acOpen) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
                 setAcOpen(false);
                 setAcUserNavigated(false);
                 return;
@@ -896,7 +970,10 @@ export function PacketDissectorView({
                       value={craftUid}
                       onChange={(e) => {
                         const uid = Math.max(0, Number(e.target.value) || 0);
+                        const nextPid = uid === 200 ? 1036311 : 1036310;
                         setCraftUid(uid);
+                        setCraftSrcPid(nextPid);
+                        rebuildCraftHex(craftTarget, craftTick, nextPid, craftBrakePct, craftTorqueNm, craftAebActive);
                       }}
                     />
                   </label>
@@ -1070,6 +1147,7 @@ export function PacketDissectorView({
                           <span
                             key={col}
                             className={`ws-byte ${col === 8 ? 'mid-gap' : ''} ${active ? `hl sev-${selectedPacket.severity}` : ''} ${!hasByte ? 'pad' : ''}`}
+                            onClick={() => hasByte && handleSelectByteOffset(absIdx)}
                           >
                             {hasByte ? toHexByte(rowBytes[col]) : '  '}
                           </span>
@@ -1084,6 +1162,7 @@ export function PacketDissectorView({
                           <span
                             key={col}
                             className={`ws-ascii-ch ${active ? `hl sev-${selectedPacket.severity}` : ''}`}
+                            onClick={() => handleSelectByteOffset(absIdx)}
                           >
                             {toAsciiChar(b)}
                           </span>
@@ -1099,12 +1178,19 @@ export function PacketDissectorView({
       </div>
 
       {/* Context Menu */}
-      {ctxMenu && (
+      {ctxMenu && (() => {
+        const chEp = ctxMenu.pkt.dst.startsWith('/dev/')
+          ? ctxMenu.pkt.dst
+          : ctxMenu.pkt.src.startsWith('/dev/')
+            ? ctxMenu.pkt.src
+            : ctxMenu.pkt.dst;
+        return (
         <div
+          ref={ctxMenuRef}
           className="ws-context-menu"
           style={{
-            left: Math.min(window.innerWidth - 240, Math.max(8, ctxMenu.x)),
-            top: Math.min(window.innerHeight - 230, Math.max(8, ctxMenu.y)),
+            left: ctxPos?.left ?? Math.min(window.innerWidth - 298, Math.max(8, ctxMenu.x)),
+            top: ctxPos?.top ?? Math.min(window.innerHeight - 368, Math.max(8, ctxMenu.y)),
           }}
           role="menu"
         >
@@ -1122,12 +1208,11 @@ export function PacketDissectorView({
             type="button"
             className="ws-ctx-item"
             onClick={() => {
-              const ep = ctxMenu.pkt.dst.startsWith('/dev/') ? ctxMenu.pkt.dst : ctxMenu.pkt.src.startsWith('/dev/') ? ctxMenu.pkt.src : ctxMenu.pkt.dst;
-              onFilterChange(`src contains "${ep}" || dst contains "${ep}"`);
+              onFilterChange(`src contains "${chEp}" || dst contains "${chEp}"`);
               setCtxMenu(null);
             }}
           >
-            Follow Channel ({ctxMenu.pkt.dst.startsWith('/dev/') ? ctxMenu.pkt.dst : ctxMenu.pkt.src})
+            Follow Channel ({chEp})
           </button>
           <button
             type="button"
@@ -1138,6 +1223,26 @@ export function PacketDissectorView({
             }}
           >
             Apply Status Filter ({ctxMenu.pkt.errCode})
+          </button>
+          <button
+            type="button"
+            className="ws-ctx-item"
+            onClick={() => {
+              onFilterChange(`op == "${ctxMenu.pkt.op}"`);
+              setCtxMenu(null);
+            }}
+          >
+            Apply Op Filter ({ctxMenu.pkt.op})
+          </button>
+          <button
+            type="button"
+            className="ws-ctx-item"
+            onClick={() => {
+              onSelectPacket(ctxMenu.pkt);
+              setCtxMenu(null);
+            }}
+          >
+            Seek 3D to Tick (T{ctxMenu.pkt.tick})
           </button>
           <button
             type="button"
@@ -1213,14 +1318,15 @@ export function PacketDissectorView({
             type="button"
             className="ws-ctx-item"
             onClick={() => {
-              void navigator.clipboard?.writeText(bytesToHexString(ctxMenu.pkt.rawBytes));
+              void copyTextSafe(bytesToHexString(ctxMenu.pkt.rawBytes));
               setCtxMenu(null);
             }}
           >
             Copy Packet Hex ({ctxMenu.pkt.rawBytes.length}B)
           </button>
         </div>
-      )}
+        );
+      })()}
       {/* Packet Diff Modal (A vs B C11 Fields & Byte-by-Byte Hex) */}
       {diffBasePkt && diffTargetPkt && (
         <div className="ws-modal-backdrop" onClick={() => setDiffTargetPkt(null)}>
@@ -1306,8 +1412,7 @@ export function PacketDissectorView({
                     const txt = streamPackets
                       .map((p) => `#${p.no} T${p.tick} ${p.src} -> ${p.dst} [${p.op}] ${p.errCode} | ${p.info}`)
                       .join('\n');
-                    void navigator.clipboard?.writeText(txt);
-                    setStreamCopied(true);
+                    void copyTextSafe(txt).then(() => setStreamCopied(true));
                   }}
                 >
                   <Copy size={12} />

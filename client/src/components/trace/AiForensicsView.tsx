@@ -14,6 +14,7 @@ import {
   type CopilotAnswerResult,
 } from '../../../../shared/aiForensics';
 import type { QnxTracePacket } from '../../data/qnxDissector';
+import { copyTextSafe } from '../../utils/clipboard';
 import type { ScenarioId } from '../../types';
 
 interface AiForensicsViewProps {
@@ -89,7 +90,7 @@ export function AiForensicsView({
   };
 
   const handleCopyPatch = (id: string, text: string) => {
-    void navigator.clipboard?.writeText(text);
+    void copyTextSafe(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1500);
   };

@@ -201,9 +201,9 @@ export function IpcFlowGraphView({
           {COLUMNS.map((col) => (
             <g
               key={col.id}
-              style={{ cursor: col.faultHint ? 'pointer' : 'default' }}
+              style={{ cursor: col.faultHint || col.isMono ? 'pointer' : 'default' }}
               onClick={() => {
-                if (col.faultHint && onTriggerNodeFault) {
+                if ((col.faultHint || col.isMono) && onTriggerNodeFault) {
                   onTriggerNodeFault(col.id);
                 }
               }}
@@ -218,6 +218,11 @@ export function IpcFlowGraphView({
                 onTriggerNodeFault?.(col.id, dropped);
               }}
             >
+              <title>
+                {col.faultHint || col.isMono
+                  ? `Click or drop fault chip onto ${col.label} (${col.sub})`
+                  : `${col.label} (${col.sub})`}
+              </title>
               <rect
                 x={col.x - 74}
                 y={8}
@@ -286,6 +291,7 @@ export function IpcFlowGraphView({
                 className={`flow-row-group ${isSel ? 'selected' : ''}`}
                 onClick={() => onSelectPacket(pkt)}
               >
+                <title>{`#${pkt.no} T${pkt.tick} ${pkt.src} -> ${pkt.dst} | ${pkt.op} (${pkt.errCode}) | ${pkt.info}`}</title>
                 <rect x={8} y={y - 16} width={svgW - 16} height={rowH - 2} rx={6} className="flow-row-hit" />
                 <text x={18} y={y + 3} className="flow-tick-tag mono">
                   T{pkt.tick}

@@ -3,6 +3,11 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0f16'/%3E%3Cpath d='M16 5L26 9.5v7c0 5.6-4.2 9.8-10 11.5C10.2 26.3 6 22.1 6 16.5v-7L16 5z' fill='none' stroke='%232dd4bf' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%232dd4bf'/%3E%3C/svg%3E"
+  />
   <title>Building &amp; Debugging a 5-ECU Autonomous EV Pipeline on QNX 8.0 with Wireshark &amp; AegisQNX</title>
   <style>
     :root { --bg: #0b0f16; --card: #121822; --ink: #e8eef6; --muted: #93a3b8; --accent: #2dd4bf; --border: rgba(255,255,255,0.1); }
@@ -19,7 +24,7 @@
     .hero { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; }
     .hero h1 { margin: 0 0 8px; font-size: 24px; }
     .hero-meta { color: var(--muted); font-size: 12.5px; }
-    .step-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; }
+    .step-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; scroll-margin-top: 72px; }
     .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
     .step-head h2 { margin: 0; font-size: 18px; flex: 1; }
     .step-dur { color: var(--muted); font-size: 12px; font-family: monospace; }
@@ -167,10 +172,60 @@ npm run live   # Boots disposable QNX 8.0 QEMU + attaches Cockpit at http://127.
   <script>
     function copyCode(btn) {
       const code = btn.closest('.code-wrap').querySelector('code').textContent;
-      navigator.clipboard.writeText(code);
-      btn.textContent = 'Copied!';
-      setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+      const done = () => {
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+      };
+      const fallback = () => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = code;
+          ta.setAttribute('readonly', '');
+          ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch {}
+        done();
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(done).catch(fallback);
+      } else {
+        fallback();
+      }
     }
+    const navLinks = Array.from(document.querySelectorAll('.nav-step'));
+    const sections = Array.from(document.querySelectorAll('.step-card'));
+    let clickLockUntil = 0;
+    function setActiveStepById(id) {
+      navLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + id));
+    }
+    navLinks.forEach((a) => {
+      a.addEventListener('click', () => {
+        const href = a.getAttribute('href') || '';
+        if (href.startsWith('#')) {
+          clickLockUntil = Date.now() + 300;
+          setActiveStepById(href.slice(1));
+        }
+      });
+    });
+    window.addEventListener('hashchange', () => {
+      const id = window.location.hash.replace(/^#/, '');
+      if (id) setActiveStepById(id);
+    });
+    window.addEventListener('scroll', () => {
+      if (Date.now() < clickLockUntil) return;
+      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4 && sections.length > 0) {
+        setActiveStepById(sections[sections.length - 1].id);
+        return;
+      }
+      let curId = sections[0]?.id || 'step-1';
+      for (const s of sections) {
+        if (s.getBoundingClientRect().top <= 120) curId = s.id;
+      }
+      setActiveStepById(curId);
+    }, { passive: true });
   </script>
 </body>
 </html>

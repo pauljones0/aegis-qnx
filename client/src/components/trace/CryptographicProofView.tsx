@@ -180,11 +180,16 @@ export function CryptographicProofView({
   const [busyMsg, setBusyMsg] = useState<string>('');
   const [errMsg, setErrMsg] = useState<string>('');
   const [dropHover, setDropHover] = useState<boolean>(false);
+  const prevModeRef = useRef<TargetConnectionMode>(targetStatus.mode || 'offline');
 
   useEffect(() => {
-    setAttachMode(targetStatus.mode || 'offline');
-    if (targetStatus.host) setHost(targetStatus.host);
-    if (targetStatus.port) setPort(String(targetStatus.port));
+    const nextMode = targetStatus.mode || 'offline';
+    if (prevModeRef.current !== nextMode) {
+      prevModeRef.current = nextMode;
+      setAttachMode(nextMode);
+      if (targetStatus.host) setHost(targetStatus.host);
+      if (targetStatus.port) setPort(String(targetStatus.port));
+    }
   }, [targetStatus.mode, targetStatus.host, targetStatus.port]);
 
   const pidinRows = useMemo(() => parsePidinRows(evidence?.pidin ?? ''), [evidence?.pidin]);
@@ -344,7 +349,10 @@ export function CryptographicProofView({
               type="file"
               accept=".kev,.pcapng,.pcap"
               style={{ display: 'none' }}
-              onChange={(e) => void handleFiles(e.target.files)}
+              onChange={(e) => {
+                void handleFiles(e.target.files);
+                e.currentTarget.value = '';
+              }}
             />
           </div>
 

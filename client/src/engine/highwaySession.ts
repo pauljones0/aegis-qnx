@@ -295,11 +295,14 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const baselineCacheRef = useRef<TelemetryFrame[]>([]);
   const framesRef = useRef<TelemetryFrame[]>(frames);
   framesRef.current = frames;
+  const cursorRef = useRef<number>(cursor);
+  cursorRef.current = cursor;
   const scenarioCacheRef = useRef<Map<ScenarioId, TelemetryFrame[]>>(new Map());
   const kevCacheRef = useRef<Map<ScenarioId, QnxTracePacket[]>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
   const autoConnectedLiveRef = useRef<boolean>(false);
   const startLiveWsRef = useRef<() => void>(() => {});
+  const presetSeqRef = useRef<number>(0);
   const faultPlaybackRef = useRef<{ active: boolean; baseTick: number }>({
     active: initialDirectScenario ? true : false,
     baseTick: 0,
@@ -376,17 +379,22 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   useEffect(() => {
     let cancelled = false;
     const boot = async () => {
-      const baseFrames = await fetchJsonlCapture('baseline_cruise');
+      const targetSc = initialDirectScenario ? opts.initialScenario : undefined;
+      const [baseFrames, fetchedTarget] =
+        targetSc && targetSc !== 'baseline_cruise'
+          ? await Promise.all([fetchJsonlCapture('baseline_cruise'), fetchJsonlCapture(targetSc)])
+          : [await fetchJsonlCapture('baseline_cruise'), null];
+      if (cancelled) return;
       baselineCacheRef.current = baseFrames;
       scenarioCacheRef.current.set('baseline_cruise', baseFrames);
 
-      if (initialDirectScenario) {
-        const targetFrames = await fetchJsonlCapture(opts.initialScenario!);
-        if (cancelled) return;
-        scenarioCacheRef.current.set(opts.initialScenario!, targetFrames);
+      if (initialDirectScenario && targetSc) {
+        const targetFrames = targetSc === 'baseline_cruise' ? baseFrames : (fetchedTarget ?? []);
+        scenarioCacheRef.current.set(targetSc, targetFrames);
         setFrames(targetFrames);
         const targetIdx = targetFrames.findIndex((f) => f.tick >= (opts.initialTick ?? 1));
         const idx = targetIdx >= 0 ? targetIdx : Math.max(0, targetFrames.length - 1);
+        cursorRef.current = idx;
         setCursor(idx);
         const f = targetFrames[idx];
         if (f?.mono_world.collided) setPhase('collided');
@@ -394,17 +402,21 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         else if (f?.fault_injected) setPhase('panic');
         else if (f?.hazard) setPhase('hazard');
       } else {
-        if (cancelled) return;
         // Start with initial 12 cruise ticks cleanly populated so the debugger is alive immediately on frame 1
         const world = createHighwayWorld(2026);
         worldRef.current = world;
         const initCount = opts.initialTick && opts.initialTick > 0 ? Math.min(opts.initialTick, 60) : 14;
         const seeded = buildCruiseSeedFrames(baseFrames, world, initCount);
         setFrames(seeded);
-        setCursor(seeded.length - 1);
+        const lastIdx = Math.max(0, seeded.length - 1);
+        cursorRef.current = lastIdx;
+        setCursor(lastIdx);
       }
     };
     void boot();
+    return () => {
+      cancelled = true;
+    };
   }, [initialDirectScenario, opts.initialScenario, opts.initialTick]);
 
   // Keep cursor anchored to latest cruising tick cleanly without nesting setState
@@ -422,28 +434,28 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     const timer = window.setInterval(() => {
       if (faultPlaybackRef.current.active) {
         // Playing back verified SHA-256 QNX 8.0 fault sequence
-        setCursor((prev) => {
-          const curFrames = framesRef.current;
-          if (curFrames.length === 0) return prev;
-          if (prev >= curFrames.length - 1) {
-            setPlaying(false);
-            return prev;
+        const curFrames = framesRef.current;
+        if (curFrames.length === 0) return;
+        const prev = cursorRef.current;
+        if (prev >= curFrames.length - 1) {
+          setPlaying(false);
+          return;
+        }
+        const nextIdx = prev + 1;
+        cursorRef.current = nextIdx;
+        setCursor(nextIdx);
+        const nf = curFrames[nextIdx];
+        if (nf) {
+          if (nf.qnx_world.speed_mps < 0.25 && nf.mono_world.collided) {
+            setPhase('safe_stop');
+          } else if (nf.mono_world.collided && nf.qnx_world.speed_mps >= 0.25) {
+            setPhase('collided');
+          } else if (nf.fault_injected) {
+            setPhase('panic');
+          } else if (nf.hazard) {
+            setPhase('hazard');
           }
-          const nextIdx = prev + 1;
-          const nf = curFrames[nextIdx];
-          if (nf) {
-            if (nf.qnx_world.speed_mps < 0.25 && nf.mono_world.collided) {
-              setPhase('safe_stop');
-            } else if (nf.mono_world.collided && nf.qnx_world.speed_mps >= 0.25) {
-              setPhase('collided');
-            } else if (nf.fault_injected) {
-              setPhase('panic');
-            } else if (nf.hazard) {
-              setPhase('hazard');
-            }
-          }
-          return nextIdx;
-        });
+        }
         return;
       }
 
@@ -626,7 +638,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         });
       }
 
-      const faultActive = sb.activeFaults.size > 0;
+      const faultActive = sb.activeFaults.size > 0 || !sb.monoAlive;
       const newFrame: TelemetryFrame = {
         scenario: faultActive ? resolveOfflineCaptureScenario(Array.from(sb.activeFaults)) : 'baseline_cruise',
         tick: info.tick,
@@ -772,14 +784,17 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         wire_taps: wireTaps,
       };
 
+      const hasAheadRoadHazard = (world.roadHazards ?? []).some((h) => h.relZ > -2 && h.relZ < 85);
       if (world.qnx.speedMps < 0.25 && faultActive && !world.qnx.collided) {
         setPhase('safe_stop');
       } else if (world.mono.collided && faultActive) {
         setPhase('collided');
       } else if (faultActive) {
         setPhase('panic');
-      } else if (qnxThreat || monoThreat) {
+      } else if (qnxThreat || monoThreat || hasAheadRoadHazard) {
         setPhase('hazard');
+      } else {
+        setPhase('cruising');
       }
 
       setFrames((prev) => {
@@ -875,9 +890,11 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
   const loadRealKevForScenario = useCallback(
     async (targetSc: ScenarioId, mode: 'raw_kev' | 'fused' = 'raw_kev') => {
+      const seq = presetSeqRef.current;
       setTraceLoading(true);
       try {
         const pkts = await fetchKevPacketsForScenario(targetSc);
+        if (seq !== presetSeqRef.current) return 0;
         if (pkts.length > 0) {
           if (mode === 'fused') {
             setExternalPackets(null);
@@ -938,15 +955,18 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   }, [traceSource, kevOverlayPackets, externalPackets, dissectedIpcPackets, craftedPackets]);
 
   const applyFaultsToSandbox = useCallback((faults: FaultChipId[]) => {
-    const sb = sandboxRef.current;
+    presetSeqRef.current += 1;
     if (faultPlaybackRef.current.active) {
       faultPlaybackRef.current.active = false;
       const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
       worldRef.current = fresh;
+      sandboxRef.current = createInitialSandboxEngine();
+      setCraftedPackets([]);
       const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 12);
       setFrames(seeded);
       setCursor(seeded.length - 1);
     }
+    const sb = sandboxRef.current;
     if (!worldRef.current.hazard) {
       triggerCutInHazard(worldRef.current, 38.0, 4.0);
     }
@@ -1042,23 +1062,34 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
   // Load an exact SHA-256 verified QEMU capture for deterministic replay inspection
   const loadVerifiedCapturePreset = useCallback(async (sc: ScenarioId) => {
+    const seq = ++presetSeqRef.current;
     setExternalPackets(null);
+    setCraftedPackets([]);
+    sandboxRef.current = createInitialSandboxEngine();
     const loaded = scenarioCacheRef.current.get(sc) ?? (await fetchJsonlCapture(sc));
     scenarioCacheRef.current.set(sc, loaded);
+    if (seq !== presetSeqRef.current) return;
     if (loaded.length > 0) {
       faultPlaybackRef.current.active = true;
       setScenario(sc);
       setSessionMode('verified_replay');
       setFrames(loaded);
       const startIdx = sc === 'baseline_cruise' ? 0 : Math.max(0, loaded.findIndex((f) => f.tick >= 16));
+      cursorRef.current = startIdx;
       setCursor(startIdx);
       setPlaying(true);
       setPhase(sc === 'baseline_cruise' ? 'cruising' : 'panic');
       setStatusBanner(`${SCENARIOS[sc].title} (Verified QNX 8.0 Capture · SHA-256)`);
-      if (traceSource === 'fused') {
+      if (traceSource === 'uploaded_trace') {
+        setTraceSource('live_ipc');
+        setTraceSourceLabel('C11 Wire IPC Pipeline');
+        setKevOverlayPackets(null);
+      } else if (traceSource === 'fused') {
         void loadRealKevForScenario(sc, 'fused');
       } else if (traceSource === 'raw_kev') {
         void loadRealKevForScenario(sc, 'raw_kev');
+      } else {
+        setKevOverlayPackets(null);
       }
     }
   }, [traceSource, loadRealKevForScenario]);
@@ -1087,6 +1118,13 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       faultPlaybackRef.current.active = false;
       const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
       worldRef.current = fresh;
+      sandboxRef.current = createInitialSandboxEngine();
+      setCraftedPackets([]);
+      setExternalPackets(null);
+      setKevOverlayPackets(null);
+      setTraceSource('live_ipc');
+      setTraceSourceLabel('C11 Wire IPC Pipeline');
+      setScenario('baseline_cruise');
       const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 12);
       setFrames(seeded);
       setCursor(seeded.length - 1);
@@ -1155,6 +1193,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const injectCustomCommand = useCallback(
     async (spec: InjectedCommandSpec): Promise<string> => {
       if (spec.action === 'reset') {
+        presetSeqRef.current += 1;
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           startLiveWs();
           return 'Live QNX 8.0 highway reset.';
@@ -1309,11 +1348,27 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         };
         setCraftedPackets((prev) => [...prev, craftedPkt]);
         setSessionMode('interactive_sandbox');
+        if (!authorized) {
+          setPhase('panic');
+          setScenario(resolveOfflineCaptureScenario(Array.from(sb.activeFaults)));
+        }
         setPlaying(true);
         setStatusBanner(craftedPkt.info);
         return authorized
           ? `Executed EOK (Authorized): uid=${uid} holds aegis/${tgt}_write — appended packet & ${tgt === 'motor' && parsedAeb ? 'held 0.0 N*m (torque cut)' : `drove EV (${parsedVal.toFixed(1)})`}`
           : `Executed EPERM (Blocked on QNX, Spoofed Mono): uid=${uid} lacks aegis/${tgt}_write — appended rejected packet`;
+      }
+
+      if (spec.action === 'kill' && spec.proc === 'mono') {
+        sb.monoAlive = false;
+        sb.monoLastSig = spec.signal ?? 9;
+        sb.pendingEvents.push({ tick: curTick + 1, msg: `PROCESS DIED aegis-mono (sig=${sb.monoLastSig})` });
+        if (!worldRef.current.hazard) triggerCutInHazard(worldRef.current, 38.0, 4.0);
+        setPhase('panic');
+        setSessionMode('interactive_sandbox');
+        setPlaying(true);
+        setStatusBanner(spec.summary ?? 'Killed aegis-mono (SIGKILL) — QNX 5-ECU pipeline unaffected');
+        return `Killed aegis-mono (sig=${sb.monoLastSig}) inside Interactive Sandbox — QNX 5-ECU pipeline unaffected`;
       }
 
       // Fault injection actions
@@ -1438,6 +1493,20 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
       if (IS_STATIC_PAGES) {
         if (cfg.mode === 'offline') {
+          faultPlaybackRef.current.active = false;
+          const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
+          clearRoadHazards(fresh);
+          worldRef.current = fresh;
+          sandboxRef.current = createInitialSandboxEngine();
+          setCraftedPackets([]);
+          setExternalPackets(null);
+          setKevOverlayPackets(null);
+          setScenario('baseline_cruise');
+          setPhase('cruising');
+          const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 14);
+          setFrames(seeded);
+          setCursor(seeded.length - 1);
+          setPlaying(true);
           const st: TargetConnectionStatus = { ...targetStatus, mode: 'offline', error: null };
           setTargetStatus(st);
           setSessionMode('interactive_sandbox');
@@ -1463,6 +1532,22 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       } else if (data.mode === 'offline') {
         autoConnectedLiveRef.current = false;
         wsRef.current?.close();
+        if (faultPlaybackRef.current.active) {
+          faultPlaybackRef.current.active = false;
+          const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
+          clearRoadHazards(fresh);
+          worldRef.current = fresh;
+          sandboxRef.current = createInitialSandboxEngine();
+          setCraftedPackets([]);
+          setExternalPackets(null);
+          setKevOverlayPackets(null);
+          setScenario('baseline_cruise');
+          setPhase('cruising');
+          const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 14);
+          setFrames(seeded);
+          setCursor(seeded.length - 1);
+          setPlaying(true);
+        }
         setSessionMode('interactive_sandbox');
         setStatusBanner('Interactive Sandbox · Calibrated from QNX 8.0 Captures');
       } else {

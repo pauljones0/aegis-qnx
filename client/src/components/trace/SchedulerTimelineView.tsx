@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { TelemetryFrame } from '../../types';
 
 interface SchedulerTimelineViewProps {
@@ -60,6 +60,25 @@ export function SchedulerTimelineView({
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [dragStartIdx, setDragStartIdx] = useState<number | null>(null);
   const [dragCurIdx, setDragCurIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (dragStartIdx === null) return;
+    const onWinMouseUp = () => {
+      if (dragCurIdx !== null && frames.length > 1) {
+        const lo = Math.min(dragStartIdx, dragCurIdx);
+        const hi = Math.max(dragStartIdx, dragCurIdx);
+        if (hi - lo >= 1 && onBrushTickRange) {
+          onBrushTickRange([frames[lo].tick, frames[hi].tick]);
+        } else {
+          onSeek(lo);
+        }
+      }
+      setDragStartIdx(null);
+      setDragCurIdx(null);
+    };
+    window.addEventListener('mouseup', onWinMouseUp);
+    return () => window.removeEventListener('mouseup', onWinMouseUp);
+  }, [dragStartIdx, dragCurIdx, frames, onBrushTickRange, onSeek]);
 
   const schedW = 860;
   const rowStep = 23;
@@ -147,8 +166,6 @@ export function SchedulerTimelineView({
           viewBox={`0 0 ${schedW} ${schedH}`}
           onMouseLeave={() => {
             setHoverIdx(null);
-            setDragStartIdx(null);
-            setDragCurIdx(null);
           }}
           onMouseDown={(e) => {
             if (frames.length <= 1) return;
@@ -170,14 +187,19 @@ export function SchedulerTimelineView({
               setDragCurIdx(idx);
             }
           }}
-          onMouseUp={() => {
-            if (dragStartIdx !== null && dragCurIdx !== null && frames.length > 1) {
-              const lo = Math.min(dragStartIdx, dragCurIdx);
-              const hi = Math.max(dragStartIdx, dragCurIdx);
+          onMouseUp={(e) => {
+            e.stopPropagation();
+            if (dragStartIdx !== null && frames.length > 1) {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const svgX = ((e.clientX - rect.left) / rect.width) * schedW;
+              const ratio = Math.max(0, Math.min(1, (svgX - plotLeft) / schedPlotW));
+              const endIdx = Math.round(ratio * (frames.length - 1));
+              const lo = Math.min(dragStartIdx, endIdx);
+              const hi = Math.max(dragStartIdx, endIdx);
               if (hi - lo >= 1 && onBrushTickRange) {
                 onBrushTickRange([frames[lo].tick, frames[hi].tick]);
-              } else if (hoverIdx !== null) {
-                onSeek(hoverIdx);
+              } else {
+                onSeek(lo);
               }
             } else if (hoverIdx !== null) {
               onSeek(hoverIdx);
@@ -311,8 +333,12 @@ export function SchedulerTimelineView({
                 const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
                 setHoverIdx(Math.round(ratio * (frames.length - 1)));
               }}
-              onClick={() => {
-                if (hoverIdx !== null) onSeek(hoverIdx);
+              onClick={(e) => {
+                if (frames.length <= 1) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relX = ((e.clientX - rect.left) / rect.width) * chartW;
+                const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
+                onSeek(Math.round(ratio * (frames.length - 1)));
               }}
             >
               {[30, 15, 0].map((val) => (
@@ -374,8 +400,12 @@ export function SchedulerTimelineView({
                 const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
                 setHoverIdx(Math.round(ratio * (frames.length - 1)));
               }}
-              onClick={() => {
-                if (hoverIdx !== null) onSeek(hoverIdx);
+              onClick={(e) => {
+                if (frames.length <= 1) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relX = ((e.clientX - rect.left) / rect.width) * chartW;
+                const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
+                onSeek(Math.round(ratio * (frames.length - 1)));
               }}
             >
               {[350, 0, -150].map((val) => (
