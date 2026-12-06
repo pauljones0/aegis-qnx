@@ -247,7 +247,8 @@ export function encodePcapng(packets, meta = {}) {
     const epb = new Uint8Array(epbTotal);
     const dv = new DataView(epb.buffer);
 
-    const tsUs = BigInt(Math.max(0, Math.round(pkt.tUs ?? (pkt.tSec ?? 0) * 1_000_000)));
+    const rawTs = pkt.tUs ?? (pkt.tSec ?? 0) * 1_000_000;
+    const tsUs = BigInt(Number.isFinite(rawTs) ? Math.max(0, Math.round(rawTs)) : 0);
     const tsHigh = Number((tsUs >> 32n) & 0xffffffffn);
     const tsLow = Number(tsUs & 0xffffffffn);
 
@@ -297,15 +298,15 @@ export function decodePcapng(input) {
       littleEndian = magicLE === SHB_BYTE_ORDER_MAGIC;
     }
     const blockLen = dv.getUint32(off + 4, littleEndian);
-    if (blockLen < 12 || off + blockLen > bytes.length) {
+    if (blockLen < 12 || blockLen % 4 !== 0 || off + blockLen > bytes.length) {
       break;
     }
 
-    if (bType === IDB_BLOCK_TYPE && off + 20 <= bytes.length) {
+    if (bType === IDB_BLOCK_TYPE && blockLen >= 20) {
       const linkType = dv.getUint16(off + 8, littleEndian);
       const snapLen = dv.getUint32(off + 12, littleEndian);
       interfaces.push({ linkType, snapLen });
-    } else if (bType === EPB_BLOCK_TYPE && off + 32 <= bytes.length) {
+    } else if (bType === EPB_BLOCK_TYPE && blockLen >= 32) {
       const tsHigh = BigInt(dv.getUint32(off + 12, littleEndian));
       const tsLow = BigInt(dv.getUint32(off + 16, littleEndian));
       const tsUs = Number((tsHigh << 32n) | tsLow);
@@ -363,21 +364,37 @@ function buildPcapngStructLayers(structId, rawBytes, meta) {
         { name: 'obstacle_rel_mps', cType: 'double', value: `${dv.getFloat64(32, true).toFixed(3)} m/s`, offset: 32, length: 8 },
       ],
     });
-  } else if ((structId === 2 || structId === 3) && rawBytes.length >= 40) {
-    const isMotor = structId === 3;
-    defaultSlice = isMotor ? { offset: 24, length: 8, name: 'motor_torque_nm' } : { offset: 16, length: 8, name: 'brake_pct' };
+  } else if (structId === 2 && rawBytes.length >= 40) {
+    defaultSlice = { offset: 16, length: 8, name: 'brake_pct' };
     layers.unshift({
       id: 'c11',
-      title: isMotor ? 'C11 Struct: aegis_motor_cmd_t (40B LE)' : 'C11 Struct: aegis_cmd_t (40B LE)',
+      title: 'C11 Struct: aegis_cmd_t (40B LE)',
       badge: '40 B',
       defaultOpen: true,
       fields: [
         { name: 'tick', cType: 'uint32_t', value: String(dv.getUint32(0, true)), offset: 0, length: 4 },
+        { name: 'aeb_active', cType: 'uint32_t', value: String(dv.getUint32(4, true)), offset: 4, length: 4 },
         { name: 'source_pid', cType: 'int32_t', value: String(dv.getInt32(8, true)), offset: 8, length: 4 },
-        { name: isMotor ? 'torque_cut' : 'aeb_active', cType: 'uint32_t', value: String(dv.getUint32(4, true)), offset: 4, length: 4 },
         { name: 'brake_pct', cType: 'double', value: `${dv.getFloat64(16, true).toFixed(1)}%`, offset: 16, length: 8 },
         { name: 'motor_torque_nm', cType: 'double', value: `${dv.getFloat64(24, true).toFixed(1)} N*m`, offset: 24, length: 8 },
         { name: 'steer_rad', cType: 'double', value: `${dv.getFloat64(32, true).toFixed(4)} rad`, offset: 32, length: 8 },
+      ],
+    });
+  } else if (structId === 3 && rawBytes.length >= 40) {
+    defaultSlice = { offset: 16, length: 8, name: 'torque_nm' };
+    layers.unshift({
+      id: 'c11',
+      title: 'C11 Struct: aegis_motor_cmd_t (40B LE)',
+      badge: '40 B',
+      defaultOpen: true,
+      fields: [
+        { name: 'tick', cType: 'uint32_t', value: String(dv.getUint32(0, true)), offset: 0, length: 4 },
+        { name: 'torque_cut', cType: 'uint32_t', value: String(dv.getUint32(4, true)), offset: 4, length: 4 },
+        { name: 'source_pid', cType: 'int32_t', value: String(dv.getInt32(8, true)), offset: 8, length: 4 },
+        { name: 'mode', cType: 'uint32_t', value: String(dv.getUint32(12, true)), offset: 12, length: 4 },
+        { name: 'torque_nm', cType: 'double', value: `${dv.getFloat64(16, true).toFixed(1)} N*m`, offset: 16, length: 8 },
+        { name: 'regen_pct', cType: 'double', value: `${dv.getFloat64(24, true).toFixed(1)}%`, offset: 24, length: 8 },
+        { name: 'target_speed_mps', cType: 'double', value: `${dv.getFloat64(32, true).toFixed(2)} m/s`, offset: 32, length: 8 },
       ],
     });
   } else if (structId === 4 && rawBytes.length >= 72) {

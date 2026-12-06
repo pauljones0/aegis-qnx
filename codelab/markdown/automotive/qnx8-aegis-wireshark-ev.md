@@ -7,7 +7,7 @@ platforms: Web
 published: 2026-12-05
 status: published
 authors: AegisQNX Authors
-feedback link: https://github.com/aegis-qnx/aegis-qnx/issues
+feedback link: https://github.com/pauljones0/aegis-qnx/issues
 
 ## Overview & ISO 26262 Freedom From Interference Goals
 Duration: 03:00

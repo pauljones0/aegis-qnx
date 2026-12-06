@@ -208,11 +208,30 @@ async function cmdConvert(positionals, flags) {
 
 async function cmdAttach(positionals, flags) {
   const targetArg = positionals[0] || '127.0.0.1:9101';
-  const [hostPart, portPart] = targetArg.split(':');
+  let hostPart = targetArg;
+  let portPart;
+  const ipv6Match = targetArg.match(/^\[([^\]]+)\](?::(\d+))?$/);
+  if (ipv6Match) {
+    hostPart = ipv6Match[1];
+    portPart = ipv6Match[2];
+  } else {
+    const colonIdx = targetArg.lastIndexOf(':');
+    if (colonIdx > -1 && targetArg.indexOf(':') === colonIdx) {
+      hostPart = targetArg.slice(0, colonIdx);
+      portPart = targetArg.slice(colonIdx + 1);
+    }
+  }
   const host = hostPart || '127.0.0.1';
   const mode = flags.mode || 'tcp_guardian';
   const defaultPort = mode === 'qconn' ? 8000 : mode === 'ssh' || mode === 'ssh_tracelogger' ? 22 : 9101;
   const port = Number(portPart ?? flags.port ?? defaultPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid port '${portPart ?? flags.port}': expected 1..65535.`);
+  }
+  const seconds = flags.seconds === undefined ? 2 : Number(flags.seconds);
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    throw new Error(`Invalid --seconds value '${flags.seconds}': expected a positive number.`);
+  }
 
   if (mode === 'qconn') {
     const qc = new QconnClient(host, port);
@@ -234,7 +253,7 @@ async function cmdAttach(positionals, flags) {
   try {
     const mappedMode = mode === 'ssh' ? 'ssh_tracelogger' : mode;
     await connector.connectTarget({ mode: mappedMode, host, port, user: flags.user || 'root' });
-    const parsed = await connector.pullLiveKev(Number(flags.seconds ?? 2));
+    const parsed = await connector.pullLiveKev(seconds);
     const matched = filterPackets(parsed.packets, flags.filter);
     if (flags.out) {
       const pcapBytes = encodePcapng(matched, { os: 'QNX 8.0.0 x86_64', app: `qnxshark attach ${host}:${port}` });
@@ -257,7 +276,7 @@ async function cmdAttach(positionals, flags) {
 
 async function cmdDiagnose(positionals, flags) {
   const filePath = positionals[0];
-  const maxEvents = Number(flags['max-events'] ?? 500000);
+  const maxEvents = parseNonNegIntFlag(flags['max-events'], 'max-events', 500000);
   const loaded = loadTracePackets(filePath, maxEvents);
   const report = runDiagnoseReport(filePath, loaded);
   if (flags.json) {

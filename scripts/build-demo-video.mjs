@@ -820,7 +820,7 @@ async function main() {
           card.innerHTML =
             '<div style="font:700 14px/1.2 JetBrains Mono,ui-monospace,monospace;letter-spacing:0.14em;color:#2dd4bf;text-transform:uppercase;margin-bottom:14px;">AEGISQNX · QNX 8.0 NEUTRINO MICROKERNEL DEBUGGER &amp; 5-ECU EV</div>' +
             '<h1 style="margin:0 0 16px;font-size:46px;letter-spacing:-0.02em;color:#ffffff;">Zero Fake Telemetry. Real C11 Isolation.</h1>' +
-            '<p style="margin:0 0 26px;font-size:20px;line-height:1.5;color:#cbd5e1;">Immutable secpol (id:e98c034c) · Zero-Copy 180-Ray SHM (ESRCH) · SCHED_SPORADIC (10 &rarr; 2) · Dual x86_64 + aarch64le · qnxshark CLI · Wireshark extcap &amp; qnx_ipc.lua · AI Forensics · Official QNX Codelab</p>' +
+            '<p style="margin:0 0 26px;font-size:20px;line-height:1.5;color:#cbd5e1;">Immutable secpol (id:e98c034c) · Zero-Copy 180-Ray SHM (ESRCH) · SCHED_SPORADIC (10 &rarr; 2) · Dual x86_64 + aarch64le · qnxshark CLI · Wireshark extcap &amp; qnx_ipc.lua · AI Forensics · QNX 8.0 Codelab</p>' +
             '<div style="display:inline-flex;gap:14px;font:600 14px/1.2 JetBrains Mono,ui-monospace,monospace;color:#2dd4bf;"><span>14 SHA-256 Artifacts Verified</span><span>·</span><span>Section 4.6(i) Compliant</span><span>·</span><span>MIT Open Source</span></div>';
           document.body.appendChild(card);
         })()`,

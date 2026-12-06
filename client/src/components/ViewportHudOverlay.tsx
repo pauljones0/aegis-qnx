@@ -36,7 +36,8 @@ export function ViewportHudOverlay({
   const monoDist = frame ? frame.mono_world.obstacle_dist_m.toFixed(1) : '62.0';
   const monoBrake = Math.round(frame?.mono.brake_pct ?? 0);
   const monoTorque = Math.round(frame?.mono.motor_torque_nm ?? 18);
-  const monoKw = (frame?.mono_world.power_kw ?? (monoTorque * (monoVel / 0.34) * 9.0) / 1000).toFixed(0);
+  const monoRawKw = frame?.mono_world.power_kw ?? (monoTorque * (monoVel / 0.34) * 9.0) / 1000;
+  const monoKw = String(Math.abs(monoRawKw) < 0.5 ? 0 : Math.round(monoRawKw));
   const monoCollided = Boolean(frame?.mono_world.collided);
   const monoStalled = frame?.mono.state === 'STALLED';
   const monoSurge = monoTorque >= 200;
@@ -69,7 +70,8 @@ export function ViewportHudOverlay({
   const qnxDist = qnxDistNum.toFixed(1);
   const qnxBrake = Math.round(frame?.qnx.brake_pct ?? 0);
   const qnxTorque = Math.round(frame?.qnx.motor?.torque_nm ?? 18);
-  const qnxKw = (frame?.qnx_world.power_kw ?? frame?.qnx.motor?.power_kw ?? 2.4).toFixed(0);
+  const qnxRawKw = frame?.qnx_world.power_kw ?? frame?.qnx.motor?.power_kw ?? 2.4;
+  const qnxKw = String(Math.abs(qnxRawKw) < 0.5 ? 0 : Math.round(qnxRawKw));
   const qnxStopped = Boolean(frame && qnxVel < 0.25 && !frame.qnx_world.collided);
   const brakeWatchdog = Boolean(frame?.qnx.watchdog_tripped);
   const motorWatchdog = Boolean(frame?.qnx.motor?.watchdog_tripped);

@@ -26,7 +26,7 @@ def load_spike_verify():
 
 
 def main() -> int:
-    node_bin = shutil.which("node") or "/home/paul/.local/share/mise/installs/node/latest/bin/node"
+    node_bin = shutil.which("node") or str(Path.home() / ".local/share/mise/installs/node/latest/bin/node")
     sv = load_spike_verify()
 
     print("[codelab-qa] 1/4 Verifying host SHA256SUMS & qnxshark CLI codelab steps...")

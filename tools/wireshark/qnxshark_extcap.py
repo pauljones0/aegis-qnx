@@ -21,7 +21,7 @@ DEFAULT_KEV = os.path.join(REPO_ROOT, "captures", "chaos_storm.kev")
 def find_node():
     for cand in [
         shutil.which("node"),
-        "/home/paul/.local/share/mise/installs/node/latest/bin/node",
+        os.path.expanduser("~/.local/share/mise/installs/node/latest/bin/node"),
         "/usr/local/bin/node",
         "/usr/bin/node",
     ]:
@@ -31,7 +31,7 @@ def find_node():
 
 
 def print_interfaces():
-    print("extcap {version=1.0.0}{help=https://github.com/aegis-qnx/aegis-qnx}")
+    print("extcap {version=1.0.0}{help=https://github.com/pauljones0/aegis-qnx}")
     print("interface {value=qnxshark}{display=QNX 8.0 Kernel & IPC Trace (AegisQNX)}")
 
 
@@ -86,6 +86,7 @@ def run_capture(args):
     assert proc.stdout is not None
     assert proc.stderr is not None
 
+    pipe_closed = False
     try:
         try:
             with open(args.fifo, "wb") as fifo_out:
@@ -96,7 +97,7 @@ def run_capture(args):
                     fifo_out.write(chunk)
                     fifo_out.flush()
         except BrokenPipeError:
-            pass
+            pipe_closed = True
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -108,6 +109,8 @@ def run_capture(args):
 
     stderr_txt = proc.stderr.read().decode("utf-8", errors="replace")
     rc = proc.returncode if proc.returncode is not None else proc.wait()
+    if pipe_closed and rc in (0, 1, -13, 141, -15, 143):
+        return
     if rc not in (0, None, -15, 143):
         sys.stderr.write(stderr_txt or f"qnxshark exited with status {rc}\n")
         sys.exit(rc)

@@ -230,7 +230,7 @@ export function decodeWireTapPayload(
     const tick = dv.getUint32(0, true);
     const hazard = dv.getUint32(4, true);
     const trackCount = dv.getUint32(8, true);
-    const targetLane = dv.getUint32(12, true);
+    const targetLane = dv.getInt32(12, true);
     const egoSpeed = dv.getFloat64(16, true);
     const obsDist = dv.getFloat64(24, true);
     const obsRel = dv.getFloat64(32, true);
@@ -397,7 +397,7 @@ export function serializeAegisScan(params: {
   dv.setUint32(0, params.tick >>> 0, true);
   dv.setUint32(4, params.hazardActive >>> 0, true);
   dv.setUint32(8, trackCount >>> 0, true);
-  dv.setUint32(12, targetLane >>> 0, true);
+  dv.setInt32(12, targetLane | 0, true);
   dv.setFloat64(16, params.egoSpeedMps, true);
   dv.setFloat64(24, params.obstacleDistM, true);
   dv.setFloat64(32, params.obstacleRelMps, true);
@@ -412,7 +412,7 @@ export function serializeAegisScan(params: {
       { name: 'tick', cType: 'uint32_t', value: String(params.tick), offset: 0, length: 4 },
       { name: 'hazard_active', cType: 'uint32_t', value: `${params.hazardActive} (${params.hazardActive ? 'HAZARD' : 'CLEAR'})`, offset: 4, length: 4 },
       { name: 'track_count', cType: 'uint32_t', value: `${trackCount} objects`, offset: 8, length: 4 },
-      { name: 'target_lane', cType: 'uint32_t', value: String(targetLane), offset: 12, length: 4 },
+      { name: 'target_lane', cType: 'int32_t', value: String(targetLane), offset: 12, length: 4 },
       { name: 'ego_speed_mps', cType: 'double', value: `${params.egoSpeedMps.toFixed(3)} m/s`, offset: 16, length: 8 },
       { name: 'obstacle_dist_m', cType: 'double', value: `${params.obstacleDistM.toFixed(3)} m`, offset: 24, length: 8 },
       { name: 'obstacle_rel_mps', cType: 'double', value: `${params.obstacleRelMps.toFixed(3)} m/s`, offset: 32, length: 8 },
@@ -1584,7 +1584,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       f.qnx.rogue_blocks !== prev?.qnx.rogue_blocks ||
       motorState.rogue_blocks !== prev?.qnx.motor?.rogue_blocks;
 
-    if (motor.alive && emitStatus && !capturedWireOps.has('DCMD_AEGIS_WAIT_MOTOR_STATUS')) {
+    if (motor.alive && emitStatus && !capturedWireOps.has('DCMD_AEGIS_WAIT_MOTOR_STATUS') && !capturedWireOps.has('DCMD_AEGIS_WAIT_MOTOR')) {
       const mstat = serializeMotorStatus({
         currentTick: f.tick,
         lastCmdTick: f.qnx.last_cmd_tick,
@@ -1699,7 +1699,7 @@ export function fuseKernelAndWireTraces(
   kevPackets: QnxTracePacket[],
 ): QnxTracePacket[] {
   if (kevPackets.length === 0) return wirePackets;
-  const maxWireTick = wirePackets.reduce((m, p) => Math.max(m, p.tick), 75);
+  const maxWireTick = wirePackets.reduce((m, p) => Math.max(m, p.tick), wirePackets[0]?.tick ?? 1);
   const minWireTick = wirePackets.reduce((m, p) => Math.min(m, p.tick), maxWireTick);
   const wireStartUs = wirePackets[0]?.tUs ?? 0;
   const wireEndUs = wirePackets[wirePackets.length - 1]?.tUs ?? Math.max(1000, maxWireTick * 50000);
@@ -1749,9 +1749,10 @@ export function fuseKernelAndWireTraces(
 
     const relKevRatio = ((kp.tUs ?? 0) - (kevPackets[0]?.tUs ?? 0)) / kevSpanUs;
     const isCorrMarker = kp.op === 'AEGIS_WIRE_TAP_CORR' && kp.rawBytes.length >= 12;
-    const mappedTick = isCorrMarker
+    const rawMappedTick = isCorrMarker
       ? new DataView(kp.rawBytes.buffer, kp.rawBytes.byteOffset, kp.rawBytes.byteLength).getUint32(8, true) || kp.tick
-      : Math.max(minWireTick, Math.min(maxWireTick, Math.round(minWireTick + relKevRatio * Math.max(1, maxWireTick - minWireTick))));
+      : Math.round(minWireTick + relKevRatio * Math.max(0, maxWireTick - minWireTick));
+    const mappedTick = Math.max(minWireTick, Math.min(maxWireTick, rawMappedTick));
     const mappedUs =
       isCorrMarker && tickStartUs.has(mappedTick)
         ? tickStartUs.get(mappedTick)! + 5

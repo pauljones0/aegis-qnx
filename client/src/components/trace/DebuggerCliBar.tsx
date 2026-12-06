@@ -60,9 +60,10 @@ function parseQnxCommand(
               : 'lidar';
 
   if (low.startsWith('segv') || low.includes('sigsegv')) {
-    const proc = low.includes('planner') || (!low.includes('lidar') && !low.includes('motor') && !low.includes('brake'))
-      ? 'planner'
-      : resolveProc();
+    const proc =
+      low.includes('planner') || (!low.includes('lidar') && !low.includes('motor') && !low.includes('brake') && !low.includes('mono'))
+        ? 'planner'
+        : resolveProc();
     return {
       kind: 'inject',
       spec: { action: 'segv', proc, signal: 11, summary: `CLI: SIGSEGV aegis-${proc}` },
@@ -155,7 +156,7 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
 
     try {
       const reply = await onExecuteCommand(parsed.spec);
-      setStatusTone('ok');
+      setStatusTone(/\b(EINVAL|Error|Unknown)\b/i.test(reply) ? 'err' : 'ok');
       setStatusMsg(reply);
     } catch (err) {
       setStatusTone('err');
@@ -175,9 +176,9 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
       const next = Math.min(history.length - 1, histIdx + 1);
       setHistIdx(next);
       setInput(history[next] ?? '');
-    } else if (e.key === 'ArrowDown') {
+    } else if (e.key === 'ArrowDown' && histIdx >= 0) {
       e.preventDefault();
-      if (histIdx <= 0) {
+      if (histIdx === 0) {
         setHistIdx(-1);
         setInput('');
       } else {

@@ -6,6 +6,8 @@
 
 `QNX SDP 8.0.0 x86-64 + aarch64le` · `C11 (qcc -Werror)` · `Immutable secpol (id:e98c034c)` · `Native .kev & .pcapng` · `Wireshark extcap + qnx_ipc.lua` · `qnxshark CLI` · `AI Kernel Forensics` · `MIT License`
 
+**[Launch Live Web Cockpit (GitHub Pages)](https://pauljones0.github.io/aegis-qnx/)** · **[Interactive QNX 8.0 Codelab](https://pauljones0.github.io/aegis-qnx/codelab/)** · **[Devpost Architecture & Evidence](./DEVPOST_SUBMISSION.md)**
+
 <br /><br />
 
 <img src="./assets/hero-chaos-storm.png" width="100%" alt="AegisQNX docked QNX 8.0 Kernel Trace Debugger and split 3D autonomous EV vector cockpit contrasting Monolithic collision vs QNX Microkernel safe stop" />

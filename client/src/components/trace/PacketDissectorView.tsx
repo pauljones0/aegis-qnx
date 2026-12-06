@@ -35,6 +35,7 @@ interface PacketDissectorViewProps {
   followPlayhead: boolean;
   filterExpr: string;
   traceSource?: string;
+  traceEpoch?: number;
   draggingFault?: FaultChipId | null;
   onSelectPacket: (pkt: QnxTracePacket) => void;
   onFollowPlayheadChange: (follow: boolean) => void;
@@ -77,6 +78,7 @@ export function PacketDissectorView({
   followPlayhead,
   filterExpr,
   traceSource,
+  traceEpoch = 0,
   draggingFault,
   onSelectPacket,
   onFollowPlayheadChange,
@@ -158,19 +160,13 @@ export function PacketDissectorView({
 
   const diffRows = useMemo(() => {
     if (!diffBasePkt || !diffTargetPkt) return [];
-    const normLayer = (title: string, id: string) =>
-      `${id}:${title
-        .replace(/\bFrame #\d+\b/gi, 'Frame')
-        .replace(/\s*\(Frame #\d+\)/gi, '')
-        .replace(/\s*\[Verified Guest Wire Tap\]/gi, '')
-        .replace(/\s*\(\d+B\s*LE.*\)/gi, '')}`;
     const aFields = new Map<string, string>();
     for (const l of diffBasePkt.layers) {
-      for (const f of l.fields) aFields.set(`${normLayer(l.title, l.id)}:${f.name}`, f.value);
+      for (const f of l.fields) aFields.set(`${l.id}:${f.name}`, f.value);
     }
     const bFields = new Map<string, string>();
     for (const l of diffTargetPkt.layers) {
-      for (const f of l.fields) bFields.set(`${normLayer(l.title, l.id)}:${f.name}`, f.value);
+      for (const f of l.fields) bFields.set(`${l.id}:${f.name}`, f.value);
     }
     const keys = Array.from(new Set([...aFields.keys(), ...bFields.keys()]));
     return keys.map((k) => {
@@ -195,7 +191,7 @@ export function PacketDissectorView({
         case 'delta':
           return ((a.deltaUs ?? 0) - (b.deltaUs ?? 0)) * dir;
         case 'time':
-          return (a.tSec - b.tSec) * dir;
+          return ((a.tUs ?? a.tSec * 1_000_000) - (b.tUs ?? b.tSec * 1_000_000) || (a.no - b.no)) * dir;
         case 'src':
           return cmpStr(a.src, b.src) * dir;
         case 'proto':
@@ -301,14 +297,13 @@ export function PacketDissectorView({
     setActiveSlice(pkt.defaultSlice ?? null);
   }, [selectedPacket?.no]);
 
-  // Clear stale Diff & Stream ONLY when trace source/origin changes (NOT on every 85ms sandbox frame append)
-  const traceIdentity = `${traceSource ?? 'live_ipc'}:${packets[0]?.op ?? ''}:${packets[0]?.tUs ?? 0}:${packets[0]?.src ?? ''}`;
+  // Clear stale Diff & Stream ONLY when trace epoch changes (scenario/source/reset/upload, NOT sandbox tick append)
   useEffect(() => {
     setDiffBasePkt(null);
     setDiffTargetPkt(null);
     setStreamCenterPkt(null);
     setActiveSlice(selectedPktRef.current?.defaultSlice ?? null);
-  }, [traceIdentity]);
+  }, [traceEpoch, traceSource]);
 
   // Global Ctrl+F / Cmd+F focuses display filter even when 3D canvas had focus
   useEffect(() => {
@@ -374,11 +369,26 @@ export function PacketDissectorView({
     const tgt: 'motor' | 'brake' =
       ev?.target ?? (pkt?.dst.includes('motor') || pkt?.op.includes('TORQUE') ? 'motor' : 'brake');
     const uid = ev?.uid ?? (pkt ? pkt.srcUid : 200);
-    const t = pkt?.tick ?? 22;
-    const spid = pkt?.srcPid && pkt.srcPid > 0 ? pkt.srcPid : uid === 200 ? 1036311 : 1036310;
-    const bPct = ev?.brakePct ?? (tgt === 'brake' ? 0 : 90);
-    const tNm = ev?.torqueNm ?? (tgt === 'motor' ? 350 : 0);
-    const aeb = ev?.aebActive ?? ev?.torqueCut ?? 0;
+    let t = pkt?.tick ?? 22;
+    let spid = pkt?.srcPid && pkt.srcPid > 0 ? pkt.srcPid : uid === 200 ? 1036311 : 1036310;
+    let bPct = ev?.brakePct ?? (tgt === 'brake' ? 0 : 90);
+    let tNm = ev?.torqueNm ?? (tgt === 'motor' ? 350 : 0);
+    let aeb = ev?.aebActive ?? ev?.torqueCut ?? 0;
+
+    if (!ev && pkt?.rawBytes && pkt.rawBytes.length >= 40) {
+      const dv = new DataView(pkt.rawBytes.buffer, pkt.rawBytes.byteOffset, pkt.rawBytes.byteLength);
+      const rawTick = dv.getUint32(0, true);
+      if (rawTick > 0) t = rawTick;
+      aeb = dv.getUint32(4, true) ? 1 : 0;
+      const rawPid = dv.getInt32(8, true);
+      if (rawPid > 0) spid = rawPid;
+      const val16 = dv.getFloat64(16, true);
+      if (Number.isFinite(val16)) {
+        if (tgt === 'motor') tNm = Number(val16.toFixed(1));
+        else bPct = Number(val16.toFixed(1));
+      }
+    }
+
     setCraftTarget(tgt);
     setCraftUid(uid);
     setCraftTick(t);
@@ -470,10 +480,12 @@ export function PacketDissectorView({
     const curIdx = selectedIndex >= 0 ? selectedIndex : 0;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      e.stopPropagation();
       const next = sortedPackets[Math.min(sortedPackets.length - 1, curIdx + 1)];
       if (next) onSelectPacket(next);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      e.stopPropagation();
       const prev = sortedPackets[Math.max(0, curIdx - 1)];
       if (prev) onSelectPacket(prev);
     }
@@ -521,6 +533,11 @@ export function PacketDissectorView({
       setCraftError('Invalid hex characters — use hexadecimal digits 0-9, a-f only');
       return;
     }
+    const clean = nextHex.replace(/[^0-9a-fA-F]/g, '');
+    if (clean.length !== 80) {
+      setCraftError(`Hex payload must be exactly 40 bytes (80 hex chars; got ${clean.length} chars / ${Math.floor(clean.length / 2)}B)`);
+      return;
+    }
     const bytes = hexStringToBytes(nextHex);
     if (bytes.length !== 40) {
       setCraftError(`Hex payload must be exactly 40 bytes (80 hex chars; got ${bytes.length}B)`);
@@ -541,9 +558,10 @@ export function PacketDissectorView({
   const handleInjectCrafted = async () => {
     if (!onInjectCommand) return;
     if (craftError) return;
+    const cleanHex = craftHex.replace(/[^0-9a-fA-F]/g, '');
     const parsedBytes = craftHex ? hexStringToBytes(craftHex) : new Uint8Array(0);
-    if (craftHex && parsedBytes.length !== 40) {
-      setCraftError(`Cannot inject: need exact 40B struct payload (currently ${parsedBytes.length}B)`);
+    if (craftHex && (cleanHex.length !== 80 || parsedBytes.length !== 40)) {
+      setCraftError(`Cannot inject: need exact 40B struct payload (currently ${cleanHex.length} hex chars / ${parsedBytes.length}B)`);
       return;
     }
     const defaultHex =
@@ -1124,7 +1142,7 @@ export function PacketDissectorView({
           <div className="ws-hex-pane" aria-label="Hexadecimal byte inspector">
             <div className="ws-subpane-head">
               <span>{selectedPacket?.abiLabel ?? 'Packet Bytes'}</span>
-              {activeSlice && (
+              {activeSlice && activeSlice.length > 0 && (
                 <span className="ws-slice-badge mono">
                   {activeSlice.name} [0x{activeSlice.offset.toString(16).padStart(2, '0')}..0x{(activeSlice.offset + activeSlice.length - 1).toString(16).padStart(2, '0')}]
                 </span>
@@ -1358,7 +1376,7 @@ export function PacketDissectorView({
                     <td>{diffBasePkt.errCode}</td>
                     <td>{diffTargetPkt.errCode}</td>
                   </tr>
-                  <tr className={diffBasePkt.srcUid !== diffTargetPkt.srcUid ? 'diff-changed' : ''}>
+                  <tr className={diffBasePkt.srcUid !== diffTargetPkt.srcUid || diffBasePkt.srcPrio !== diffTargetPkt.srcPrio ? 'diff-changed' : ''}>
                     <td>caller uid / prio</td>
                     <td>u{diffBasePkt.srcUid} p{diffBasePkt.srcPrio}</td>
                     <td>u{diffTargetPkt.srcUid} p{diffTargetPkt.srcPrio}</td>
@@ -1412,7 +1430,9 @@ export function PacketDissectorView({
                     const txt = streamPackets
                       .map((p) => `#${p.no} T${p.tick} ${p.src} -> ${p.dst} [${p.op}] ${p.errCode} | ${p.info}`)
                       .join('\n');
-                    void copyTextSafe(txt).then(() => setStreamCopied(true));
+                    void copyTextSafe(txt).then((ok) => {
+                      if (ok) setStreamCopied(true);
+                    });
                   }}
                 >
                   <Copy size={12} />

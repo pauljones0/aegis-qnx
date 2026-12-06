@@ -200,13 +200,16 @@ function makeComparisonPredicate(field, op, rhsRaw) {
   if (field === 'proto' && op === '!=') return (p) => p.proto !== rhsUpper;
   if ((field === 'err' || field === 'status') && op === '==') return (p) => String(p.errCode ?? '').toUpperCase() === rhsUpper;
   if ((field === 'err' || field === 'status') && op === '!=') return (p) => String(p.errCode ?? '').toUpperCase() !== rhsUpper;
-  if (field === 'arch' && op === '==') return (p) => p.arch === rhsLower;
+  if (field === 'arch' && op === '==') return (p) => (p.arch ?? 'qnx') === rhsLower;
+  if (field === 'arch' && op === '!=') return (p) => (p.arch ?? 'qnx') !== rhsLower;
+  if (field === 'ability' && op === '==') return (p) => String(p.abilityName ?? '').toLowerCase() === rhsLower;
+  if (field === 'ability' && op === '!=') return (p) => String(p.abilityName ?? '').toLowerCase() !== rhsLower;
   if (field === 'source' && op === '==') return (p) => resolvePacketSource(p) === rhsLower;
   if (field === 'source' && op === '!=') return (p) => resolvePacketSource(p) !== rhsLower;
-  if (field === 'uid' && op === '==') return (p) => p.srcUid === rhsNum;
-  if (field === 'tick' && op === '==') return (p) => p.tick === rhsNum;
-  if (field === 'tick' && op === '>=') return (p) => p.tick >= rhsNum;
-  if (field === 'tick' && op === '<=') return (p) => p.tick <= rhsNum;
+  if (field === 'uid' && op === '==') return (p) => (p.srcUid ?? 0) === rhsNum;
+  if (field === 'tick' && op === '==') return (p) => (p.tick ?? 0) === rhsNum;
+  if (field === 'tick' && op === '>=') return (p) => (p.tick ?? 0) >= rhsNum;
+  if (field === 'tick' && op === '<=') return (p) => (p.tick ?? 0) <= rhsNum;
 
   return (p) => evalComparison(p, field, op, rhsLower, rhsNum);
 }
@@ -396,10 +399,10 @@ export function getFilterCompletions(expr, packets = [], limit = 9) {
   const activeStart = clauseStart + leadSpaces;
 
   // 1. Completing "field op value_prefix"
-  const valMatch = tail.match(/^([a-zA-Z_]+)\s*(==|!=|>=|<=|>|<|contains|~)\s*("[^"]*"|[^\s]*)$/);
+  const valMatch = tail.match(/^([a-zA-Z_]+)\s*(==|!=|>=|<=|>|<|contains|~)\s*("[^"]*"?|'[^']*'?|[^\s]*)$/);
   if (valMatch) {
     const field = valMatch[1].toLowerCase();
-    const partialVal = valMatch[3].replace(/^["']/, '').toLowerCase();
+    const partialVal = valMatch[3].replace(/^["']|["']$/g, '').toLowerCase();
     const spec = FILTER_FIELD_SPECS.find((s) => s.name === field);
     if (!spec) return [];
 

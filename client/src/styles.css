@@ -3243,15 +3243,20 @@ body,
 }
 
 .ws-chart-yaxis {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 6px 0;
+  position: relative;
   font-size: 9.5px;
   color: var(--ink-muted);
   text-align: right;
   flex-shrink: 0;
-  min-width: 44px;
+  min-width: 46px;
+}
+
+.ws-chart-yaxis > span {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .ws-subpane-caption {
@@ -3866,4 +3871,9 @@ body,
 .copilot-patch-pre {
   margin: 0;
   font-size: 10.5px;
+}
+
+[data-theme='light'] .ws-tray-ignite,
+[data-theme='light'] .ws-inject-btn {
+  color: #ffffff;
 }

@@ -1,14 +1,14 @@
 # AGENTS.md — AegisQNX Engineering & Anti-Facade Rules
 
 ## Project Overview
-AegisQNX (`/home/paul/.t3/scratch/2026-11-28-role-mission-you-are-my-f69945f6/aegis-qnx`) is an attachable **QNX 8.0 Microkernel IPC & Kernel-Trace Debugger ("Wireshark for QNX 8.0")** paired with a **Live 2D/3D 5-ECU Autonomous EV Simulation** (`aegis-brake`, `aegis-motor`, `aegis-lidar`, `aegis-planner`, `aegis-infotainment`, supervised by `aegis-guardian`, contrasted against monolithic `aegis-mono`).
+AegisQNX (`./`) is an attachable **QNX 8.0 Microkernel IPC & Kernel-Trace Debugger ("Wireshark for QNX 8.0")** paired with a **Live 2D/3D 5-ECU Autonomous EV Simulation** (`aegis-brake`, `aegis-motor`, `aegis-lidar`, `aegis-planner`, `aegis-infotainment`, supervised by `aegis-guardian`, contrasted against monolithic `aegis-mono`).
 
 ## Toolchain & Paths
 - **QNX SDP 8.0:** `source "$HOME/qnx800/qnxsdp-env.sh"`
   - Verified host compilers: `qcc -Vgcc_ntox86_64` (QEMU) and `qcc -Vgcc_ntoaarch64le` (Raspberry Pi 5)
   - Policy tools: `secpolcompile`, `mkqnximage --secpol=secure`, `traceprinter`
   - Verified host environment findings: `sched_aps` / `sys/sched_aps.h` are absent from the free QNX Everywhere SDP 8.0 installation; CPU policing uses native POSIX/QNX **`SCHED_SPORADIC`** + `_NTO_CHF_FIXED_PRIORITY`. Never claim `sched_aps` is active.
-- **Node & Python:** `/home/paul/.local/share/mise/installs/node/latest/bin/{node,npm,npx}` and `/usr/bin/python3`
+- **Node & Python:** `node`, `npm`, `npx` (Node >= 20) and `python3`
 - **Chromium SwiftShader Flags:** `--headless=new --no-sandbox --use-gl=angle --use-angle=swiftshader --enable-webgl --ignore-gpu-blocklist`
 
 ## Repository Map

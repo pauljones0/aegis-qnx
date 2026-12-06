@@ -52,6 +52,7 @@ interface QnxKernelTraceWorkbenchProps {
   traceSource: 'fused' | 'live_ipc' | 'raw_kev' | 'uploaded_trace';
   traceSourceLabel: string;
   traceLoading: boolean;
+  traceEpoch?: number;
   brushedRange?: [number, number] | null;
   onStartSplitterDrag?: (clientY: number) => void;
   onBrushTickRange?: (range: [number, number] | null) => void;
@@ -98,6 +99,7 @@ export function QnxKernelTraceWorkbench({
   traceSource,
   traceSourceLabel,
   traceLoading,
+  traceEpoch = 0,
   brushedRange,
   onStartSplitterDrag,
   onBrushTickRange,
@@ -322,6 +324,7 @@ export function QnxKernelTraceWorkbench({
             followPlayhead={followPlayhead}
             filterExpr={filterExpr}
             traceSource={traceSource}
+            traceEpoch={traceEpoch}
             draggingFault={draggingFault}
             onSelectPacket={(pkt) => {
               onSelectPacket(pkt);
@@ -379,6 +382,7 @@ export function QnxKernelTraceWorkbench({
             packets={packets}
             scenario={scenario}
             traceSourceLabel={traceSourceLabel}
+            traceEpoch={traceEpoch}
             onJumpToPacketNo={(packetNo) => {
               const found = packets.find((p) => p.no === packetNo);
               if (found) {

@@ -390,8 +390,10 @@ async function readBodyBuffer(req, limitBytes = UPLOAD_LIMIT_BYTES) {
     req.on('data', (chunk) => {
       total += chunk.length;
       if (total > limitBytes) {
-        reject(new Error(`Payload exceeds ${limitBytes} bytes`));
-        req.destroy();
+        const err = new Error(`Payload exceeds ${limitBytes} bytes`);
+        err.statusCode = 413;
+        reject(err);
+        req.pause();
         return;
       }
       chunks.push(chunk);
@@ -417,7 +419,14 @@ function sendJson(res, status, payload) {
 }
 
 async function serveStatic(reqPath, res) {
-  const safePath = decodeURIComponent(reqPath.split('?')[0]);
+  let safePath;
+  try {
+    safePath = decodeURIComponent(reqPath.split('?')[0]);
+  } catch {
+    res.writeHead(400);
+    res.end('Bad Request');
+    return;
+  }
   let filePath = path.join(DIST_DIR, safePath === '/' ? 'index.html' : safePath);
   if (!filePath.startsWith(DIST_DIR + path.sep) && filePath !== DIST_DIR) {
     res.writeHead(403);
@@ -450,10 +459,9 @@ async function main() {
   const connector = new QnxTargetConnector({ rootDir: ROOT, qnxPort: opts.qnxPort });
 
   const server = http.createServer(async (req, res) => {
-    const reqUrl = new URL(req.url ?? '/', `http://127.0.0.1:${opts.port}`);
-    const pathname = reqUrl.pathname;
-
     try {
+      const reqUrl = new URL(req.url ?? '/', `http://127.0.0.1:${opts.port}`);
+      const pathname = reqUrl.pathname;
       if (req.method === 'GET' && pathname === '/api/health') {
         await connector.canReachGuardian();
         sendJson(res, 200, connector.status());
@@ -657,11 +665,15 @@ async function main() {
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      if (!res.headersSent && !res.writableEnded) {
+        const statusCode =
+          err && typeof err === 'object' && 'statusCode' in err ? Number(err.statusCode) || 500 : 500;
+        sendJson(res, statusCode, { error: err instanceof Error ? err.message : String(err) });
+      }
     }
   });
 
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 2 * 1024 * 1024 });
 
   wss.on('connection', (ws) => {
     let activeRun = null;
@@ -752,7 +764,7 @@ async function main() {
               if (!world.hazard && act.autoHazard !== false) {
                 triggerCutInHazard(world, 38.0, 4.0);
               }
-              await connector.guardian.request({ type: 'inject', ...act.payload }, (m) => m.ack === 'inject', 8000);
+              await connector.guardian.request({ ...act.payload, type: 'inject' }, (m) => m.ack === 'inject', 8000);
               world.faultInjected = true;
               faultsRun += 1;
             }
@@ -775,8 +787,8 @@ async function main() {
               lane_offset: round3(world.qnx.laneX ?? laneOff),
               adj_left: world.adjLeftDistM ?? 95.0,
               adj_right: world.adjRightDistM ?? 95.0,
-              target_lane: world.qnx.targetLane ?? 0,
-              hazard: world.hazard,
+              target_lane: (world.qnx.targetLaneX ?? 0) < -1.5 ? 1 : (world.qnx.targetLaneX ?? 0) > 1.5 ? 3 : 0,
+              hazard: world.hazard || (world.roadHazards?.length ?? 0) > 0,
             },
             (m) => typeof m.tick === 'number' && m.tick === tick,
             8000,
@@ -804,6 +816,8 @@ async function main() {
             {
               evasiveEnabled: runToken.evasiveEnabled,
               manualInput: runToken.manualDrive,
+              qnxMotorAlive: qnxState.procs?.motor?.alive !== false,
+              qnxWatchdogTripped: Boolean(qnxState.watchdog_tripped || qnxState.motor?.watchdog_tripped),
             },
           );
           world.adjLeftDistM = envInfo.adjLeftDistM;
@@ -902,6 +916,7 @@ async function main() {
       } catch {
         return;
       }
+      if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'start') {
         void runLiveSession({
           scenario: msg.scenario ?? 'chaos_storm',
@@ -956,6 +971,7 @@ async function main() {
       }
     });
 
+    ws.on('error', stopActiveRun);
     ws.on('close', stopActiveRun);
   });
 

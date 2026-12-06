@@ -208,7 +208,7 @@ function buildCodelabHtml() {
 </head>
 <body>
   <header>
-    <div class="brand">QNX 8.0 Official Codelab · AegisQNX</div>
+    <div class="brand">QNX 8.0 Codelab · AegisQNX</div>
     <a class="pill" href="../index.html">Launch Live 3D Cockpit →</a>
   </header>
   <div class="layout">

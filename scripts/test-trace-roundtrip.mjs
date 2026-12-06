@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseKev, parseTraceprinterOutput } from '../shared/kevParser.mjs';
 import { decodePcapng, encodePcapng } from '../shared/pcapngCodec.mjs';
+import { compileDisplayFilter } from '../shared/qnxFilterCore.mjs';
 import {
   clearRoadHazards,
   computeMotorMetrics,
@@ -148,7 +149,99 @@ function testVehiclePhysics() {
   assert.ok(Math.abs(world2d.qnx.laneX) > 1.8, `Expected QNX 2D evasive swerve, got laneX=${world2d.qnx.laneX}`);
   clearRoadHazards(world2d);
   assert.equal(world2d.roadHazards.length, 0);
+
+  // High-speed road-hazard swept collision (no tunneling at 45 m/s) + NaN manual input guard
+  const fastWorld = createHighwayWorld(42);
+  fastWorld.vehicles = [];
+  fastWorld.mono.speedMps = 45;
+  placeRoadHazard(fastWorld, { laneX: 0, distM: 12, kind: 'cone' });
+  fastWorld.mono.posM = fastWorld.roadHazards[0].monoWorldZ - 0.1;
+  stepHighwayWorld(
+    fastWorld,
+    { torqueNm: 0, brakePct: 0, alive: true },
+    { torqueNm: 0, brakePct: 0, alive: true },
+    0.05,
+    { manualInput: { active: true, throttle: Number.NaN, brake: Number.POSITIVE_INFINITY, steer: Number.NaN } },
+  );
+  assert.equal(fastWorld.mono.collided, true, 'High-speed vehicle must not tunnel past close road hazard');
+  assert.equal(Number.isFinite(fastWorld.qnx.speedMps), true, 'NaN manual input must never poison speedMps');
+  assert.equal(Number.isFinite(fastWorld.qnx.laneX), true, 'NaN manual input must never poison laneX');
+  assert.equal(Number.isFinite(fastWorld.qnx.yawRad), true, 'NaN manual input must never poison yawRad');
+
   console.log(`[PASS] shared/vehiclePhysics.mjs 1D + 2D verified (swerve laneX=${world2d.qnx.laneX})`);
+}
+
+function testCodecAndFilterRegressions() {
+  // 1. aegis_motor_cmd_t (structId === 3, 40B) PCAPNG round-trip offsets & field labels
+  const mBuf = new ArrayBuffer(40);
+  const mDv = new DataView(mBuf);
+  mDv.setUint32(0, 22, true);
+  mDv.setUint32(4, 1, true);
+  mDv.setInt32(8, 552982, true);
+  mDv.setUint32(12, 2, true);
+  mDv.setFloat64(16, 350.0, true);
+  mDv.setFloat64(24, 15.0, true);
+  mDv.setFloat64(32, 25.8, true);
+  const motorPcap = encodePcapng(
+    [
+      {
+        no: 1,
+        tick: 22,
+        tUs: 1100000,
+        proto: 'ABILITY',
+        severity: 'crit',
+        src: 'aegis-infotainment',
+        dst: '/dev/aegis/motor',
+        op: 'DCMD_AEGIS_SET_TORQUE',
+        dcmd: 0x400405,
+        errCode: 'EPERM',
+        rawBytes: new Uint8Array(mBuf),
+      },
+    ],
+    { os: 'QNX 8.0.0 x86_64', app: 'RegressionCheck' },
+  );
+  const motorDec = decodePcapng(motorPcap).packets[0];
+  assert.equal(motorDec.defaultSlice.name, 'torque_nm');
+  assert.equal(motorDec.defaultSlice.offset, 16);
+  const fMap = new Map(motorDec.layers[0].fields.map((f) => [f.name, f.value]));
+  assert.equal(fMap.get('torque_nm'), '350.0 N*m');
+  assert.equal(fMap.get('regen_pct'), '15.0%');
+  assert.equal(fMap.get('target_speed_mps'), '25.80 m/s');
+
+  // 2. NaN timestamp in encodePcapng & blockLen check in decodePcapng
+  const nanPcap = encodePcapng([{ no: 1, tick: 1, tUs: Number.NaN, op: 'TEST', rawBytes: new Uint8Array(8) }]);
+  assert.equal(decodePcapng(nanPcap).packets.length, 1);
+
+  const hdr = decodePcapng(motorPcap).packets.length;
+  assert.equal(hdr, 1);
+  // Build SHB(28B) + truncated 16B EPB + 32B trailing bytes -> must decode 0 packets cleanly
+  const badPcap = new Uint8Array(28 + 16 + 32);
+  const badDv = new DataView(badPcap.buffer);
+  badDv.setUint32(0, 0x0a0d0d0a, true);
+  badDv.setUint32(4, 28, true);
+  badDv.setUint32(8, 0x1a2b3c4d, true);
+  badDv.setUint16(12, 1, true);
+  badDv.setUint32(24, 28, true);
+  badDv.setUint32(28, 0x00000006, true);
+  badDv.setUint32(32, 16, true);
+  badDv.setUint32(40, 16, true);
+  assert.equal(decodePcapng(badPcap).packets.length, 0);
+
+  // 3. Negative SYSPAGE_LEN .kev header must not throw RangeError + traceprinter 2-part time
+  const badKevText = 'TRACE_HEADER_BEGIN::TRACE_SYSPAGE_LEN::-99999TRACE_CYCLES_PER_SEC::-5TRACE_HEADER_END::';
+  const badKev = parseKev(new TextEncoder().encode(badKevText), { sourceFile: 'bad.kev' });
+  assert.equal(badKev.packets.length, 0);
+  const tp2 = parseTraceprinterOutput('t:2.500us CPU:0 KER_CALL:NOP/00');
+  assert.equal(tp2.events[0].tUs, 2500);
+
+  // 4. Filter ability == "..." & arch == qnx default normalization
+  const fAbil = compileDisplayFilter('ability == "aegis/motor_write"');
+  assert.equal(fAbil.valid, true);
+  assert.equal(fAbil.predicate({ abilityName: 'aegis/motor_write', abilityMask: 'R-LI' }), true);
+  assert.equal(fAbil.predicate({ abilityName: 'aegis/brake_write', abilityMask: 'R-LI' }), false);
+  const fArch = compileDisplayFilter('arch == qnx');
+  assert.equal(fArch.predicate({}), true);
+  console.log('[PASS] Codec, PCAPNG structId=3, Filter ability==, & malformed input guards verified');
 }
 
 function main() {
@@ -156,6 +249,7 @@ function main() {
     testKevAndPcapng(sc);
   }
   testVehiclePhysics();
+  testCodecAndFilterRegressions();
   console.log('ALL TRACE ROUND-TRIP & PHYSICS TESTS PASSED!');
 }
 

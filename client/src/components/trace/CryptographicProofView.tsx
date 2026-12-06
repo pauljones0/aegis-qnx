@@ -347,7 +347,7 @@ export function CryptographicProofView({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".kev,.pcapng,.pcap"
+              accept=".kev,.pcapng"
               style={{ display: 'none' }}
               onChange={(e) => {
                 void handleFiles(e.target.files);

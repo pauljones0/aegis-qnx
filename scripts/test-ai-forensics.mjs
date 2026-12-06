@@ -93,6 +93,9 @@ async function main() {
   assert.ok(directSporadic.filter.includes('SCHED') && directSporadic.matchedCount > 0, `Underscore + OR regression: ${directSporadic.filter}`);
   const directSources = compileNaturalLanguageToFilter('Show wire taps and .kev events at tick 22', chaosPkts);
   assert.ok(directSources.filter.includes('source == wire || source == kev') && directSources.matchedCount > 0, `Disjoint source OR regression: ${directSources.filter}`);
+  const motorEperm = compileNaturalLanguageToFilter('Show EPERM on motor', chaosPkts);
+  assert.ok(motorEperm.filter.includes('&& (dst contains motor || src contains motor)'), `Subsystem AND regression: ${motorEperm.filter}`);
+  assert.ok(motorEperm.matchedCount > 0 && motorEperm.matchedCount < 100, `Expected narrow motor EPERM count, got ${motorEperm.matchedCount}`);
 
   const qa = await askByokCopilot({
     question: 'Explain SHM hijack block',

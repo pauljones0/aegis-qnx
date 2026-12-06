@@ -287,8 +287,9 @@ export function analyzeQnxTrace(packets, meta = {}) {
     signalPkts.length +
     watchdogPkts.length +
     respawnPkts.length +
+    (sporadicPkts.length > 0 && (hasActiveContainment || isCpuFloodScenario) ? sporadicPkts.length : 0) +
     (hasTemporalBurst ? 1 : 0) +
-    (torqueCutPkts.length > 0 && sporadicPkts.length > 0 ? 1 : 0);
+    (torqueCutPkts.length > 0 && hasActiveContainment ? 1 : 0);
 
   const verdictParts = [];
   if (epermPkts.length > 0) verdictParts.push(`blocked ${epermPkts.length} EPERM write spoof(s)`);
@@ -301,6 +302,9 @@ export function analyzeQnxTrace(packets, meta = {}) {
   }
   if (watchdogPkts.length + respawnPkts.length > 0) {
     verdictParts.push(`triggered ${watchdogPkts.length + respawnPkts.length} watchdog/recovery event(s)`);
+  }
+  if (torqueCutPkts.length > 0 && hasActiveContainment && watchdogPkts.length === 0) {
+    verdictParts.push(`asserted ${torqueCutPkts.length} traction torque-cut interlock(s)`);
   }
 
   const verdict =
@@ -342,6 +346,7 @@ export function compileNaturalLanguageToFilter(query, packets = []) {
   const facetClauses = [];
   const sourceClauses = [];
   const eventClauses = [];
+  const targetClauses = [];
   const reasons = [];
 
   const tickRange = lower.match(/ticks?\s*(\d+)\s*(?:to|-|\.\.)\s*(\d+)/);
@@ -397,19 +402,19 @@ export function compileNaturalLanguageToFilter(query, packets = []) {
     reasons.push('Guardian process respawns');
   }
   if (hasTerm('motor|torque|inverter|accel|rogue_motor')) {
-    eventClauses.push('(dst contains motor || src contains motor)');
+    targetClauses.push('(dst contains motor || src contains motor)');
     reasons.push('motor /dev/aegis/motor IPC');
   }
   if (hasTerm('brake|actuator|aeb|rogue_brake')) {
-    eventClauses.push('(dst contains actuator || dst contains brake || src contains brake)');
+    targetClauses.push('(dst contains actuator || dst contains brake || src contains brake)');
     reasons.push('brake /dev/aegis/actuator IPC');
   }
   if (hasTerm('lidar|scan|point|kill_lidar')) {
-    eventClauses.push('(dst contains lidar || src contains lidar)');
+    targetClauses.push('(dst contains lidar || src contains lidar)');
     reasons.push('LiDAR /dev/aegis/lidar IPC');
   }
   if (hasTerm('planner|path|segv_planner')) {
-    eventClauses.push('(src contains planner || dst contains planner)');
+    targetClauses.push('(src contains planner || dst contains planner)');
     reasons.push('planner ECU IPC');
   }
   if (hasTerm('infotainment|ivi|200') && !uidMatch) {
@@ -429,15 +434,21 @@ export function compileNaturalLanguageToFilter(query, packets = []) {
     reasons.push('raw .kev kernel records');
   }
 
-  const combinedGroups = [];
-  if (facetClauses.length > 0) combinedGroups.push(facetClauses.join(' && '));
-  if (sourceClauses.length > 1) combinedGroups.push(`(${sourceClauses.join(' || ')})`);
-  else if (sourceClauses.length === 1) combinedGroups.push(sourceClauses[0]);
+  const baseGroups = [];
+  if (facetClauses.length > 0) baseGroups.push(facetClauses.join(' && '));
+  if (sourceClauses.length > 1) baseGroups.push(`(${sourceClauses.join(' || ')})`);
+  else if (sourceClauses.length === 1) baseGroups.push(sourceClauses[0]);
   if (eventClauses.length > 1) {
     const isNarrow = /\bwith\b/.test(lower) && eventClauses.length === 2 && !eventClauses.some((c) => c.includes('EPERM') && eventClauses.some((d) => d.includes('ESRCH')));
-    combinedGroups.push(`(${eventClauses.join(isNarrow ? ' && ' : ' || ')})`);
+    baseGroups.push(`(${eventClauses.join(isNarrow ? ' && ' : ' || ')})`);
   } else if (eventClauses.length === 1) {
-    combinedGroups.push(eventClauses[0]);
+    baseGroups.push(eventClauses[0]);
+  }
+  const combinedGroups = [...baseGroups];
+  if (targetClauses.length > 1) {
+    combinedGroups.push(`(${targetClauses.join(' || ')})`);
+  } else if (targetClauses.length === 1) {
+    combinedGroups.push(targetClauses[0]);
   }
 
   let candidate = '';
@@ -449,7 +460,18 @@ export function compileNaturalLanguageToFilter(query, packets = []) {
     reasons.push(`keyword "${safeWord}"`);
   }
 
-  const compiled = compileDisplayFilter(candidate);
+  let compiled = compileDisplayFilter(candidate);
+  if (compiled.valid && packets.length > 0 && targetClauses.length > 0 && eventClauses.length > 0 && baseGroups.length > 0) {
+    const narrowMatches = packets.filter(compiled.predicate).length;
+    if (narrowMatches === 0) {
+      const relaxed = baseGroups.join(' && ');
+      const cRelaxed = compileDisplayFilter(relaxed);
+      if (cRelaxed.valid && packets.filter(cRelaxed.predicate).length > 0) {
+        candidate = relaxed;
+        compiled = cRelaxed;
+      }
+    }
+  }
   if (!compiled.valid) {
     const fallback = 'err == EPERM || err == ESRCH || proto == SIGNAL';
     const c2 = compileDisplayFilter(fallback);

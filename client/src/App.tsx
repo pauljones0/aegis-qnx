@@ -138,6 +138,7 @@ export function App() {
     traceSource,
     traceSourceLabel,
     traceLoading,
+    traceEpoch,
     tracePackets,
     evasiveEnabled,
     setEvasiveEnabled,
@@ -210,7 +211,9 @@ export function App() {
   }, [followPlayhead, currentTick, cursor, tracePackets]);
 
   // Draggable horizontal splitter between 3D Stage & Wireshark Workbench
+  const splitterCleanupRef = useRef<(() => void) | null>(null);
   const handleStartSplitterDrag = useCallback(() => {
+    splitterCleanupRef.current?.();
     const onMove = (e: PointerEvent) => {
       const container = cockpitRef.current;
       if (!container) return;
@@ -219,13 +222,19 @@ export function App() {
       const rel = ((e.clientY - rect.top) / rect.height) * 100;
       setStagePct(Math.round(Math.max(28, Math.min(72, rel))));
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      splitterCleanupRef.current = null;
     };
+    splitterCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
   }, []);
+
+  useEffect(() => () => splitterCleanupRef.current?.(), []);
 
   const cycleCamera = useCallback(() => {
     setCameraPreset((prev) => CAMERA_ORDER[(CAMERA_ORDER.indexOf(prev) + 1) % CAMERA_ORDER.length]);
@@ -306,7 +315,11 @@ export function App() {
         return;
       }
 
-      if (manualDriveEnabled && (kl === 'arrowup' || kl === 'arrowdown' || kl === 'arrowleft' || kl === 'arrowright')) {
+      if (
+        manualDriveEnabled &&
+        sessionMode !== 'verified_replay' &&
+        (kl === 'arrowup' || kl === 'arrowdown' || kl === 'arrowleft' || kl === 'arrowright')
+      ) {
         e.preventDefault();
         pressedKeysRef.current.add(kl);
         syncDriveFromKeys();
@@ -474,6 +487,9 @@ export function App() {
             onChange={(e) => {
               const val = e.target.value as ScenarioId | '';
               if (val) {
+                pressedKeysRef.current.clear();
+                setManualDriveEnabled(false);
+                setManualDrive({ active: false, throttle: 0, brake: 0, steer: 0 });
                 void loadVerifiedCapturePreset(val);
               } else {
                 handleFullReset();
@@ -776,6 +792,7 @@ export function App() {
           traceSource={traceSource}
           traceSourceLabel={traceSourceLabel}
           traceLoading={traceLoading}
+          traceEpoch={traceEpoch}
           brushedRange={brushedRange}
           onStartSplitterDrag={() => handleStartSplitterDrag()}
           onBrushTickRange={handleBrushTickRange}

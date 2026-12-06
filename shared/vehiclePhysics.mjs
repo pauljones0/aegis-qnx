@@ -48,13 +48,14 @@ export function computeMotorMetrics(speedMps, torqueNm) {
  * @param {{ hazard: boolean; leadSpeedMps: number; dt?: number; inLaneHazardDistM?: number | null }} env
  */
 export function stepEvLane(lane, act, env) {
-  const dt = env.dt ?? EV_PARAMS.dtSec;
-  const curLaneX = lane.laneX ?? 0;
-  const curTargetLaneX = act.targetLaneX ?? lane.targetLaneX ?? curLaneX;
+  const dt = Number.isFinite(env.dt) && env.dt > 0 ? env.dt : EV_PARAMS.dtSec;
+  const curLaneX = Number.isFinite(lane.laneX) ? lane.laneX : 0;
+  const rawTargetX = act.targetLaneX ?? lane.targetLaneX ?? curLaneX;
+  const curTargetLaneX = Number.isFinite(rawTargetX) ? rawTargetX : curLaneX;
   if (lane.collided) {
     return {
       speedMps: 0,
-      posM: lane.posM,
+      posM: Number.isFinite(lane.posM) ? lane.posM : 0,
       obstacleDistM: 0,
       collided: true,
       rpm: 0,
@@ -65,10 +66,12 @@ export function stepEvLane(lane, act, env) {
     };
   }
 
-  let v = Math.max(0, lane.speedMps);
+  let v = Math.max(0, Number.isFinite(lane.speedMps) ? lane.speedMps : 0);
   const alive = act.alive !== false;
-  const torqueNm = alive ? act.torqueNm : 0;
-  const brakePct = alive ? Math.max(0, Math.min(100, act.brakePct)) : 0;
+  const rawTorque = Number.isFinite(act.torqueNm) ? act.torqueNm : 0;
+  const rawBrake = Number.isFinite(act.brakePct) ? act.brakePct : 0;
+  const torqueNm = alive ? rawTorque : 0;
+  const brakePct = alive ? Math.max(0, Math.min(100, rawBrake)) : 0;
 
   // F_drive from electric motor through single-speed reduction gear (9.0:1)
   const fDrive = (torqueNm * EV_PARAMS.gearRatio) / EV_PARAMS.wheelRadiusM;
@@ -97,16 +100,24 @@ export function stepEvLane(lane, act, env) {
       ? round3(Math.max(-0.24, Math.min(0.24, ((nextLaneX - curLaneX) / (v * dt)) * 0.45)))
       : 0;
 
-  const posM = lane.posM + v * dt;
-  let obstacleDistM = lane.obstacleDistM - (v - env.leadSpeedMps) * dt;
-  const hasInLaneRoadHazard = typeof env.inLaneHazardDistM === 'number';
+  const posM = (Number.isFinite(lane.posM) ? lane.posM : 0) + v * dt;
+  const prevDist = Number.isFinite(lane.obstacleDistM) ? lane.obstacleDistM : 68;
+  const leadV = Number.isFinite(env.leadSpeedMps) ? env.leadSpeedMps : 0;
+  let obstacleDistM = prevDist - (v - leadV) * dt;
+  const hasInLaneRoadHazard = typeof env.inLaneHazardDistM === 'number' && Number.isFinite(env.inLaneHazardDistM);
+  let roadHazCrossed = false;
   if (hasInLaneRoadHazard) {
-    obstacleDistM = Math.min(obstacleDistM, env.inLaneHazardDistM);
+    const hazSpeed = typeof env.inLaneHazardSpeedMps === 'number' && Number.isFinite(env.inLaneHazardSpeedMps) ? env.inLaneHazardSpeedMps : 0;
+    const postHazDist = env.inLaneHazardDistM - (v - hazSpeed) * dt;
+    if (env.inLaneHazardDistM > -2.5 && postHazDist <= 0) {
+      roadHazCrossed = true;
+    }
+    obstacleDistM = Math.min(obstacleDistM, postHazDist);
   }
   const sameCenterAsCutIn = !env.hazard || Math.abs(nextLaneX) < 1.35;
   let collided = false;
   if ((env.hazard && sameCenterAsCutIn) || hasInLaneRoadHazard) {
-    if (obstacleDistM <= 0) {
+    if (obstacleDistM <= 0 || roadHazCrossed) {
       obstacleDistM = 0;
       collided = true;
       v = 0;
@@ -246,7 +257,8 @@ export function triggerCutInHazard(world, distM = 38.0, leadSpeedMps = 4.0) {
 /**
  * Advance procedural background traffic + 2D EV lanes relative to ego velocity for 1 tick (50 ms).
  */
-export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, options = {}) {
+export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec, options = {}) {
+  const dt = Number.isFinite(rawDt) && rawDt > 0 ? rawDt : EV_PARAMS.dtSec;
   world.tick += 1;
   world.tSec = round2(world.tick * dt);
 
@@ -260,7 +272,15 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
     (h) => (h.qnxWorldZ ?? h.worldZ) - world.qnx.posM > -14 || (h.monoWorldZ ?? h.worldZ) - world.mono.posM > -14,
   );
 
-  const manual = options.manualInput;
+  const manualRaw = options.manualInput;
+  const manual = manualRaw
+    ? {
+        active: Boolean(manualRaw.active),
+        throttle: Number.isFinite(manualRaw.throttle) ? Math.max(0, Math.min(1, manualRaw.throttle)) : 0,
+        brake: Number.isFinite(manualRaw.brake) ? Math.max(0, Math.min(1, manualRaw.brake)) : 0,
+        steer: Number.isFinite(manualRaw.steer) ? Math.max(-1, Math.min(1, manualRaw.steer)) : 0,
+      }
+    : undefined;
   const manualBraking = Boolean(manual?.active && (world.qnx.speedMps < 1.5 || manual.brake > 0));
 
   const findInLaneRoadHazard = (laneObj, isMono) => {
@@ -270,16 +290,18 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
       if (Math.abs(h.laneX - lx) < 1.35) {
         const wz = isMono ? (h.monoWorldZ ?? h.worldZ) : (h.qnxWorldZ ?? h.worldZ);
         const d = wz - laneObj.posM;
-        if (d > -2 && (best === null || d < best)) best = d;
+        if (d > -2.5 && (best === null || d < best.distM)) {
+          best = { distM: d, speedMps: 0 };
+        }
       }
     }
     for (const v of world.vehicles) {
       if (v.isCutInTarget && world.hazard) continue;
       if (isMono && manualBraking && Math.abs(v.laneX) < 1.35) continue;
       if (Math.abs(v.laneX - lx) < 1.35) {
-        const d = isMono ? v.relZ : v.relZ;
-        if (d > 0.5 && d < 32.0 && (best === null || d < best)) {
-          best = d;
+        const d = isMono ? v.relZ + (world.qnx.posM - laneObj.posM) : v.relZ;
+        if (d > -2.5 && d < 32.0 && (best === null || d < best.distM)) {
+          best = { distM: d, speedMps: v.speedMps };
         }
       }
     }
@@ -317,7 +339,7 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
       effectiveQnxAct.brakePct = 100;
     } else if (manual.brake > 0) {
       effectiveQnxAct.torqueNm = -45;
-      effectiveQnxAct.brakePct = Math.max(effectiveQnxAct.brakePct, manual.brake * 100);
+      effectiveQnxAct.brakePct = Math.max(effectiveQnxAct.brakePct ?? 0, manual.brake * 100);
     } else if (manual.throttle > 0) {
       effectiveQnxAct.torqueNm = 165 * manual.throttle;
       effectiveQnxAct.brakePct = 0;
@@ -329,7 +351,7 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
     const qnxRoadHazard = findInLaneRoadHazard(world.qnx, false);
     const inLaneThreat =
       (world.hazard && Math.abs(world.qnx.laneX ?? 0) < 1.35 && world.qnx.obstacleDistM < 22) ||
-      (qnxRoadHazard !== null && qnxRoadHazard < 22);
+      (qnxRoadHazard !== null && qnxRoadHazard.distM < 22);
     if (inLaneThreat) {
       // QNX safety actuator envelope holds AEB down to 0.0 m/s when obstacle is imminent
       effectiveQnxAct.torqueNm = 0;
@@ -339,7 +361,7 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
     const qnxRoadHazard = findInLaneRoadHazard(world.qnx, false);
     const blockedHere =
       (world.hazard && Math.abs(world.qnx.laneX ?? 0) < 1.35 && world.qnx.obstacleDistM < 42) ||
-      (qnxRoadHazard !== null && qnxRoadHazard < 42);
+      (qnxRoadHazard !== null && qnxRoadHazard.distM < 42);
     if (blockedHere && Math.abs(world.qnx.laneX ?? 0) < 1.2) {
       if (qnxAdjLeft >= 36) effectiveQnxAct.targetLaneX = -3.8;
       else if (qnxAdjRight >= 36) effectiveQnxAct.targetLaneX = 3.8;
@@ -353,13 +375,15 @@ export function stepHighwayWorld(world, qnxAct, monoAct, dt = EV_PARAMS.dtSec, o
     hazard: world.hazard,
     leadSpeedMps: cruiseLeadSpeed,
     dt,
-    inLaneHazardDistM: qnxRoadDist,
+    inLaneHazardDistM: qnxRoadDist?.distM ?? null,
+    inLaneHazardSpeedMps: qnxRoadDist?.speedMps ?? 0,
   });
   world.mono = stepEvLane(world.mono, effectiveMonoAct, {
     hazard: world.hazard,
     leadSpeedMps: cruiseLeadSpeed,
     dt,
-    inLaneHazardDistM: monoRoadDist,
+    inLaneHazardDistM: monoRoadDist?.distM ?? null,
+    inLaneHazardSpeedMps: monoRoadDist?.speedMps ?? 0,
   });
 
   for (const h of world.roadHazards) {

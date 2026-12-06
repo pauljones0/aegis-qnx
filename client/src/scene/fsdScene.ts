@@ -118,7 +118,20 @@ export class FsdLaneWorld {
       ...trafficSpecs.map((s) => buildAmbientTrafficGlbRig(s.kind, this.sharedContactTex)),
     ]);
 
-    if (this.disposed) return;
+    if (this.disposed) {
+      for (const root of [egoRig.group, suvRig.group, ...trafficRigs.map((r) => r.group)]) {
+        root.traverse((obj) => {
+          if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Line || obj instanceof THREE.Points) {
+            if (!obj.geometry?.userData?.__sharedModelAsset) obj.geometry?.dispose();
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              m?.dispose?.();
+            }
+          }
+        });
+      }
+      return;
+    }
 
     this.ego = egoRig;
     this.scene.add(this.ego.group);
@@ -498,7 +511,9 @@ export class FsdLaneWorld {
         obj instanceof THREE.Line ||
         obj instanceof THREE.Points
       ) {
-        obj.geometry.dispose();
+        if (!obj.geometry?.userData?.__sharedModelAsset) {
+          obj.geometry.dispose();
+        }
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
           maybeDisposeTex(m.map);

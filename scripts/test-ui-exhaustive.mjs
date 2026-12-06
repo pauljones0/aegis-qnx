@@ -253,9 +253,14 @@ async function waitUntil(cdp, predicateExpr, label, timeoutMs = 15000) {
       tick: document.querySelector('.timeline-tick')?.textContent?.trim(),
       active: document.activeElement?.tagName + '.' + (document.activeElement?.className || ''),
       match: document.querySelector('.ws-match-count')?.textContent?.trim(),
+      modelsLoaded: Boolean(window.__aegisModelsLoaded),
+      canvases: document.querySelectorAll('canvas').length,
+      webglUnavailable: document.body.innerText.includes('WebGL viewport unavailable'),
     }))()`,
   ).catch(() => null);
-  throw new Error(`Timed out waiting for: ${label} (state=${JSON.stringify(snap)})`);
+  throw new Error(
+    `Timed out waiting for: ${label} (state=${JSON.stringify(snap)}, console=${JSON.stringify(cdp.consoleErrors)}, exc=${JSON.stringify(cdp.exceptions)}, http=${JSON.stringify(cdp.httpErrors)})`,
+  );
 }
 
 const KEY_INFO = {
@@ -584,6 +589,14 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
      document.querySelector('tr.ws-pkt-row.selected .col-tick')?.textContent?.trim() === 'T22'`,
     'scrubber T22 synced Follow 3D row',
   );
+  // Scrub back to T5 and verify header phase badge tracks T5 -> CRUISING cleanly
+  await setInputValue(cdp, 'input.scrubber-range', '4');
+  await waitUntil(
+    cdp,
+    `document.querySelector('.timeline-tick')?.textContent?.trim() === 'T5' &&
+     (document.querySelector('.phase-pill')?.textContent || '').includes('CRUISING')`,
+    'scrubber T5 updated phase pill back to CRUISING',
+  );
 
   // Test Reset button & R hotkey
   await evalJs(cdp, `document.querySelector('button[aria-label="Reset continuous cruise"]')?.click()`);
@@ -594,9 +607,22 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
     'Restart button resets to Interactive Sandbox',
   );
 
-  // Trigger Chaos Storm and test R hotkey reset
+  // Trigger Chaos Storm in Interactive Sandbox -> verify SIGNAL & PULSE packets appear + R hotkey resets
   await evalJs(cdp, `document.querySelector('[data-fault-id="chaos_storm"]')?.click()`);
   await waitUntil(cdp, `(document.querySelector('.rail-status')?.textContent || '').includes('KILLED')`, 'Chaos Storm triggered');
+  await setInputValue(cdp, '.ws-filter-input', 'proto == SIGNAL || proto == PULSE');
+  await waitUntil(
+    cdp,
+    `(() => {
+      const m = document.querySelector('.ws-match-count')?.textContent || '';
+      const n = Number(m.split('/')[0].replace(/[^0-9]/g, ''));
+      const txt = document.querySelector('.ws-packet-table')?.innerText || '';
+      return n >= 2 && (txt.includes('SIGKILL') || txt.includes('PULSE') || txt.includes('WATCHDOG'));
+    })()`,
+    'Interactive Sandbox emitted SIGNAL & PULSE watchdog packets',
+  );
+  await evalJs(cdp, `document.querySelector('.ws-filter-clear')?.click()`);
+  await evalJs(cdp, `document.activeElement?.blur()`);
   await cdpKey(cdp, 'r');
   await waitUntil(
     cdp,
@@ -916,7 +942,7 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   assert((await evalJs(cdp, `document.querySelectorAll('tr.ws-pkt-row').length`)) >= 5, 'Virtualized 118k rows rendered after mid-scroll');
   await evalJs(cdp, `(() => { const w = document.querySelector('.ws-packet-list-wrap'); w.scrollTop = 0; w.dispatchEvent(new Event('scroll')); })()`);
   await evalJs(cdp, `Array.from(document.querySelectorAll('.ws-src-btn')).find((b) => b.textContent?.includes('Fused'))?.click()`);
-  await waitUntil(cdp, `(document.querySelector('.ws-match-count')?.textContent || '').includes('50,681')`, 'Loaded 50,681 Fused packets', 20000);
+  await waitUntil(cdp, `(document.querySelector('.ws-match-count')?.textContent || '').includes('50,661')`, 'Loaded 50,661 Fused packets', 20000);
 
   // Switch to Interactive Sandbox (Live Playing) & test Right-Click Context Menu edge clamping + Follow IPC Stream stability!
   await evalJs(cdp, `document.activeElement?.blur()`);
@@ -1036,6 +1062,17 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
     })()`,
   );
   assert(await hasEl(cdp, '.ws-crafter-footer .err-text'), 'Invalid hex showed validation error');
+  // Odd 81-char hex must fail validation (cannot silently drop trailing nibble)
+  await evalJs(
+    cdp,
+    `(() => {
+      const hex = document.querySelector('textarea.ws-craft-hex');
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(hex, '${'0'.repeat(81)}');
+      hex.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`,
+  );
+  assert(await hasEl(cdp, '.ws-crafter-footer .err-text'), 'Odd 81-char hex showed validation error');
   // Switch target to brake and back to motor to rebuild valid 40B hex
   await setSelectValue(cdp, '.ws-craft-field select', 'brake');
   await setSelectValue(cdp, '.ws-craft-field select', 'motor');
@@ -1072,6 +1109,17 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   // Scheduler & EV Curves drag-brush + direct click seek
   await setSelectValue(cdp, 'select.preset-select', 'chaos_storm');
   await waitUntil(cdp, `(document.querySelector('.target-status-pill')?.textContent || '').includes('SHA-256')`, 'chaos_storm for scheduler');
+  // Verify Raw .kev in IPC Flow Graph preserves crit/EPERM red paths at T22
+  await evalJs(cdp, `Array.from(document.querySelectorAll('.ws-src-btn')).find((b) => b.textContent?.includes('Raw .kev'))?.click()`);
+  await waitUntil(cdp, `(document.querySelector('.ws-head-badge')?.textContent || '').includes('118,415')`, 'Raw .kev loaded for Flow Graph', 20000);
+  await evalJs(cdp, `Array.from(document.querySelectorAll('.wb-tab')).find((b) => b.textContent?.includes('IPC Flow Graph'))?.click()`);
+  await waitUntil(
+    cdp,
+    `document.querySelectorAll('.ws-flow-svg .flow-label-bg.crit').length >= 1`,
+    'Raw .kev Flow Graph rendered critical/EPERM arrows',
+  );
+  await evalJs(cdp, `Array.from(document.querySelectorAll('.ws-src-btn')).find((b) => b.textContent?.includes('C11 Wire'))?.click()`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.ws-flow-svg'))`, 'Returned Flow Graph to C11 Wire');
   await evalJs(cdp, `Array.from(document.querySelectorAll('.wb-tab')).find((b) => b.textContent?.includes('Scheduler'))?.click()`);
   await waitUntil(cdp, `Boolean(document.querySelector('.ws-sched-svg'))`, 'Scheduler view opened');
   const schedPt = await evalJs(cdp, `(() => { const r = document.querySelector('.ws-sched-svg').getBoundingClientRect(); return { x1: r.left + r.width * 0.35, x2: r.left + r.width * 0.55, y: r.top + r.height * 0.4 }; })()`);
@@ -1089,7 +1137,7 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
 
   // AI Forensics Copilot
   await evalJs(cdp, `Array.from(document.querySelectorAll('.ws-src-btn')).find((b) => b.textContent?.includes('Fused'))?.click()`);
-  await waitUntil(cdp, `(document.querySelector('.ws-head-badge')?.textContent || '').includes('50,681')`, 'Fused trace loaded for Copilot', 20000);
+  await waitUntil(cdp, `(document.querySelector('.ws-head-badge')?.textContent || '').includes('50,661')`, 'Fused trace loaded for Copilot', 20000);
   await evalJs(cdp, `Array.from(document.querySelectorAll('.wb-tab')).find((b) => b.textContent?.includes('AI Forensics'))?.click()`);
   await waitUntil(cdp, `document.querySelectorAll('.copilot-chain-item').length >= 5`, 'AI Forensics loaded');
   await evalJs(cdp, `document.querySelector('.copilot-prompt-row button')?.click()`);

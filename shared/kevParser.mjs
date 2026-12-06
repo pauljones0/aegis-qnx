@@ -305,8 +305,10 @@ function parseKevHeader(bytes) {
     }
   }
 
-  const syspageLen = Number.parseInt(fields.SYSPAGE_LEN ?? '0', 10) || 0;
-  const cyclesPerSec = BigInt(Number.parseInt(fields.CYCLES_PER_SEC ?? '1000000000', 10) || 1000000000);
+  const rawSyspageLen = Number.parseInt(fields.SYSPAGE_LEN ?? '0', 10);
+  const syspageLen = Number.isFinite(rawSyspageLen) && rawSyspageLen > 0 ? rawSyspageLen : 0;
+  const rawCycles = Number.parseInt(fields.CYCLES_PER_SEC ?? '1000000000', 10);
+  const cyclesPerSec = BigInt(Number.isFinite(rawCycles) && rawCycles > 0 ? rawCycles : 1000000000);
   const littleEndian = (fields.LITTLE_ENDIAN ?? 'TRUE').toUpperCase() !== 'FALSE';
 
   return {
@@ -873,7 +875,7 @@ export function parseTraceprinterOutput(text) {
       if (parts.length === 3) {
         usClean = Number(parts[0]) * 1_000_000 + Number(parts[1]) * 1_000 + Number(parts[2]);
       } else if (parts.length === 2) {
-        usClean = Number(parts[0]) * 1_000_000 + Number(parts[1]);
+        usClean = Number(parts[0]) * 1_000 + Number(parts[1]);
       } else {
         usClean = Number(em[1]);
       }

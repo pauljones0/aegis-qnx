@@ -219,6 +219,10 @@ export class QconnClient {
           reject(err);
           return;
         }
+        if (!banner.trim()) {
+          reject(new Error(`Empty or non-QCONN banner from ${this.host}:${this.port}`));
+          return;
+        }
         const pidBuf = Buffer.concat(chunks);
         const processes = parseSinfoPids(pidBuf);
         resolve({
@@ -429,6 +433,18 @@ export class QnxTargetConnector extends EventEmitter {
         stderrBuf += chunk.toString('utf8');
       });
 
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        this.ready = false;
+        this.child = null;
+        this.guardian.close();
+        if (!settled) {
+          settled = true;
+          this.lastError = err.message;
+          reject(err);
+        }
+      });
+
       child.on('exit', (code, sig) => {
         clearTimeout(timer);
         this.ready = false;
@@ -529,7 +545,8 @@ export class QnxTargetConnector extends EventEmitter {
         let err = '';
         proc.stdout.on('data', (c) => { out += c.toString('utf8'); });
         proc.stderr.on('data', (c) => { err += c.toString('utf8'); });
-        proc.on('exit', (code) => {
+        proc.on('error', (e) => reject(e));
+        proc.on('close', (code) => {
           if (code !== 0) reject(new Error(err.trim() || `SSH exited with code ${code}`));
           else resolve(out);
         });
@@ -573,7 +590,8 @@ export class QnxTargetConnector extends EventEmitter {
         let err = '';
         proc.stdout.on('data', (c) => chunks.push(c));
         proc.stderr.on('data', (c) => { err += c.toString('utf8'); });
-        proc.on('exit', (code) => {
+        proc.on('error', (e) => reject(e));
+        proc.on('close', (code) => {
           if (code !== 0) reject(new Error(err.trim() || `Remote tracelogger failed (code=${code})`));
           else {
             const b64 = Buffer.concat(chunks).toString('ascii').replace(/[^A-Za-z0-9+/=]/g, '');
@@ -585,8 +603,9 @@ export class QnxTargetConnector extends EventEmitter {
     }
 
     if (this.guardian.isConnected) {
-      await this.guardian.request({ type: 'trace_start', seconds }, (m) => m.ack === 'trace_start', 6000);
-      await new Promise((r) => setTimeout(r, Math.max(400, Math.min(3500, seconds * 1000))));
+      const durSec = Number.isFinite(seconds) && seconds > 0 ? seconds : 2;
+      await this.guardian.request({ type: 'trace_start', seconds: durSec }, (m) => m.ack === 'trace_start', 6000);
+      await new Promise((r) => setTimeout(r, Math.max(400, Math.min(3500, durSec * 1000))));
       await this.guardian.request({ type: 'trace_stop' }, (m) => m.ack === 'trace_stop', 6000);
 
       const b64Parts = [];

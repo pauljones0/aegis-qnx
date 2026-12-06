@@ -73,20 +73,21 @@ export function IpcFlowGraphView({
     const nonSched = packets.filter((p) => p.proto !== 'SCHED');
     let sourcePool = nonSched;
     if (nonSched.length > 1500) {
-      const priority = nonSched.filter(
+      const critFirst = nonSched.filter(
+        (p) => p.severity === 'crit' || p.errCode === 'EPERM' || p.errCode === 'ESRCH' || p.proto === 'SIGNAL',
+      );
+      const otherPrio = nonSched.filter(
         (p) =>
-          p.severity === 'crit' ||
           p.severity === 'warn' ||
           p.proto === 'ABILITY' ||
-          p.proto === 'SIGNAL' ||
           p.proto === 'PROCMGR' ||
-          p.errCode === 'ESRCH' ||
           (p.tick >= 18 && p.tick <= 28 && p.severity !== 'nominal'),
       );
       const sampled = nonSched.filter((_, idx) => idx % Math.max(1, Math.floor(nonSched.length / 60)) === 0);
       const dedup = new Map<number, QnxTracePacket>();
-      for (const p of [...priority.slice(0, 80), ...sampled]) {
+      for (const p of [...critFirst.slice(0, 60), ...otherPrio.slice(0, 30), ...sampled]) {
         if (!dedup.has(p.no)) dedup.set(p.no, p);
+        if (dedup.size >= 110) break;
       }
       sourcePool = Array.from(dedup.values()).sort((a, b) => a.no - b.no);
     }
@@ -176,6 +177,11 @@ export function IpcFlowGraphView({
       </div>
 
       <div className="ws-flow-canvas-scroll">
+        {flowPackets.length === 0 ? (
+          <div className="ws-empty-subpane" style={{ padding: '24px 16px' }}>
+            No IPC events matched the active {windowMode === 'impact' ? 'Impact Window' : 'Milestones'} view. Switch to Full Trace Milestones or inject a fault above.
+          </div>
+        ) : null}
         <svg className="ws-flow-svg" viewBox={`0 0 ${svgW} ${svgH}`} role="img" aria-label="QNX 5-ECU IPC sequence flow graph">
           <defs>
             {(['nominal', 'allow', 'warn', 'crit'] as const).map((sev) => {
@@ -265,7 +271,7 @@ export function IpcFlowGraphView({
             const color = colorForSeverity(pkt.severity);
             const isSel = selectedPacket?.no === pkt.no;
             const isEperm = pkt.errCode === 'EPERM';
-            const shortLabel =
+            const rawShort =
               isEperm
                 ? `X EPERM ${pkt.dst.includes('motor') ? 'SET_TORQUE' : 'SET_CMD'} (u${pkt.srcUid})`
                 : pkt.proto === 'SIGNAL'
@@ -277,6 +283,7 @@ export function IpcFlowGraphView({
                       : pkt.proto === 'MONO'
                         ? `X ${pkt.op}`
                         : pkt.op.replace(/\s*\(Reply\)/, '');
+            const shortLabel = rawShort.length > 34 ? `${rawShort.slice(0, 33)}…` : rawShort;
 
             const labelW = Math.min(248, Math.max(114, shortLabel.length * 6.8 + 20));
             const rawMid = (x1 + x2) / 2;

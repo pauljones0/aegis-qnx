@@ -444,7 +444,8 @@ export function SplitFsdCanvas({
     const ro = new ResizeObserver(resize);
     ro.observe(container);
 
-    const onPageHide = () => {
+    const onPageHide = (e: PageTransitionEvent) => {
+      if (e.persisted) return;
       try {
         renderer.forceContextLoss();
       } catch {

@@ -35,6 +35,9 @@ function normalizeGlbScene(sceneRoot: THREE.Group, targetLengthM: number): THREE
 
   sceneRoot.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
+      if (obj.geometry) {
+        obj.geometry.userData.__sharedModelAsset = true;
+      }
       const mat = obj.material;
       const mats = Array.isArray(mat) ? mat : [mat];
       for (const m of mats) {
@@ -66,6 +69,7 @@ function buildFallbackBox(targetLengthM: number, isSuv: boolean): THREE.Group {
   const h = isSuv ? 1.55 : 1.32;
   const w = 1.92;
   const geo = new THREE.BoxGeometry(w, h * 0.72, targetLengthM);
+  geo.userData.__sharedModelAsset = true;
   const mat = new THREE.MeshPhysicalMaterial({
     color: 0xd1d5db,
     roughness: 0.3,

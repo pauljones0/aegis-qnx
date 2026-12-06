@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -21,6 +21,7 @@ interface AiForensicsViewProps {
   packets: QnxTracePacket[];
   scenario: ScenarioId;
   traceSourceLabel: string;
+  traceEpoch?: number;
   onJumpToPacketNo: (packetNo: number) => void;
   onApplyFilter: (expr: string) => void;
 }
@@ -32,32 +33,48 @@ const SAMPLE_PROMPTS = [
   'Show SCHED_SPORADIC and 35ms watchdogs',
 ];
 
+function readSessionItem(key: string, fallback: string): string {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) || fallback : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeSessionItem(key: string, val: string): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(key, val);
+  } catch {
+    // Ignore storage quota/sandbox SecurityError
+  }
+}
+
 export function AiForensicsView({
   packets,
   scenario,
   traceSourceLabel,
+  traceEpoch = 0,
   onJumpToPacketNo,
   onApplyFilter,
 }: AiForensicsViewProps) {
   const [question, setQuestion] = useState('Why did QNX stop safely?');
   const [nlResult, setNlResult] = useState<CopilotAnswerResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
+    reqSeqRef.current += 1;
+    setBusy(false);
     setNlResult(null);
-  }, [scenario, traceSourceLabel]);
+  }, [scenario, traceSourceLabel, traceEpoch]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [byokOpen, setByokOpen] = useState(false);
-  const [byokEndpoint, setByokEndpoint] = useState(
-    () => (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('aegis_byok_endpoint') || 'https://api.openai.com/v1/chat/completions' : ''),
+  const [byokEndpoint, setByokEndpoint] = useState(() =>
+    readSessionItem('aegis_byok_endpoint', 'https://api.openai.com/v1/chat/completions'),
   );
-  const [byokModel, setByokModel] = useState(
-    () => (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('aegis_byok_model') || 'gpt-4o-mini' : 'gpt-4o-mini'),
-  );
-  const [byokKey, setByokKey] = useState(
-    () => (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('aegis_byok_key') || '' : ''),
-  );
+  const [byokModel, setByokModel] = useState(() => readSessionItem('aegis_byok_model', 'gpt-4o-mini'));
+  const [byokKey, setByokKey] = useState(() => readSessionItem('aegis_byok_key', ''));
 
   const pktList = packets as unknown as Array<Record<string, unknown>>;
   const report = useMemo(
@@ -71,6 +88,7 @@ export function AiForensicsView({
   );
 
   const handleAsk = async (qOverride?: string) => {
+    const seq = ++reqSeqRef.current;
     const activeQ = (qOverride ?? question).trim() || 'Why did QNX stop safely?';
     if (qOverride) setQuestion(activeQ);
     setBusy(true);
@@ -83,9 +101,13 @@ export function AiForensicsView({
         packets: pktList,
         meta: { sourceLabel: traceSourceLabel, scenario },
       });
-      setNlResult(res);
+      if (seq === reqSeqRef.current) {
+        setNlResult(res);
+      }
     } finally {
-      setBusy(false);
+      if (seq === reqSeqRef.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -120,6 +142,7 @@ export function AiForensicsView({
                 key={sp}
                 type="button"
                 className="ws-qchip"
+                disabled={busy}
                 onClick={() => void handleAsk(sp)}
               >
                 {sp}
@@ -205,7 +228,7 @@ export function AiForensicsView({
                   value={byokEndpoint}
                   onChange={(e) => {
                     setByokEndpoint(e.target.value);
-                    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('aegis_byok_endpoint', e.target.value);
+                    writeSessionItem('aegis_byok_endpoint', e.target.value);
                   }}
                 />
               </label>
@@ -216,7 +239,7 @@ export function AiForensicsView({
                   value={byokModel}
                   onChange={(e) => {
                     setByokModel(e.target.value);
-                    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('aegis_byok_model', e.target.value);
+                    writeSessionItem('aegis_byok_model', e.target.value);
                   }}
                 />
               </label>
@@ -228,7 +251,7 @@ export function AiForensicsView({
                   value={byokKey}
                   onChange={(e) => {
                     setByokKey(e.target.value);
-                    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('aegis_byok_key', e.target.value);
+                    writeSessionItem('aegis_byok_key', e.target.value);
                   }}
                 />
               </label>

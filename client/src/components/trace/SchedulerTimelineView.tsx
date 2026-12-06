@@ -64,17 +64,21 @@ export function SchedulerTimelineView({
   useEffect(() => {
     if (dragStartIdx === null) return;
     const onWinMouseUp = () => {
-      if (dragCurIdx !== null && frames.length > 1) {
-        const lo = Math.min(dragStartIdx, dragCurIdx);
-        const hi = Math.max(dragStartIdx, dragCurIdx);
-        if (hi - lo >= 1 && onBrushTickRange) {
-          onBrushTickRange([frames[lo].tick, frames[hi].tick]);
-        } else {
-          onSeek(lo);
+      try {
+        if (dragCurIdx !== null && frames.length > 1) {
+          const maxIdx = frames.length - 1;
+          const lo = Math.max(0, Math.min(maxIdx, Math.min(dragStartIdx, dragCurIdx)));
+          const hi = Math.max(0, Math.min(maxIdx, Math.max(dragStartIdx, dragCurIdx)));
+          if (hi - lo >= 1 && onBrushTickRange && frames[lo] && frames[hi]) {
+            onBrushTickRange([frames[lo].tick, frames[hi].tick]);
+          } else {
+            onSeek(lo);
+          }
         }
+      } finally {
+        setDragStartIdx(null);
+        setDragCurIdx(null);
       }
-      setDragStartIdx(null);
-      setDragCurIdx(null);
     };
     window.addEventListener('mouseup', onWinMouseUp);
     return () => window.removeEventListener('mouseup', onWinMouseUp);
@@ -170,6 +174,7 @@ export function SchedulerTimelineView({
           onMouseDown={(e) => {
             if (frames.length <= 1) return;
             const rect = e.currentTarget.getBoundingClientRect();
+            if (rect.width <= 0) return;
             const svgX = ((e.clientX - rect.left) / rect.width) * schedW;
             const ratio = Math.max(0, Math.min(1, (svgX - plotLeft) / schedPlotW));
             const idx = Math.round(ratio * (frames.length - 1));
@@ -179,6 +184,7 @@ export function SchedulerTimelineView({
           onMouseMove={(e) => {
             if (frames.length <= 1) return;
             const rect = e.currentTarget.getBoundingClientRect();
+            if (rect.width <= 0) return;
             const svgX = ((e.clientX - rect.left) / rect.width) * schedW;
             const ratio = Math.max(0, Math.min(1, (svgX - plotLeft) / schedPlotW));
             const idx = Math.round(ratio * (frames.length - 1));
@@ -189,23 +195,29 @@ export function SchedulerTimelineView({
           }}
           onMouseUp={(e) => {
             e.stopPropagation();
-            if (dragStartIdx !== null && frames.length > 1) {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const svgX = ((e.clientX - rect.left) / rect.width) * schedW;
-              const ratio = Math.max(0, Math.min(1, (svgX - plotLeft) / schedPlotW));
-              const endIdx = Math.round(ratio * (frames.length - 1));
-              const lo = Math.min(dragStartIdx, endIdx);
-              const hi = Math.max(dragStartIdx, endIdx);
-              if (hi - lo >= 1 && onBrushTickRange) {
-                onBrushTickRange([frames[lo].tick, frames[hi].tick]);
-              } else {
-                onSeek(lo);
+            try {
+              if (dragStartIdx !== null && frames.length > 1) {
+                const rect = e.currentTarget.getBoundingClientRect();
+                if (rect.width > 0) {
+                  const svgX = ((e.clientX - rect.left) / rect.width) * schedW;
+                  const ratio = Math.max(0, Math.min(1, (svgX - plotLeft) / schedPlotW));
+                  const endIdx = Math.round(ratio * (frames.length - 1));
+                  const maxIdx = frames.length - 1;
+                  const lo = Math.max(0, Math.min(maxIdx, Math.min(dragStartIdx, endIdx)));
+                  const hi = Math.max(0, Math.min(maxIdx, Math.max(dragStartIdx, endIdx)));
+                  if (hi - lo >= 1 && onBrushTickRange && frames[lo] && frames[hi]) {
+                    onBrushTickRange([frames[lo].tick, frames[hi].tick]);
+                  } else {
+                    onSeek(lo);
+                  }
+                }
+              } else if (hoverIdx !== null) {
+                onSeek(Math.max(0, Math.min(frames.length - 1, hoverIdx)));
               }
-            } else if (hoverIdx !== null) {
-              onSeek(hoverIdx);
+            } finally {
+              setDragStartIdx(null);
+              setDragCurIdx(null);
             }
-            setDragStartIdx(null);
-            setDragCurIdx(null);
           }}
         >
           {TRACKS.map((tr, rIdx) => {
@@ -317,9 +329,9 @@ export function SchedulerTimelineView({
           </div>
           <div className="ws-decel-box ws-chart-frame">
             <div className="ws-chart-yaxis mono">
-              <span>30 m/s</span>
-              <span>15 m/s</span>
-              <span>0</span>
+              <span style={{ top: `${(mapY(30) / chartH) * 100}%` }}>30 m/s</span>
+              <span style={{ top: `${(mapY(15) / chartH) * 100}%` }}>15 m/s</span>
+              <span style={{ top: `${(mapY(0) / chartH) * 100}%` }}>0</span>
             </div>
             <svg
               className="chart-svg"
@@ -329,6 +341,7 @@ export function SchedulerTimelineView({
               onMouseMove={(e) => {
                 if (frames.length <= 1) return;
                 const rect = e.currentTarget.getBoundingClientRect();
+                if (rect.width <= 0) return;
                 const relX = ((e.clientX - rect.left) / rect.width) * chartW;
                 const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
                 setHoverIdx(Math.round(ratio * (frames.length - 1)));
@@ -336,6 +349,7 @@ export function SchedulerTimelineView({
               onClick={(e) => {
                 if (frames.length <= 1) return;
                 const rect = e.currentTarget.getBoundingClientRect();
+                if (rect.width <= 0) return;
                 const relX = ((e.clientX - rect.left) / rect.width) * chartW;
                 const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
                 onSeek(Math.round(ratio * (frames.length - 1)));
@@ -384,9 +398,9 @@ export function SchedulerTimelineView({
           </div>
           <div className="ws-decel-box ws-chart-frame">
             <div className="ws-chart-yaxis mono">
-              <span>+350Nm</span>
-              <span>0 Nm</span>
-              <span>-150Nm</span>
+              <span style={{ top: `${(mapTorqueY(350) / chartH) * 100}%` }}>+350Nm</span>
+              <span style={{ top: `${(mapTorqueY(0) / chartH) * 100}%` }}>0 Nm</span>
+              <span style={{ top: `${(mapTorqueY(-150) / chartH) * 100}%` }}>-150Nm</span>
             </div>
             <svg
               className="chart-svg"
@@ -396,6 +410,7 @@ export function SchedulerTimelineView({
               onMouseMove={(e) => {
                 if (frames.length <= 1) return;
                 const rect = e.currentTarget.getBoundingClientRect();
+                if (rect.width <= 0) return;
                 const relX = ((e.clientX - rect.left) / rect.width) * chartW;
                 const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
                 setHoverIdx(Math.round(ratio * (frames.length - 1)));
@@ -403,6 +418,7 @@ export function SchedulerTimelineView({
               onClick={(e) => {
                 if (frames.length <= 1) return;
                 const rect = e.currentTarget.getBoundingClientRect();
+                if (rect.width <= 0) return;
                 const relX = ((e.clientX - rect.left) / rect.width) * chartW;
                 const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
                 onSeek(Math.round(ratio * (frames.length - 1)));
