@@ -1,7 +1,7 @@
-# AGENTS.md — AegisQNX Engineering & Anti-Facade Rules
+# AGENTS.md · AegisQNX Engineering & Anti-Facade Rules
 
 ## Project Overview
-AegisQNX (`./`) is an attachable **QNX 8.0 Microkernel IPC & Kernel-Trace Debugger ("Wireshark for QNX 8.0")** paired with a **Live 2D/3D 5-ECU Autonomous EV Simulation** (`aegis-brake`, `aegis-motor`, `aegis-lidar`, `aegis-planner`, `aegis-infotainment`, supervised by `aegis-guardian`, contrasted against monolithic `aegis-mono`).
+AegisQNX (`./`) is an attachable **QNX 8.0 Microkernel IPC & Kernel-Trace Debugger** paired with a **Live 2D/3D 5-ECU Autonomous EV Simulation** (`aegis-brake`, `aegis-motor`, `aegis-lidar`, `aegis-planner`, `aegis-infotainment`, supervised by `aegis-guardian`, contrasted against monolithic `aegis-mono`).
 
 ## Toolchain & Paths
 - **QNX SDP 8.0:** `source "$HOME/qnx800/qnxsdp-env.sh"`
@@ -19,7 +19,7 @@ aegis-qnx/
 ├── tools/wireshark/  # `qnx_ipc.lua` dissector + `qnxshark_extcap.py` live extcap plugin
 ├── shared/           # Shared ESM/TS `.kev` parser, `.pcapng` codec, 2D EV physics, AI forensics
 ├── server/           # Node HTTP/WS bridge + QnxTargetConnector (QEMU, TCP, qconn, ssh_tracelogger)
-├── client/           # React 19 + Three.js docked cockpit & Wireshark-grade trace workbench
+├── client/           # React 19 + Three.js docked cockpit & Kernel & IPC Packet Inspector
 ├── codelab/          # Official qnx/codelabs markdown tutorial
 ├── docs/             # Static GitHub Pages build (interactive demo + standalone HTML codelab)
 ├── captures/         # Untruncated QNX 8.0 QEMU .jsonl & .kev captures + SHA256SUMS

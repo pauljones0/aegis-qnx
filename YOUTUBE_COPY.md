@@ -22,7 +22,7 @@ What you will see
 - A really bad day: two crashes, two forged commands, a hijacked sensor and a runaway app at once. Watchdogs clamp the brakes and cut the motor while a supervisor restarts what crashed; the runaway app's time budget drops it to the back of the line.
 - The receipts: the built-in AegisQNX Kernel & IPC Packet Inspector logs 118,415 kernel events from one run, highlights the refused brake command byte by byte, and AI Forensics links every claim to the packet that proves it.
 - Any trace: load a trace from a different system and the workbench maps its processes on its own.
-- Rebuild it: 14 checksummed capture files and a free six-step codelab.
+- Rebuild it: 14 verified capture files and a free six-step codelab.
 
 QNX Non-Commercial License §4.6(i). The comparison is limited to vehicle scenario outcomes for two C11 application architectures running in the same QNX 8.0.0 guest. The 35 mph / 73 mph figures are calibrated browser predictions; the crash and the 12.76 m stop replay verified QNX captures.
 
@@ -75,4 +75,4 @@ Every part gets a key list. Hand the touchscreen the motor key in the browser sa
 
 **3/3**
 
-Rebuild it yourself: 14 checksummed capture files and a free six-step codelab, from the immutable policy to your first traced fault. https://pauljones0.github.io/aegis-qnx/codelab/
+Rebuild it yourself: 14 verified capture files and a free six-step codelab, from the immutable policy to your first traced fault. https://pauljones0.github.io/aegis-qnx/codelab/

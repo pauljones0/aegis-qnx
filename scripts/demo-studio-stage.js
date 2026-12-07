@@ -1,9 +1,9 @@
 /*
- * AegisQNX demo studio stage — injected into the real cockpit page by scripts/build-demo-video.mjs.
+ * AegisQNX demo studio stage, injected into the real cockpit page by scripts/build-demo-video.mjs.
  *
  * It turns a scene spec (events on a scene-relative clock) into one deterministic frame per
  * render(t) call: a spring camera that frames real UI elements, an oversized macOS pointer with
- * press/ripple, kinetic metric badges, a chapter kicker, eased scrolls/typing, and the
+ * press/ripple, kinetic metric badges, a chapter kicker, eased scrolls, and the
  * cut-the-curve seam on the opaque automotive canvas. Clicks fire real DOM events on the app.
  */
 (() => {
@@ -11,6 +11,7 @@
   const H = 1080;
   const CX = W / 2;
   const CY = H / 2;
+  const BEZEL = 88;
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const lerp = (a, b, k) => a + (b - a) * k;
   const EASE = {
@@ -68,6 +69,7 @@
         linear-gradient(180deg, #07111b 0%, #04070c 100%);
     }
     html, body { overflow: hidden !important; }
+    .split-stage.studio-road { height: 76% !important; }
     [data-studio-subject] {
       transform-origin: 0 0 !important;
       border-radius: 18px !important;
@@ -83,18 +85,19 @@
       transform-origin: ${TIP_X}px ${TIP_Y}px; }
     #studio-ov .st-ripple { position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50%;
       border: 4px solid rgba(255,255,255,.95); box-shadow: 0 0 0 2px rgba(10,20,30,.35), 0 0 24px rgba(116,235,216,.7); }
-    #studio-ov .st-badge { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; gap: 4px;
-      padding: 14px 20px 15px 18px; border-radius: 14px; background: rgba(7, 13, 21, 0.92);
-      border: 1px solid rgba(255,255,255,.14); box-shadow: 0 18px 50px rgba(0,0,0,.5); white-space: nowrap; }
+    #studio-ov .st-badge { position: relative; display: flex; align-items: center; gap: 14px;
+      padding: 8px 17px; border-radius: 9px; background: rgba(7, 13, 21, 0.92);
+      border: 1px solid rgba(255,255,255,.14); white-space: nowrap; }
     #studio-ov .st-badge::before { content: ''; position: absolute; left: 0; top: 12px; bottom: 12px; width: 4px; border-radius: 4px; background: var(--tone); }
-    #studio-ov .st-badge .v { font: 800 46px/1 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: -0.02em; color: var(--tone); }
+    #studio-ov .st-badge .v { font: 800 32px/1 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: -0.02em; color: var(--tone); }
     #studio-ov .st-badge .l { font: 600 19px/1.2 Inter, system-ui, sans-serif; color: #e6eef7; letter-spacing: 0.01em; }
-    #studio-ov .st-badge.small .v { font-size: 34px; }
-    #studio-ov .st-kicker { position: absolute; left: 40px; top: 28px; display: flex; align-items: center; gap: 12px;
+    #studio-ov .st-rail { position: absolute; inset: 0 50px auto auto; height: ${BEZEL}px;
+      display: flex; align-items: center; justify-content: flex-end; gap: 24px; }
+    #studio-ov .st-kicker { position: absolute; left: 48px; top: 22px; display: flex; align-items: center; gap: 12px;
       padding: 9px 16px 9px 12px; border-radius: 999px; background: rgba(5, 10, 17, 0.88); border: 1px solid rgba(117, 241, 219, .32);
       font: 700 15px/1 'JetBrains Mono', ui-monospace, monospace; letter-spacing: .16em; color: #dff9f3; }
     #studio-ov .st-kicker b { color: #04070c; background: #75f1db; border-radius: 999px; padding: 4px 8px; letter-spacing: .06em; }
-    #studio-ov .st-lower { position: absolute; left: 40px; bottom: 40px; padding: 16px 26px; border-radius: 14px;
+    #studio-ov .st-lower { position: absolute; left: 48px; top: 15px; padding: 8px 20px; border-radius: 14px;
       background: rgba(5, 10, 17, 0.9); border: 1px solid rgba(255,255,255,.12); color: #f4f8fc;
       font: 750 38px/1.1 Inter, system-ui, sans-serif; letter-spacing: -0.02em; box-shadow: 0 18px 50px rgba(0,0,0,.45); }
     #studio-ov .st-lower em { font-style: normal; color: var(--tone, #75f1db); }
@@ -105,9 +108,11 @@
   class Stage {
     constructor(spec) {
       this.spec = spec;
+      this.bezel = spec.subject === '#card' ? 0 : BEZEL;
       this.events = [...spec.events].sort((a, b) => a.t - b.t || (a.order ?? 0) - (b.order ?? 0));
       this.fired = 0;
       this.lastT = null;
+      this.log = [];
       this.subject = document.querySelector(spec.subject || '#root') || document.body;
       this.subject.setAttribute('data-studio-subject', '');
       if (this.subject !== document.body) document.body.style.setProperty('background', 'transparent', 'important');
@@ -121,6 +126,9 @@
       this.ov.innerHTML = '<div class="st-layer st-ui"></div><div class="st-layer st-fx"></div>';
       document.documentElement.appendChild(this.ov);
       this.ui = this.ov.querySelector('.st-ui');
+      this.rail = document.createElement('div');
+      this.rail.className = 'st-rail';
+      this.ui.appendChild(this.rail);
       this.fx = this.ov.querySelector('.st-fx');
       this.cursorEl = document.createElement('div');
       this.cursorEl.className = 'st-cursor';
@@ -133,6 +141,7 @@
       this.S = new Spring(start.S, 5.6, 0.95);
       this.fx_ = new Spring(start.fx, 5.6, 0.95);
       this.fy_ = new Spring(start.fy, 5.6, 0.95);
+      this.driftBase = start.S;
       this.drift = cam.drift ?? 0.012;
       this.driftAcc = 0;
       this.cursor = { on: false, x: W * 0.5, y: H + 160, scale: 1, tween: null, press: null };
@@ -141,10 +150,8 @@
       this.kicker = null;
       this.lower = null;
       this.scrolls = [];
-      this.typings = [];
       this.seam = { dx: spec.seamIn ? 230 : 0, op: spec.seamIn ? 0.35 : 1, blur: spec.seamIn ? 10 : 0 };
       this.seamOutAt = null;
-      this.log = [];
       this.applyCamera();
     }
 
@@ -153,7 +160,8 @@
       if (!this.S) return { S: 1, tx: 0, ty: 0 };
       const S = this.S.x;
       const f = this.clampFocus(S, this.fx_.x, this.fy_.x);
-      return { S, tx: CX - f.x * S, ty: CY - f.y * S };
+      const scale = S * (H - this.bezel) / H;
+      return { S: scale, tx: CX - f.x * scale, ty: CY + this.bezel / 2 - f.y * scale };
     }
     clampFocus(S, fx, fy) {
       const lox = CX / S;
@@ -277,13 +285,6 @@
           if (ev.js) this.run(ev.js);
           break;
         }
-        case 'type': {
-          const el = this.element(ev.target);
-          if (!el) { this.log.push(`type target missing ${JSON.stringify(ev.target)}`); break; }
-          el.focus?.();
-          this.typings.push({ el, t0: ev.t, dur: ev.dur ?? 1.4, text: ev.text, done: 0, blur: ev.blur !== false });
-          break;
-        }
         case 'scroll': {
           const scroller = typeof ev.scroller === 'string' ? document.querySelector(ev.scroller) : (ev.scroller ? this.element(ev.scroller) : document.scrollingElement);
           if (!scroller) { this.log.push(`scroll container missing ${ev.scroller}`); break; }
@@ -305,13 +306,13 @@
           break;
         case 'badge': {
           const el = document.createElement('div');
-          el.className = `st-badge ${ev.size || ''}`;
+          el.className = 'st-badge';
           el.style.setProperty('--tone', TONES[ev.tone] || ev.tone || TONES.ok);
           el.innerHTML = `${ev.value ? `<span class="v"></span>` : ''}${ev.label ? `<span class="l"></span>` : ''}`;
           if (ev.value) el.querySelector('.v').textContent = ev.value;
           if (ev.label) el.querySelector('.l').textContent = ev.label;
           el.style.visibility = 'hidden';
-          this.ui.appendChild(el);
+          this.rail.appendChild(el);
           const old = this.badges.get(ev.id);
           if (old) old.until = Math.min(old.until, ev.t);
           this.badges.set(ev.id ?? `b${ev.t}`, { ...ev, el, until: ev.until ?? 1e9 });
@@ -379,7 +380,6 @@
       this.updateSeam(t);
       this.applyCamera();
       this.updateScrolls(t);
-      this.updateTyping(t);
       this.updateCursor(t);
       this.updateRipples(t);
       this.updateBadges(t);
@@ -411,6 +411,8 @@
     applyCamera() {
       const { S, tx, ty } = this.currentXform();
       this.subject.style.transform = `translate(${(tx + this.seam.dx).toFixed(2)}px, ${ty.toFixed(2)}px) scale(${S.toFixed(5)})`;
+      // Crop the camera inside its viewport, including during zooms and seams.
+      if (this.bezel) this.subject.style.clipPath = `inset(${Math.max(0, (this.bezel - ty) / S)}px 0 0 round 6px)`;
       this.subject.style.opacity = String(this.seam.op);
       this.subject.style.filter = this.seam.blur > 0.05 ? `blur(${this.seam.blur.toFixed(2)}px)` : '';
       this.ui.style.transform = `translateX(${this.seam.dx.toFixed(2)}px)`;
@@ -423,25 +425,6 @@
         s.scroller.scrollTop = lerp(s.from, s.to, EASE.p3io(k));
       }
       this.scrolls = this.scrolls.filter((s) => t < s.t0 + s.dur + 0.1);
-    }
-    updateTyping(t) {
-      for (const ty of this.typings) {
-        const k = clamp((t - ty.t0) / ty.dur, 0, 1);
-        const n = Math.round(ty.text.length * k);
-        if (n !== ty.done) {
-          ty.done = n;
-          const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ty.el), 'value')?.set;
-          if (setter) setter.call(ty.el, ty.text.slice(0, n));
-          else ty.el.value = ty.text.slice(0, n);
-          ty.el.dispatchEvent(new Event('input', { bubbles: true }));
-          if (n === ty.text.length) {
-            ty.el.dispatchEvent(new Event('change', { bubbles: true }));
-            ty.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-            if (ty.blur) ty.el.blur?.();
-          }
-        }
-      }
-      this.typings = this.typings.filter((ty) => ty.done < ty.text.length);
     }
     updateCursor(t) {
       const c = this.cursor;
@@ -512,41 +495,14 @@
           this.badges.delete(id);
           continue;
         }
-        let x;
-        let y;
-        const bw = el.offsetWidth;
-        const bh = el.offsetHeight;
-        if (b.screen) {
-          x = b.screen.x - (b.screen.align === 'right' ? bw : b.screen.align === 'center' ? bw / 2 : 0);
-          y = b.screen.y;
-        } else {
-          const r = this.appRect(b.anchor);
-          if (!r) {
-            if (!b.warned) { b.warned = true; this.log.push(`badge ${id} anchor missing ${JSON.stringify(b.anchor)}`); }
-            el.style.visibility = 'hidden';
-            continue;
-          }
-          const p0 = this.toScreen({ x: r.x, y: r.y });
-          const p1 = this.toScreen({ x: r.x + r.w, y: r.y + r.h });
-          const gap = b.gap ?? 18;
-          const place = b.place || 'above';
-          if (place === 'above') { x = (p0.x + p1.x) / 2 - bw / 2; y = p0.y - bh - gap; }
-          else if (place === 'below') { x = (p0.x + p1.x) / 2 - bw / 2; y = p1.y + gap; }
-          else if (place === 'right') { x = p1.x + gap; y = (p0.y + p1.y) / 2 - bh / 2; }
-          else if (place === 'left') { x = p0.x - bw - gap; y = (p0.y + p1.y) / 2 - bh / 2; }
-          else { x = (p0.x + p1.x) / 2 - bw / 2; y = (p0.y + p1.y) / 2 - bh / 2; }
-          x = clamp(x, 24, W - bw - 24);
-          y = clamp(y, 24, H - bh - 24);
-        }
-        // Waterfall entry: binary on, rise 46px with power4.out; exit drops and fades.
         let oy = 0;
         let op = 1;
         if (din < 0) { el.style.visibility = 'hidden'; continue; }
-        if (din < 0.2) oy = 46 * (1 - EASE.p4out(din / 0.2));
-        if (dout >= 0) { oy = 30 * EASE.p2in(dout / 0.22); op = 1 - dout / 0.22; }
+        if (din < 0.2) oy = -12 * (1 - EASE.p4out(din / 0.2));
+        if (dout >= 0) { oy = -12 * EASE.p2in(dout / 0.22); op = 1 - dout / 0.22; }
         el.style.visibility = 'visible';
         el.style.opacity = String(op);
-        el.style.transform = `translate(${x.toFixed(1)}px, ${(y + oy).toFixed(1)}px)`;
+        el.style.transform = `translateY(${oy.toFixed(1)}px)`;
       }
     }
     updateKicker(t) {
@@ -577,9 +533,9 @@
         const din = t - lw.t0;
         const dout = t - lw.until;
         if (din < 0) { lw.el.style.opacity = '0'; continue; }
-        let oy = din < 0.22 ? 50 * (1 - EASE.p4out(din / 0.22)) : 0;
+        let oy = din < 0.22 ? -18 * (1 - EASE.p4out(din / 0.22)) : 0;
         let op = 1;
-        if (dout >= 0) { oy = 40 * EASE.p2in(clamp(dout / 0.24, 0, 1)); op = 1 - clamp(dout / 0.24, 0, 1); }
+        if (dout >= 0) { oy = -18 * EASE.p2in(clamp(dout / 0.24, 0, 1)); op = 1 - clamp(dout / 0.24, 0, 1); }
         lw.el.style.opacity = String(op);
         lw.el.style.transform = `translateY(${oy.toFixed(1)}px)`;
         if (dout > 0.3) lw.el.remove();

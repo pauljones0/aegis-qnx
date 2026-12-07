@@ -192,6 +192,8 @@ async function launchChromium(cdpPort) {
         `--user-data-dir=${CHROME_USER_DATA}`,
         `--remote-debugging-port=${cdpPort}`,
         '--headless=new',
+        '--workers=1',
+        '--disable-dev-shm-usage',
         '--no-sandbox',
         '--disable-gpu-sandbox',
         '--disable-background-timer-throttling',
@@ -1723,7 +1725,7 @@ async function runCodelabSuite(cdp, staticBaseUrl) {
   await waitUntil(cdp, `window.__aegisModelsLoaded && document.querySelectorAll('.ws-pkt-row').length >= 1`, 'Codelab -> Live Cockpit transition');
 
   cdp.assertClean('CODELAB');
-  console.log('[ui-e2e] [PASS] Codelab Suite: 0 errors, 0 overflows, all steps & links working!');
+  console.log(`[ui-e2e] [PASS] Codelab Suite: navCount=${navCount}, 0 errors, 0 overflows, all steps & links working!`);
 }
 
 async function main() {

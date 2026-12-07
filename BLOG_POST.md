@@ -58,7 +58,7 @@ secpol -Q
 policy id:e98c034c (immutable)
 ```
 
-In the calibrated browser **Policy Sandbox**, turn off **Omit aegis/motor_write from aegis_ivi_t**. The allow-list gains the permission, the privilege verdict flips, and the isolated lane is predicted to hit at **35 mph** after **47 ticks**. The browser predicts **73 mph** after **31 ticks** for the monolithic reference. Restoring the protection gives a browser prediction of **13.97 m** clearance after **57 ticks**. The verified QNX target capture records **12.65 m** with its immutable compiled policy. [Policy Sandbox](https://pauljones0.github.io/aegis-qnx/?scenario=chaos_storm&tick=32&paused=1&trace=1&traceView=policy&traceLayout=split)
+In the calibrated browser **Policy Sandbox**, turn off **Omit aegis/motor_write from aegis_ivi_t**. The allow-list gains the permission, the privilege verdict flips, and the isolated lane is predicted to hit at **35 mph** after **47 ticks**. The browser predicts **73 mph** after **31 ticks** for the monolithic reference. With the protection restored, the Chaos Storm Policy Sandbox predicts **13.97 m** of clearance (13.966 m before rounding) after **57 ticks**. The secure Rogue Motor Policy Sandbox predicts **13.86 m**. The verified QNX Rogue Motor capture records **12.65 m** with its immutable compiled policy. [Policy Sandbox](https://pauljones0.github.io/aegis-qnx/?scenario=chaos_storm&tick=32&paused=1&trace=1&traceView=policy&traceLayout=split)
 
 ## Two calls tell the story at tick 22
 

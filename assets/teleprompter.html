@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AegisQNX Launch Film Teleprompter (01:56)</title>
+  <title>AegisQNX Launch Film Teleprompter (01:54)</title>
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: Inter, -apple-system, "Segoe UI", sans-serif; background: #05080d; color: #e6eef7; }
@@ -21,10 +21,10 @@
 <body>
   <header>
     <div><strong>AegisQNX Launch Film</strong> · 16 beats · Space = play/pause · R = reset</div>
-    <div><span class="clock" id="clock">00:00.0 / 01:56</span> <button onclick="toggle()">Play / Pause</button> <button onclick="resetPrompt()">Reset</button></div>
+    <div><span class="clock" id="clock">00:00.0 / 01:54</span> <button onclick="toggle()">Play / Pause</button> <button onclick="resetPrompt()">Reset</button></div>
   </header>
   <main>
-    <h2>01 · THE HOOK — Same bug, two cars (00:00)</h2>
+    <h2>01 · THE HOOK · Same bug, two cars (00:00)</h2>
     <section class="beat" data-start="0" data-end="8.8">
       <div class="meta">BEAT 01 · SAME BUG · TWO CARS · 00:00–00:08 · voice 7.70s</div>
       <div class="text">Your touchscreen and your emergency brakes can share one computer. If the touchscreen goes haywire mid cut-in, can the car still stop?</div>
@@ -37,7 +37,7 @@
       <div class="meta">BEAT 03 · FIVE LOCKED ROOMS · 00:15–00:23 · voice 7.22s</div>
       <div class="text">On the right, QNX gives every part its own locked room: sensors, planner, motor, brakes, touchscreen.</div>
     </section>
-    <h2>02 · THE RULEBOOK — One missing key keeps the car safe (00:23)</h2>
+    <h2>02 · THE RULEBOOK · One missing key keeps the car safe (00:23)</h2>
     <section class="beat" data-start="23.8" data-end="30.4">
       <div class="meta">BEAT 04 · THE KEY LIST · 00:23–00:30 · voice 6.10s</div>
       <div class="text">Each room has a key list, and the touchscreen holds no key to the motor. Let's simulate handing it one.</div>
@@ -54,7 +54,7 @@
       <div class="meta">BEAT 07 · KEY TAKEN BACK · 00:41–00:47 · voice 5.93s</div>
       <div class="text">Take the key back, and the motor simply refuses the order. Request denied, car safe.</div>
     </section>
-    <h2>03 · THE BAD DAY — Lifeguards and time budgets (00:47)</h2>
+    <h2>03 · THE BAD DAY · Lifeguards and time budgets (00:47)</h2>
     <section class="beat" data-start="47.6" data-end="55.6">
       <div class="meta">BEAT 08 · A REALLY BAD DAY · 00:47–00:55 · voice 7.49s</div>
       <div class="text">Now a really bad day: two crashes, two forged commands, a hijacked sensor, and a runaway app, all at once.</div>
@@ -67,7 +67,7 @@
       <div class="meta">BEAT 10 · TIME BUDGET · 01:03–01:11 · voice 6.79s</div>
       <div class="text">And the runaway app gets a time budget. Burn through it, and it drops to the back of the line until the budget refills.</div>
     </section>
-    <h2>04 · THE RECEIPTS — From the crash to the exact packet (01:11)</h2>
+    <h2>04 · THE RECEIPTS · From the crash to the exact packet (01:11)</h2>
     <section class="beat" data-start="71.1" data-end="78.267">
       <div class="meta">BEAT 11 · PACKET INSPECTOR · 01:11–01:18 · voice 6.67s</div>
       <div class="text">Every decision leaves a receipt. The built-in Packet Inspector logs over a hundred thousand events from a single run.</div>
@@ -84,23 +84,23 @@
       <div class="meta">BEAT 14 · ANY QNX TRACE · 01:34–01:41 · voice 6.91s</div>
       <div class="text">It isn't hard-wired to our demo, either. Load a trace from a different system, and it maps the new processes on its own.</div>
     </section>
-    <h2>05 · REBUILD IT — Real recordings and a six-step codelab (01:41)</h2>
-    <section class="beat" data-start="101.967" data-end="109.467">
-      <div class="meta">BEAT 15 · REBUILD IT · 01:41–01:49 · voice 6.98s</div>
-      <div class="text">The crash and the stop replay real, checksummed QNX 8 recordings, and a free six-step codelab shows how to rebuild them.</div>
+    <h2>05 · REBUILD IT · Real recordings and a six-step codelab (01:41)</h2>
+    <section class="beat" data-start="101.967" data-end="109.533">
+      <div class="meta">BEAT 15 · REBUILD IT · 01:41–01:49 · voice 7.08s</div>
+      <div class="text">The crash and the stop replay real, verified QNX 8 recordings, and a free six-step codelab shows how to rebuild them.</div>
     </section>
-    <section class="beat" data-start="109.467" data-end="116.6">
-      <div class="meta">BEAT 16 · AEGISQNX · 01:49–01:56 · voice 4.18s</div>
+    <section class="beat" data-start="109.533" data-end="114.767">
+      <div class="meta">BEAT 16 · AEGISQNX · 01:49–01:54 · voice 4.18s</div>
       <div class="text">AegisQNX. Follow a fault from the road, all the way to the packet.</div>
     </section>
   </main>
   <script>
     let elapsed = 0, running = false, last = 0;
-    const total = 116.6;
+    const total = 114.767;
     function render() {
       const m = String(Math.floor(elapsed / 60)).padStart(2, '0');
       const s = (elapsed % 60).toFixed(1).padStart(4, '0');
-      document.getElementById('clock').textContent = m + ':' + s + ' / 01:56';
+      document.getElementById('clock').textContent = m + ':' + s + ' / 01:54';
       document.querySelectorAll('.beat').forEach((el) => {
         const on = elapsed >= Number(el.dataset.start) && elapsed < Number(el.dataset.end);
         if (on && !el.classList.contains('active')) el.scrollIntoView({ block: 'center', behavior: 'smooth' });

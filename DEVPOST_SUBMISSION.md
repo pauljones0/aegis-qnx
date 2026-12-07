@@ -82,7 +82,7 @@ QNX SDP 8.0, C11, qcc, QEMU, secpol, tracelogger, qconn, Lua, PCAPNG, Node.js, W
 | [05 · Build and target proof](./assets/gallery/05-codelab-wireshark-cli.png) | Immutable policy, guest process types, checksums, and build provenance. |
 | [YouTube thumbnail](./assets/youtube-thumbnail.png) | 1280×720 launch-film thumbnail rendered from the real crash-versus-stop frame. Use it as the video and gallery cover. |
 | [Poster crop source](./assets/hero-chaos-storm.png) | Feature image for the landing page. |
-| [Launch film](./assets/aegis-qnx-demo.mp4) · [English captions](./assets/aegis-qnx-demo.vtt) | 1:56, 1080p at 30 fps, narrated, -16 LUFS, selectable English subtitle track. Upload to public YouTube and attach the URL in the Devpost video field. |
+| [Launch film](./assets/aegis-qnx-demo.mp4) · [English captions](./assets/aegis-qnx-demo.vtt) | 1:54.77, 1080p at 30 fps, narrated, -16 LUFS, selectable English subtitle track. Upload to public YouTube and attach the URL in the Devpost video field. |
 
 Use the YouTube thumbnail as the gallery cover. Paste the codelab URL into the designated tutorial field.
 

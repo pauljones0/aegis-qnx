@@ -167,22 +167,22 @@ Load a trace from a different system,
 and it maps the new processes on its own.
 
 15.1
-00:01:42.347 --> 00:01:44.327
+00:01:42.347 --> 00:01:44.413
 The crash and the stop replay real,
 
 15.2
-00:01:44.327 --> 00:01:46.122
-checksummed QNX 8 recordings,
+00:01:44.413 --> 00:01:46.092
+verified QNX 8 recordings,
 
 15.3
-00:01:46.122 --> 00:01:49.031
+00:01:46.092 --> 00:01:49.127
 and a free six-step codelab shows how to
 rebuild them.
 
 16.1
-00:01:49.897 --> 00:01:52.196
+00:01:49.963 --> 00:01:52.263
 AegisQNX. Follow a fault from the road,
 
 16.2
-00:01:52.196 --> 00:01:53.773
+00:01:52.263 --> 00:01:53.839
 all the way to the packet.

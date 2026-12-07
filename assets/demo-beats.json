@@ -237,13 +237,13 @@
       "scene": "codelab",
       "shot": "codelab",
       "kicker": "REBUILD IT",
-      "narration": "The crash and the stop replay real, checksummed QNX 8 recordings, and a free six-step codelab shows how to rebuild them.",
+      "narration": "The crash and the stop replay real, verified QNX 8 recordings, and a free six-step codelab shows how to rebuild them.",
       "leadSec": 0.3,
       "tailSec": 0.2,
       "startSec": 101.967,
-      "endSec": 109.467,
+      "endSec": 109.533,
       "voiceStartSec": 102.267,
-      "voiceSec": 6.984
+      "voiceSec": 7.08
     },
     {
       "id": 16,
@@ -253,13 +253,13 @@
       "kicker": "AEGISQNX",
       "narration": "AegisQNX. Follow a fault from the road, all the way to the packet.",
       "leadSec": 0.35,
-      "tailSec": 2.6,
-      "startSec": 109.467,
-      "endSec": 116.6,
-      "voiceStartSec": 109.817,
+      "tailSec": 0.72,
+      "startSec": 109.533,
+      "endSec": 114.767,
+      "voiceStartSec": 109.883,
       "voiceSec": 4.176
     }
   ],
-  "runtimeSec": 116.6,
+  "runtimeSec": 114.767,
   "voiceSource": "edge-tts en-US-AndrewMultilingualNeural +12%"
 }

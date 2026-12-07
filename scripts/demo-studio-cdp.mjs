@@ -161,6 +161,8 @@ export async function launchChromium(profileDir, { width = 1920, height = 1080 }
       '--remote-debugging-port=0',
       '--disable-extensions',
       '--headless=new',
+      '--workers=1',
+      '--disable-dev-shm-usage',
       '--no-sandbox',
       '--disable-gpu-sandbox',
       '--disable-background-timer-throttling',

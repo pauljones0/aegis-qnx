@@ -56,13 +56,13 @@
   {
     "id": 5,
     "startSec": 101.967,
-    "endSec": 116.6,
+    "endSec": 114.767,
     "tag": "REBUILD IT",
     "title": "Real recordings and a six-step codelab",
     "beats": [
       15,
       16
     ],
-    "narration": "The crash and the stop replay real, checksummed QNX 8 recordings, and a free six-step codelab shows how to rebuild them. AegisQNX. Follow a fault from the road, all the way to the packet."
+    "narration": "The crash and the stop replay real, verified QNX 8 recordings, and a free six-step codelab shows how to rebuild them. AegisQNX. Follow a fault from the road, all the way to the packet."
   }
 ]

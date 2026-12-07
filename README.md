@@ -16,7 +16,7 @@
 <a href="./assets/aegis-qnx-demo.mp4"><img src="./assets/youtube-thumbnail.png" width="490" alt="Launch film thumbnail: same bug, one car crashes, one car stops 12.76 m short. Watch the film."></a>
 <img src="./assets/aegis-qnx-demo.gif" width="320" alt="Animated loop: the cursor presses Play, the shared-program car crashes while the isolated car stops 12.76 m short, then one rulebook switch flips in the Policy Sandbox.">
 
-[Watch the 1:56 launch film](./assets/aegis-qnx-demo.mp4) · [English captions](./assets/aegis-qnx-demo.vtt) · [Read the engineering story](./BLOG_POST.md)
+[Watch the 1:54.77 launch film](./assets/aegis-qnx-demo.mp4) · [English captions](./assets/aegis-qnx-demo.vtt) · [Read the engineering story](./BLOG_POST.md)
 
 </div>
 
@@ -102,7 +102,7 @@ The immutable `.secpol` confines seven process types and six custom abilities. T
 | --- | --- |
 | **Live QNX 8.0** | Both C11 architectures execute in the guest. The host bridge receives native telemetry and can attach to a local QEMU guest, query `qconn` on port 8000, or retrieve traces via SSH and `tracelogger`. |
 | **Verified QEMU replay** | The hosted cockpit renders checked-in native target captures. Seven scenarios each include a `.kev` file and a JSONL wire-tap record. |
-| **Interactive Sandbox** | The browser runs EV physics and policy counterfactuals. Shipped policy stops at 13.97 m in the motor what-if, while the verified native motor run stops at 12.65 m. The generic import button uses a labeled synthetic `.kev` fixture. |
+| **Interactive Sandbox** | The browser runs EV physics and policy counterfactuals. With the shipped policy, the browser predicts 13.97 m of clearance in Chaos Storm (13.966 m before rounding) and 13.86 m in Rogue Motor. The verified QNX Rogue Motor capture records 12.65 m. The generic import button uses a labeled synthetic `.kev` fixture. |
 
 The free QNX Everywhere SDP 8.0 installation omits the commercial Adaptive Partitioning headers and tooling. The project uses native `SCHED_SPORADIC` with an 8 ms budget per 50 ms replenishment interval and fixed-priority safety channels. The Chaos Storm Fused trace records seven demotions and seven replenishments. [SDK probe and guest evidence](./SPIKE_LOG.md)
 

@@ -21,7 +21,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -68,7 +67,7 @@ const SCENES = {
     url: app({ ...chaos, tick: '32', traceView: 'policy', traceLayout: 'split' }),
     ready: `${stageReady} && document.querySelectorAll('[data-rule-id]').length >= 5`,
     camStart: { target: '.policy-rule-list', fit: 0.86, maxS: 1.75 },
-    watch: [{ id: 'sim-impact', expr: phase('COLLIDED'), kind: 'thud', gainDb: -3 }],
+    watch: [{ id: 'sim-impact', expr: `${phase('COLLIDED')} && document.querySelector('.telemetry-rail.right .rm-gap')?.textContent === '0.0m'`, kind: 'thud', gainDb: -3 }],
   },
   xray: {
     url: app({ ...chaos, tick: '19', xray: '1', trace: '0' }),
@@ -89,7 +88,7 @@ const SCENES = {
   forensics: {
     url: app({ ...chaos, tick: '75', traceSource: 'fused', traceLayout: 'full', traceView: 'copilot' }),
     ready: `${tickReady(75)} && document.querySelectorAll('.copilot-chain-item').length >= 1 && Boolean(document.querySelector('.discovery-generic-btn'))`,
-    camStart: { target: '.copilot-prompt-row', fit: 0.82, maxS: 1.6, dy: 40 },
+    camStart: { target: '.copilot-prompt-row', fit: 0.82, maxS: 1.6, dy: 40, drift: 0.014 },
     watch: [{ id: 'imported', expr: `(document.querySelector('.discovery-card .verified-badge')?.textContent || '') === 'IMPORTED TRACE'`, kind: 'chime', gainDb: -6 }],
   },
   codelab: {
@@ -107,7 +106,7 @@ const SCENES = {
     url: '/__studio/endcard.html',
     subject: '#card',
     subjectStyle: { boxShadow: 'none', borderRadius: '0', background: 'transparent' },
-    ready: `Boolean(document.querySelector('#card'))`,
+    ready: `document.getElementById('shot').naturalWidth > 0`,
     camStart: { S: 1.0, drift: 0.008 },
   },
 };
@@ -128,10 +127,10 @@ const SHOTS = {
     b.cam(b.sec(1.7), { S: 1.06, fx: 960, fy: 580, drift: 0.018, omega: 3.2 });
     const impact = playT + (56 - 14) * PLAY_TICK_SEC;
     const stop = playT + (75 - 14) * PLAY_TICK_SEC;
-    b.badge(impact + 0.08, { id: 'crash', value: 'CRASHED', label: 'one shared program', tone: 'crit', screen: { x: 96, y: 700 } });
-    b.badge(stop + 0.45, { id: 'stop', value: '12.76 m', label: 'to spare · safe stop', tone: 'ok', screen: { x: 1824, y: 700, align: 'right' } });
-    b.lower(stop + 0.9, { html: 'Same bug. <em>Two outcomes.</em>', until: b.end(0.05) });
-    return { playT, impact, stop };
+    b.badge(impact + 0.08, { id: 'crash', value: 'CRASHED', label: 'one shared program', tone: 'crit' });
+    b.badge(stop + 0.45, { id: 'stop', value: '12.76 m', label: 'to spare · safe stop', tone: 'ok' });
+    b.lower(Math.min(stop + 0.9, b.end(0.4)), { html: 'Same bug. <em>Two outcomes.</em>', until: b.end(0.05) });
+    return { playT, thumbAt: Math.min(stop + 0.35, b.end(0.4)) };
   },
   'left-pane'(b) {
     b.unbadge(b.sec(0.1), 'crash');
@@ -139,7 +138,7 @@ const SHOTS = {
     b.cam(b.sec(0.05), { S: 1.32, fx: 470, fy: 640, whoosh: true, omega: 4.2 });
     b.cursorIn(b.at(0.42), '.telemetry-rail.left .rail-badge', { dur: 0.8, fromX: 0.3 });
     b.cam(b.at(0.45), { S: 1.42, fx: 470, fy: 820, omega: 3.6 });
-    b.badge(b.at(0.72), { id: 'killed', value: '1 bug', label: 'took down the whole car', tone: 'crit', anchor: '.telemetry-rail.left .rail-badge', place: 'above', gap: 30 });
+    b.badge(b.at(0.72), { id: 'killed', value: '1 bug', label: 'took down the whole car', tone: 'crit' });
     b.cursorOut(b.end(0.5), { dir: 'bottom', dur: 0.5 });
   },
   rooms(b) {
@@ -160,7 +159,7 @@ const SHOTS = {
   keys(b) {
     const rule = '[data-rule-id="deny_ivi_motor_write"]';
     b.cam(b.sec(0.05), { target: '.policy-rule-list', fit: 0.9, maxS: 1.8, drift: 0.01 });
-    b.badge(b.at(0.32), { id: 'nokey', value: 'NO KEY', label: 'touchscreen → motor', tone: 'ok', anchor: rule, place: 'right', gap: 26 });
+    b.badge(b.at(0.32), { id: 'nokey', value: 'NO KEY', label: 'touchscreen → motor', tone: 'ok' });
     b.cursorIn(b.at(0.62), rule, { dur: 0.85, fromX: 0.4 });
   },
   diff(b) {
@@ -168,17 +167,22 @@ const SHOTS = {
     b.click(b.sec(0.12), rule);
     b.unbadge(b.sec(0.15), 'nokey');
     b.cam(b.sec(0.35), { target: '.policy-diff-card', fit: 0.88, maxS: 1.6, whoosh: true, omega: 4.4 });
-    b.badge(b.at(0.3), { id: 'diff', value: '+1 line', label: 'the touchscreen now holds the motor key', tone: 'warn', anchor: '.policy-diff-card', place: 'center' });
-    b.move(b.at(0.42), '.policy-run-btn', { dur: 0.7 });
-    b.click(b.at(0.88), '.policy-run-btn');
-    b.unbadge(b.at(0.88), 'diff');
-    b.cam(b.at(0.9), { S: 1.18, fx: 960, fy: 230, whoosh: true, omega: 3.8 });
+    b.badge(b.at(0.3), { id: 'diff', value: '+1 line', label: 'the touchscreen now holds the motor key', tone: 'warn' });
+    b.cam(b.at(0.36), { target: '.policy-run-btn', S: 1.42, omega: 6 });
+    b.move(b.at(0.37), '.policy-run-btn', { dur: 0.58 });
+    b.click(b.at(0.58), '.policy-run-btn');
+    b.unbadge(b.at(0.58), 'diff');
+    const road = b.at(0.58) + 0.32;
+    b.cursorOut(road, { dir: 'left', dur: 0.38 });
+    b.cam(road, { S: 1, drift: 0, whoosh: true, omega: 6.4 });
+    b.js(road, `document.querySelector('.split-stage').classList.add('studio-road')`);
   },
   outcome(b) {
-    b.cursorOut(b.sec(0.2), { dir: 'bottom', dur: 0.5 });
-    b.cam(b.at(0.08), { target: '.policy-compare-card', fit: 0.9, maxS: 1.55, whoosh: true, omega: 4.0 });
-    b.badge(b.at(0.3), { id: 'qnx35', value: '35 mph', label: 'protected car, key handed over', tone: 'warn', anchor: { sel: '.policy-compare-table .pct-qnx', text: '35 mph' }, place: 'right', gap: 14 });
-    b.badge(b.at(0.76), { id: 'mono73', value: '73 mph', label: 'single-program car', tone: 'crit', anchor: { sel: '.policy-compare-table .pct-mono', text: '73 mph impact' }, place: 'above', gap: 16 });
+    // Leave both lanes in frame through the isolated car's impact, then read the table.
+    b.js(b.at(0.54), `document.querySelector('.split-stage').classList.remove('studio-road')`);
+    b.cam(b.at(0.56), { target: '.policy-compare-card', fit: 0.9, maxS: 1.55, whoosh: true, omega: 4.0 });
+    b.badge(b.at(0.50), { id: 'qnx35', value: '35 mph', label: 'protected car, key handed over', tone: 'warn' });
+    b.badge(b.at(0.76), { id: 'mono73', value: '73 mph', label: 'single-program car', tone: 'crit' });
   },
   restore(b) {
     const restore = '.policy-actions button[title^="Restore the shipped"]';
@@ -187,7 +191,7 @@ const SHOTS = {
     b.unbadge(b.at(0.16), 'qnx35');
     b.unbadge(b.at(0.16), 'mono73');
     b.cam(b.at(0.3), { target: { sel: '.policy-compare-table tr', text: 'Motor' }, fit: 0.9, maxS: 1.7, omega: 4.2 });
-    b.badge(b.at(0.62), { id: 'denied', value: 'DENIED', label: 'the motor refuses the order', tone: 'ok', anchor: { sel: '.policy-compare-table .pct-qnx', text: 'TORQUE_CUT' }, place: 'below', gap: 18, blip: false });
+    b.badge(b.at(0.62), { id: 'denied', value: 'DENIED', label: 'the motor refuses the order', tone: 'ok', blip: false });
     b.sfx('chime', b.at(0.64), -8);
     b.cursorOut(b.end(0.75), { dir: 'right', dur: 0.5 });
   },
@@ -195,21 +199,18 @@ const SHOTS = {
     b.cursorIn(b.sec(0.1), playBtn, { dur: 0.75, fromX: 0.3 });
     b.click(b.sec(0.9), playBtn);
     b.cursorOut(b.sec(1.25), { dir: 'bottom', dur: 0.55 });
-    const card = (i) => ({ sel: '.xray-sandbox-card', index: i });
-    b.cam(b.sec(1.05), { target: '.xray-qnx-wrap', fit: 0.97, maxS: 1.8, whoosh: true, omega: 4.6 });
-    b.cam(b.at(0.26), { target: card(0), fit: 0.5, maxS: 2.4, dx: 90, omega: 3.4 });
-    b.cam(b.at(0.46), { target: card(2), fit: 0.5, maxS: 2.4, omega: 3.4 });
-    b.cam(b.at(0.68), { target: card(4), fit: 0.5, maxS: 2.4, omega: 3.4 });
+    // Frame the complete five-card row. A slow push leaves room at both ends.
+    b.cam(b.sec(1.05), { target: '.xray-qnx-wrap', fit: 0.78, maxS: 1.62, drift: 0.009, whoosh: true, omega: 4.6 });
   },
   lifeguards(b) {
     b.cam(b.sec(0.05), { S: 1.25, fx: 1440, fy: 640, whoosh: true, omega: 3.8 });
     b.cam(b.at(0.34), { target: '.telemetry-rail.right', fit: 0.96, maxS: 1.9, omega: 3.6 });
-    b.badge(b.at(0.3), { id: 'aeb', value: 'AEB 100%', label: 'brakes clamped', tone: 'ok', anchor: '.telemetry-rail.right .rm-brake', place: 'above', gap: 26, size: 'small' });
-    b.badge(b.at(0.48), { id: 'cut', value: '0 N·m', label: 'motor cut', tone: 'warn', anchor: '.telemetry-rail.right .rm-motor', place: 'above', gap: 26, size: 'small' });
+    b.badge(b.at(0.3), { id: 'aeb', value: 'AEB 100%', label: 'brakes clamped', tone: 'ok' });
+    b.badge(b.at(0.48), { id: 'cut', value: '0 N·m', label: 'motor cut', tone: 'warn' });
     b.unbadge(b.at(0.7), 'aeb');
     b.unbadge(b.at(0.7), 'cut');
     b.cursorIn(b.at(0.62), '.rail-ecus', { dur: 0.7, fromX: 0.8 });
-    b.badge(b.at(0.8), { id: 'restart', value: '2 restarts', label: 'LiDAR + planner back online', tone: 'ok', anchor: '.rail-ecus', place: 'above', gap: 26, size: 'small' });
+    b.badge(b.at(0.8), { id: 'restart', value: '2 restarts', label: 'LiDAR + planner back online', tone: 'ok' });
     b.cursorOut(b.end(0.42), { dir: 'right', dur: 0.4 });
   },
   budget(b) {
@@ -219,18 +220,22 @@ const SHOTS = {
     b.cursorOut(b.sec(1.3), { dir: 'bottom', dur: 0.55 });
     b.cam(b.sec(1.0), { target: '.sched-matrix-card', fit: 0.98, maxS: 1.3, whoosh: true, omega: 4.0 });
     b.cam(b.at(0.42), { target: ivi, S: 1.5, dx: 300, omega: 3.4 });
-    b.badge(b.at(0.55), { id: 'demote', value: '10 → 2', label: 'budget spent: back of the line', tone: 'warn', anchor: ivi, place: 'above', gap: 24 });
-    b.badge(b.at(0.86), { id: 'refill', value: '2 → 10', label: 'budget refilled', tone: 'ok', anchor: ivi, place: 'below', gap: 24 });
+    b.badge(b.at(0.55), { id: 'demote', value: '10 → 2', label: 'budget spent: back of the line', tone: 'warn' });
+    b.badge(b.at(0.86), { id: 'refill', value: '2 → 10', label: 'budget refilled', tone: 'ok' });
   },
   receipts(b) {
-    const filter = '.ws-filter-input';
+    const pill = { sel: '.ws-qchip', text: 'EPERM / ESRCH' };
     b.cam(b.sec(0.05), { target: '.ws-head-tick', fit: 0.6, maxS: 1.75, drift: 0.01 });
-    b.badge(b.at(0.48), { id: 'events', value: '118,415', label: 'kernel events · one run', tone: 'info', anchor: '.ws-head-tick', place: 'below', gap: 22 });
+    b.badge(b.at(0.48), { id: 'events', value: '118,415', label: 'kernel events · one run', tone: 'info' });
     b.cam(b.at(0.62), { target: '.ws-filter-bar', fit: 0.98, maxS: 1.3, ay: 2.4, whoosh: true, omega: 4.2 });
-    b.cursorIn(b.at(0.58), filter, { dur: 0.7, fromX: 0.3 });
+    b.cursorIn(b.at(0.58), pill, { dur: 0.7, fromX: 0.3 });
     b.unbadge(b.at(0.7), 'events');
-    b.click(b.at(0.72), filter, { action: 'none' });
-    b.type(b.at(0.76), filter, 'err == EPERM || err == ESRCH', { dur: 1.1 });
+    const filterTime = b.at(0.76);
+    const typingSec = Math.max(0, Math.min(1.1, b.end(0.2) - filterTime));
+    // The real quick-filter click applies the complete predicate. Reveal it at reading speed.
+    b.click(filterTime, pill, { js: `document.querySelector('.ws-filter-input').animate(
+      [{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0% 0 0)' }],
+      { duration: ${Math.round(typingSec * 1000)}, easing: 'steps(28, end)' })` });
   },
   refused(b) {
     const row = { sel: 'tr.ws-pkt-row', text: ['DCMD_AEGIS_SET_CMD', 'EPERM'] };
@@ -238,7 +243,7 @@ const SHOTS = {
     b.move(b.sec(0.05), row, { dur: 0.6 });
     b.click(b.at(0.14), row);
     b.cam(b.at(0.18), { target: row, fit: 0.98, maxS: 1.5, ay: 2.2, omega: 4.2 });
-    b.badge(b.at(0.3), { id: 'refused', value: 'REFUSED', label: 'touchscreen forged “brakes = 0%”', tone: 'crit', anchor: row, place: 'above', gap: 18 });
+    b.badge(b.at(0.3), { id: 'refused', value: 'REFUSED', label: 'touchscreen forged “brakes = 0%”', tone: 'crit' });
     b.unbadge(b.at(0.56), 'refused');
     b.move(b.at(0.52), field, { dur: 0.6 });
     b.click(b.at(0.7), field);
@@ -253,7 +258,7 @@ const SHOTS = {
     b.click(b.at(0.08), ask);
     b.move(b.at(0.12), diagnose, { dur: 0.45 });
     b.click(b.at(0.24), diagnose);
-    b.cam(b.at(0.28), { target: '.copilot-answer-box', fit: 0.88, maxS: 1.7, omega: 4.2 });
+    b.cam(b.at(0.24) + 0.12, { target: '.copilot-timeline-card .card-head-row', S: 1.52, drift: 0.014, omega: 3.5 });
     b.cam(b.at(0.56), { target: { sel: '.copilot-chain-item', index: 1 }, fit: 0.9, maxS: 1.65, whoosh: true, omega: 4.0 });
     b.move(b.at(0.6), cite, { dur: 0.55 });
     b.click(b.at(0.86), cite);
@@ -261,21 +266,21 @@ const SHOTS = {
   },
   generic(b) {
     const tab = { sel: '.wb-tab', text: 'AI Forensics' };
-    b.badge(b.sec(0.05), { id: 'proof', value: '#14553', label: 'the packet behind the claim', tone: 'info', anchor: 'tr.ws-pkt-row.selected', place: 'below', gap: 14, size: 'small' });
+    b.badge(b.sec(0.05), { id: 'proof', value: '#14553', label: 'the packet behind the claim', tone: 'info' });
     b.move(b.at(0.06), tab, { dur: 0.5 });
     b.unbadge(b.at(0.2), 'proof');
     b.click(b.at(0.2), tab);
     b.cam(b.at(0.24), { target: '.discovery-card', fit: 0.86, maxS: 1.6, whoosh: true, omega: 4.2 });
     b.move(b.at(0.3), '.discovery-generic-btn', { dur: 0.55 });
     b.click(b.at(0.46), '.discovery-generic-btn');
-    b.badge(b.at(0.8), { id: 'mapped', value: 'NEW SYSTEM', label: 'processes mapped on their own', tone: 'ok', anchor: '.discovery-card', place: 'center', blip: false });
+    b.badge(b.at(0.8), { id: 'mapped', value: 'NEW SYSTEM', label: 'processes mapped on their own', tone: 'ok', blip: false });
     b.cursorOut(b.end(0.5), { dir: 'right', dur: 0.45 });
   },
   codelab(b) {
     const nav = 'a.nav-step[href="#step-2"]';
     b.cam(b.sec(0.05), { S: 0.96, drift: 0.01 });
     b.cursorIn(b.sec(0.2), nav, { dur: 0.8, fromX: 0.2 });
-    b.badge(b.at(0.2), { id: 'six', value: '6 steps', label: 'free codelab', tone: 'ok', anchor: 'aside', place: 'right', gap: 28, size: 'small' });
+    b.badge(b.at(0.2), { id: 'six', value: '6 steps', label: 'free codelab', tone: 'ok' });
     b.click(b.at(0.46), nav, {
       action: 'none',
       js: `document.querySelectorAll('.nav-step').forEach((a) => a.classList.toggle('active', a.hash === '#step-2'))`,
@@ -286,7 +291,7 @@ const SHOTS = {
     b.cursorOut(b.at(0.62), { dir: 'bottom', dur: 0.5 });
   },
   endcard(b) {
-    b.js(b.sec(0), `window.__endcardStart = ${b.sec(0)}`);
+    b.js(b.sec(0), `window.__endcardDuration = ${b.end(0) - b.sec(0)}`);
     b.cursorIn(b.end(2.3), '#cta', { dur: 0.9, fromX: 0.62 });
   },
 };
@@ -349,10 +354,6 @@ function choreograph(scene, totalScenes) {
         push({ type: 'click', t, target, ...o });
         cue('click', t, o.clickDb ?? -2);
       },
-      type: (t, target, text, o = {}) => {
-        push({ type: 'type', t, target, text, ...o });
-        for (let i = 0; i < text.length; i += 3) cue('click', t + (o.dur ?? 1.2) * (i / text.length), -17);
-      },
       js: (t, code) => push({ type: 'js', t, code }),
       scroll: (t, o) => push({ type: 'scroll', t, ...o }),
       badge: (t, o) => {
@@ -364,7 +365,7 @@ function choreograph(scene, totalScenes) {
       sfx: (kind, t, gainDb = 0, extra = {}) => cue(kind, t, gainDb, extra),
     };
     if (beat.kicker && beat.kicker !== lastKicker && scene.name !== 'endcard') {
-      push({ type: 'kicker', t: t0, num: String(beat.chapter).padStart(2, '0'), text: beat.kicker });
+      push({ type: 'kicker', t: t0, num: String(beat.id).padStart(2, '0'), text: beat.kicker });
       lastKicker = beat.kicker;
     }
     const shot = SHOTS[beat.shot];
@@ -476,7 +477,7 @@ function writeDocs(cfg, timeline, voice) {
     <div><span class="clock" id="clock">00:00.0 / ${mmss(total)}</span> <button onclick="toggle()">Play / Pause</button> <button onclick="resetPrompt()">Reset</button></div>
   </header>
   <main>
-${chapters.map((ch) => `    <h2>${String(ch.id).padStart(2, '0')} · ${esc(ch.tag)} — ${esc(ch.title)} (${mmss(ch.startSec)})</h2>
+${chapters.map((ch) => `    <h2>${String(ch.id).padStart(2, '0')} · ${esc(ch.tag)} · ${esc(ch.title)} (${mmss(ch.startSec)})</h2>
 ${timeline.filter((b) => b.chapter === ch.id).map((b) => `    <section class="beat" data-start="${r3(b.startSec)}" data-end="${r3(b.endSec)}">
       <div class="meta">BEAT ${String(b.id).padStart(2, '0')} · ${esc(b.kicker)} · ${mmss(b.startSec)}–${mmss(b.endSec)} · voice ${b.voiceSec.toFixed(2)}s</div>
       <div class="text">${esc(b.narration)}</div>
@@ -519,6 +520,8 @@ ${timeline.filter((b) => b.chapter === ch.id).map((b) => `    <section class="be
 const FONT_STACK = `Inter, 'Segoe UI', system-ui, -apple-system, sans-serif`;
 const MONO_STACK = `'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace`;
 
+// Seven rows of eight road frames, sampled at 10 fps from the verified opening replay.
+const REPLAY_FRAMES = 56;
 const ENDCARD_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8" /><title>AegisQNX</title>
 <style>
@@ -540,14 +543,11 @@ const ENDCARD_HTML = `<!doctype html>
   .link { padding: 18px 22px; border-radius: 16px; background: #0f2a2c; border: 1px solid rgba(62,230,196,.38); font: 600 20px/1.3 ${MONO_STACK}; color: #e6fbf6; white-space: nowrap; }
   .link em { display: block; font: 800 14px/1 ${FONT_STACK}; font-style: normal; letter-spacing: .16em; text-transform: uppercase; color: #75f1db; margin-bottom: 9px; }
   .credit { margin-top: 26px; font: 500 19px/1 ${FONT_STACK}; color: #8aa0b6; }
-  .shot { position: relative; margin: 0; border-radius: 20px; overflow: hidden; aspect-ratio: 16 / 9;
+  .shot { position: relative; margin: 0; border-radius: 20px; overflow: hidden; aspect-ratio: 2 / 1;
           box-shadow: 0 40px 110px rgba(0,0,0,.6), 0 0 0 1px rgba(160,220,230,.18); }
-  .shot img { width: 100%; height: 100%; object-fit: cover; display: block; transform-origin: 50% 60%; }
+  .shot #replay { position: absolute; inset: 0; background: url('/__studio/replay.jpg') 0 0 / 800% 700%; }
+  #shot { display: none; }
   .shot .split { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: rgba(255,255,255,.55); }
-  .chip { position: absolute; bottom: 18px; padding: 10px 14px 11px; border-radius: 12px; background: rgba(5,9,15,.9); font: 800 24px/1 ${FONT_STACK}; letter-spacing: -0.01em; }
-  .chip small { display: block; margin-top: 6px; font: 700 13px/1 ${MONO_STACK}; letter-spacing: .12em; color: #c9d7e6; }
-  .chip.bad { left: 18px; color: #ff5f57; border-left: 5px solid #ff5f57; }
-  .chip.good { right: 18px; text-align: right; color: #3ee6c4; border-right: 5px solid #3ee6c4; }
   .caption { margin-top: 18px; font: 500 18px/1.4 ${FONT_STACK}; color: #8aa0b6; }
 </style></head>
 <body>
@@ -559,7 +559,7 @@ const ENDCARD_HTML = `<!doctype html>
     <div class="stats">
       <div class="stat" data-in="1.0"><b data-count="12.76" data-dec="2" data-suffix=" m">0</b><span>safe-stop gap from a verified QNX 8 capture</span></div>
       <div class="stat" data-in="1.12"><b data-count="118415" data-sep="1">0</b><span>kernel events in one run</span></div>
-      <div class="stat" data-in="1.24"><b data-count="14">0</b><span>checksummed capture files</span></div>
+      <div class="stat" data-in="1.24"><b data-count="14">0</b><span>verified capture files</span></div>
     </div>
     <div class="links">
       <div class="link" id="cta" data-in="1.7"><em>Open the cockpit</em>pauljones0.github.io/aegis-qnx</div>
@@ -568,24 +568,25 @@ const ENDCARD_HTML = `<!doctype html>
     <div class="credit" data-in="2.2">Paul Jones · @pauljones0 · MIT licensed</div>
   </div>
   <div>
-    <figure class="shot" data-in="0.5" data-y="60"><img id="shot" src="/__studio/thumb-src.jpg" alt="" /><div class="split"></div>
-      <div class="chip bad" data-in="0.95">CRASHED<small>ONE SHARED PROGRAM</small></div>
-      <div class="chip good" data-in="1.15">STOPPED 12.76 m SHORT<small>FIVE ISOLATED PARTS · QNX 8.0</small></div>
+    <figure class="shot" data-in="0.5" data-y="60"><img id="shot" src="/__studio/replay.jpg" alt="" /><div id="replay"></div><div class="split"></div>
     </figure>
-    <div class="caption" data-in="1.4">Same bug, same highway, same QNX 8.0 guest.</div>
+    <div class="caption" data-in="1.4">Chaos Storm replay · One shared program on the left, five isolated processes on the right.</div>
   </div>
 </div></div>
 <script>
   const els = [...document.querySelectorAll('[data-in]')];
-  const shot = document.getElementById('shot');
+  const replay = document.getElementById('replay');
   const out4 = (k) => 1 - Math.pow(1 - k, 4);
   const fmt = (v, el) => {
     if (el.dataset.sep) return Math.round(v).toLocaleString('en-US') + (el.dataset.suffix || '');
     return v.toFixed(Number(el.dataset.dec || 0)) + (el.dataset.suffix || '');
   };
   window.__studioScene = (t) => {
-    const lt = t - (window.__endcardStart ?? 0);
-    shot.style.transform = 'scale(' + (1.02 + 0.07 * Math.min(1, Math.max(0, lt / 7))).toFixed(4) + ')';
+    const lt = t;
+    const progress = Math.min(1, t / Math.max(0.1, window.__endcardDuration - 1 / 30));
+    const frame = Math.round(progress * (${REPLAY_FRAMES} - 1));
+    replay.style.backgroundPosition = (frame % 8 * 100 / 7) + '% ' + (Math.floor(frame / 8) * 100 / 6) + '%';
+
     for (const el of els) {
       const d = lt - Number(el.dataset.in);
       if (d < 0) { el.style.opacity = '0'; continue; }
@@ -607,24 +608,21 @@ const THUMB_HTML = `<!doctype html>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; width: 1280px; height: 720px; overflow: hidden; background: #04070c; font-family: ${FONT_STACK}; }
-  .bg { position: absolute; inset: 0; background: url('/__studio/thumb-src.jpg') center 58% / 128% auto no-repeat; filter: saturate(1.15) contrast(1.08); }
-  .shade { position: absolute; inset: 0; background:
-      linear-gradient(180deg, rgba(4,7,12,.92) 0%, rgba(4,7,12,.55) 30%, rgba(4,7,12,0) 52%, rgba(4,7,12,.15) 72%, rgba(4,7,12,.9) 100%); }
-  .split { position: absolute; left: 638px; top: 150px; bottom: 0; width: 4px; background: linear-gradient(#ffffff00, #ffffffcc 30%, #ffffffcc 70%, #ffffff00); }
-  h1 { position: absolute; left: 0; right: 0; top: 26px; margin: 0; text-align: center; font: 900 98px/0.95 ${FONT_STACK}; letter-spacing: -0.045em; color: #fff;
-       text-shadow: 0 6px 30px rgba(0,0,0,.65); }
+  .bg { position: absolute; inset: 158px 0 91px; background: url('/__studio/thumb-src.jpg') center 54% / 100% auto no-repeat; }
+  h1 { position: absolute; inset: 0 0 auto; height: 158px; margin: 0; display: grid; place-content: center; text-align: center;
+       font: 900 73px/.92 ${FONT_STACK}; letter-spacing: -.04em; color: #fff; background: #07111d; }
   h1 em { font-style: normal; color: #ffb547; }
-  .tag { position: absolute; bottom: 36px; padding: 16px 22px 18px; border-radius: 16px; background: rgba(5,9,15,.88); box-shadow: 0 16px 40px rgba(0,0,0,.6); }
-  .tag b { display: block; font: 900 64px/0.95 ${FONT_STACK}; letter-spacing: -0.04em; }
-  .tag span { display: block; margin-top: 8px; font: 700 21px/1 ${MONO_STACK}; letter-spacing: .12em; color: #c9d7e6; }
+  .tag { position: absolute; bottom: 9px; padding: 3px 18px 6px; border-radius: 16px; background: rgba(5,9,15,.88); box-shadow: 0 16px 40px rgba(0,0,0,.6); }
+  .tag b { display: block; font: 900 46px/0.95 ${FONT_STACK}; letter-spacing: -0.04em; }
+  .tag span { display: block; margin-top: 8px; font: 700 17px/1 ${MONO_STACK}; letter-spacing: .12em; color: #c9d7e6; }
   .l { left: 34px; border-left: 8px solid #ff5f57; } .l b { color: #ff5f57; }
   .r { right: 34px; text-align: right; border-right: 8px solid #3ee6c4; } .r b { color: #3ee6c4; }
-  .brand { position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%); padding: 10px 18px; border-radius: 999px; background: #3ee6c4; color: #04130f;
+  .brand { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); padding: 10px 18px; border-radius: 999px; background: #3ee6c4; color: #04130f;
            font: 900 22px/1 ${FONT_STACK}; letter-spacing: -0.01em; white-space: nowrap; }
 </style></head>
 <body>
-  <div class="bg"></div><div class="shade"></div><div class="split"></div>
-  <h1>SAME BUG.<br><em>ONE CAR STOPS.</em></h1>
+  <div class="bg"></div>
+  <h1>SAME BUG.<em>ONE CAR STOPS.</em></h1>
   <div class="tag l"><b>CRASHED</b><span>ONE SHARED PROGRAM</span></div>
   <div class="tag r"><b>12.76 m</b><span>SAFE STOP · QNX 8.0</span></div>
   <div class="brand">AegisQNX</div>
@@ -638,7 +636,7 @@ function startEncoder(outFile) {
     '-y', '-loglevel', 'error',
     '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'mjpeg', '-i', '-',
     '-vf', 'scale=1920:1080:flags=lanczos:in_range=pc:out_range=tv,format=yuv420p',
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', '17', '-tune', 'film', '-r', String(FPS),
+    '-c:v', 'libx264', '-level', '4.2', '-preset', 'medium', '-crf', '17', '-tune', 'film', '-r', String(FPS),
     '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
     outFile,
   ], { stdio: ['pipe', 'inherit', 'inherit'] });
@@ -687,21 +685,34 @@ async function filmScene(cdp, baseUrl, scene, plan, encoder, opts = {}) {
     })()`);
     for (const line of res.log) console.warn(`\n[stage:${scene.name}] t=${t.toFixed(2)} ${line}`);
     res.watch.forEach((on, i) => {
-      if (on && !fired.has(i)) {
-        fired.add(i);
+      if (on && !fired.has(watch[i].id)) {
+        fired.add(watch[i].id);
         watchCues.push({ kind: watch[i].kind, t: r3(scene.startSec + t), gainDb: watch[i].gainDb ?? 0, from: watch[i].id });
         console.log(`\n[stage:${scene.name}] ${watch[i].id} on screen at ${(scene.startSec + t).toFixed(2)}s`);
       }
     });
-    if (opts.thumbAt !== undefined && f === opts.thumbAt) {
-      await cdp.evaluate(`(() => { const s = window.__stage; s.ov.style.display = 'none'; s.subject.style.transform = 'none'; s.subject.style.setProperty('border-radius', '0', 'important'); })()`);
-      await delay(60);
-      const { data } = await cdp.call('Page.captureScreenshot', { format: 'jpeg', quality: 95 });
-      await fsp.writeFile(path.join(RUN, 'thumb-src.jpg'), Buffer.from(data, 'base64'));
+    const replayIndex = (f - FPS) / 3;
+    const replayFrame = scene.name === 'storm' && Number.isInteger(replayIndex) && replayIndex >= 0 && replayIndex < REPLAY_FRAMES;
+    const thumbFrame = opts.thumbAt !== undefined && f >= opts.thumbAt && fired.has('stop');
+    if (replayFrame || thumbFrame) {
+      await cdp.evaluate(`(() => { const s = window.__stage; s.ov.style.display = 'none'; s.subject.style.transform = 'none'; s.subject.style.clipPath = 'none'; s.subject.style.setProperty('border-radius', '0', 'important'); })()`);
+      if (replayFrame) {
+        const clip = await cdp.evaluate(`(() => { const r = document.querySelector('.split-canvas').getBoundingClientRect();
+          return { x: r.x, y: r.y, width: r.width, height: r.height, scale: 0.4 }; })()`);
+        const { data } = await cdp.call('Page.captureScreenshot', { format: 'jpeg', quality: 90, clip });
+        await fsp.writeFile(path.join(RUN, `road-${String(replayIndex).padStart(2, '0')}.jpg`), Buffer.from(data, 'base64'));
+      }
+      if (thumbFrame) {
+        await fsp.writeFile(path.join(RUN, 'thumb-src.jpg'), await captureJpeg(cdp, 95));
+        opts.thumbAt = undefined;
+      }
       await cdp.evaluate(`(() => { const s = window.__stage; s.ov.style.display = ''; s.subject.style.removeProperty('border-radius'); s.applyCamera(); })()`);
     }
-    await encoder.write(await captureJpeg(cdp, 90));
+    if (encoder) await encoder.write(await captureJpeg(cdp, 90));
     if (f % 30 === 0) process.stdout.write(`\r[film] ${scene.name} ${f}/${scene.frames} (${((Date.now() - t0) / Math.max(1, f)).toFixed(0)} ms/frame)   `);
+  }
+  for (const event of watch) {
+    if (!fired.has(event.id)) throw new Error(`${scene.name}: ${event.id} never appeared on screen`);
   }
   process.stdout.write(`\r[film] ${scene.name} ${scene.frames} frames in ${((Date.now() - t0) / 1000).toFixed(1)}s                \n`);
   await cdp.evaluate(`window.__studio.setStepped(false)`);
@@ -790,7 +801,7 @@ function buildAudio(timeline, cues, total) {
 // Main
 // --------------------------------------------------------------------------------------------
 async function main() {
-  if (!fs.existsSync(path.join(DOCS, 'index.html'))) throw new Error('Missing docs/index.html — run "npm run build:pages" first');
+  if (!fs.existsSync(path.join(DOCS, 'index.html'))) throw new Error('Missing docs/index.html · run "npm run build:pages" first');
   await fsp.mkdir(RUN, { recursive: true });
   const cfg = JSON.parse(fs.readFileSync(BEATS_PATH, 'utf8'));
   if (cfg.beats.length < 10 || cfg.beats.length > 16) throw new Error('demo-beats.json must hold 10 to 16 beats');
@@ -813,19 +824,29 @@ async function main() {
     const { server, port } = await startStaticServer(DOCS, {
       '/__studio/endcard.html': { body: ENDCARD_HTML, type: 'text/html; charset=utf-8' },
       '/__studio/thumbnail.html': { body: THUMB_HTML, type: 'text/html; charset=utf-8' },
+      '/__studio/replay.jpg': { file: path.join(RUN, 'replay.jpg'), type: 'image/jpeg' },
       '/__studio/thumb-src.jpg': { file: path.join(RUN, 'thumb-src.jpg'), type: 'image/jpeg' },
     });
-    const profile = await fsp.mkdtemp(path.join(os.tmpdir(), 'aegis-studio-'));
-    const { chrome, cdp } = await launchChromium(profile);
+    const profile = await fsp.mkdtemp(path.join(RUN, 'chromium-'));
+    let chrome, cdp;
     try {
+      ({ chrome, cdp } = await launchChromium(profile));
       await installVirtualClock(cdp);
       const baseUrl = `http://127.0.0.1:${port}`;
       const encoder = startEncoder(videoPath);
+      const needsReplay = ONLY_SCENE === 'endcard' && !fs.existsSync(path.join(RUN, 'replay.jpg'));
       for (const [i, scene] of scenes.entries()) {
-        if (ONLY_SCENE && scene.name !== ONLY_SCENE) continue;
+        const replayOnly = needsReplay && scene.name === 'storm';
+        if (ONLY_SCENE && scene.name !== ONLY_SCENE && !replayOnly) continue;
         const opts = {};
-        if (scene.name === 'storm') opts.thumbAt = Math.round((plans[i].info.hook.stop + 0.35) * FPS);
-        watchCues.push(...(await filmScene(cdp, baseUrl, scene, plans[i], encoder, opts)));
+        if (scene.name === 'storm') opts.thumbAt = Math.round(plans[i].info.hook.thumbAt * FPS);
+        const take = replayOnly ? { ...scene, frames: Math.max(opts.thumbAt + 1, FPS + 3 * REPLAY_FRAMES) } : scene;
+        watchCues.push(...(await filmScene(cdp, baseUrl, take, plans[i], replayOnly ? null : encoder, opts)));
+        if (scene.name === 'storm') {
+          if (opts.thumbAt !== undefined) throw new Error('Opening replay did not reach a verified safe stop');
+          ff(['-i', path.join(RUN, 'road-%02d.jpg'), '-vf', 'scale=640:320:force_original_aspect_ratio=increase,crop=640:320,tile=8x7',
+            '-frames:v', '1', '-q:v', '2', path.join(RUN, 'replay.jpg')]);
+        }
       }
       await encoder.end();
       if (!ONLY_SCENE) {
@@ -838,8 +859,8 @@ async function main() {
         await fsp.writeFile(path.join(RUN, 'thumb-raw.png'), Buffer.from(data, 'base64'));
       }
     } finally {
-      cdp.close();
-      if (!chrome.killed) chrome.kill('SIGTERM');
+      cdp?.close();
+      if (chrome && !chrome.killed) chrome.kill('SIGTERM');
       server.close();
       await delay(300);
       await fsp.rm(profile, { recursive: true, force: true });
@@ -865,11 +886,11 @@ async function main() {
     '-i', videoPath, '-i', path.join(RUN, 'mix.wav'), '-i', path.join(ASSETS, 'aegis-qnx-demo.vtt'),
     '-map', '0:v:0', '-map', '1:a:0', '-map', '2:s:0',
     // Delivery encode: high-profile H.264 with a VBV cap keeps the master small enough for Git/Devpost.
-    '-c:v', 'libx264', '-preset', 'slow', '-crf', '21', '-maxrate', '4M', '-bufsize', '8M', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
+    '-c:v', 'libx264', '-level', '4.2', '-preset', 'slow', '-crf', '21', '-maxrate', '4M', '-bufsize', '8M', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
     '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-r', String(FPS),
     '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2',
     '-c:s', 'mov_text', '-metadata:s:s:0', 'language=eng', '-metadata:s:s:0', 'title=English',
-    '-metadata:s:a:0', 'language=eng', '-metadata', 'title=AegisQNX — follow a fault from the road to the packet',
+    '-metadata:s:a:0', 'language=eng', '-metadata', 'title=AegisQNX: follow a fault from the road to the packet',
     '-t', total.toFixed(3), '-movflags', '+faststart', mp4,
   ]);
 
@@ -877,13 +898,15 @@ async function main() {
   const hook = timeline[0];
   const keyFlip = timeline.find((b) => b.shot === 'diff');
   const gif = path.join(ASSETS, 'aegis-qnx-demo.gif');
-  const segA = [0.7, Math.min(hook.endSec - 0.5, 7.6)];
-  const segB = [keyFlip.startSec - 0.9, keyFlip.startSec + 2.1];
+  const segA = [0.7, Math.min(hook.endSec - 0.3, 7.05)];
+  const segB = [keyFlip.startSec - 0.35, keyFlip.startSec + 1.35];
   const gifFilter = (gfps, colors) => `[0:v]trim=${segA[0]}:${segA[1].toFixed(3)},setpts=PTS-STARTPTS[a];[0:v]trim=${segB[0].toFixed(3)}:${segB[1].toFixed(3)},setpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=1:a=0,fps=${gfps},scale=960:540:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=${colors}:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle`;
-  for (const [gfps, colors] of [[12, 128], [10, 96], [10, 64], [8, 48]]) {
+  for (const [gfps, colors] of [[12, 128], [10, 96], [10, 64], [10, 48], [10, 32]]) {
     ff(['-i', mp4, '-filter_complex', gifFilter(gfps, colors), '-loop', '0', gif]);
-    if (fs.statSync(gif).size < 7.6 * 1024 * 1024) break;
+    if (fs.statSync(gif).size < 8_000_000) break;
   }
+
+  if (fs.statSync(gif).size >= 8_000_000) throw new Error('GIF exceeds the 8 MB delivery limit');
 
   // Thumbnail: keep under 2 MB (palette-quantize if the raw PNG is heavy).
   const thumbRaw = path.join(RUN, 'thumb-raw.png');
