@@ -1,118 +1,188 @@
 WEBVTT
 
+NOTE AegisQNX launch film. Cues are timed from the measured narration of each beat.
+
 1.1
-00:00:00.000 --> 00:00:03.624
-Infotainment and emergency braking can share a chip.
+00:00:00.280 --> 00:00:03.951
+Your touchscreen and your emergency brakes
+can share one computer.
 
 1.2
-00:00:03.624 --> 00:00:07.249
-What happens if infotainment fails during a cut-in?
+00:00:03.951 --> 00:00:06.338
+If the touchscreen goes haywire mid
+cut-in,
 
 1.3
-00:00:07.249 --> 00:00:09.514
-AegisQNX puts it on screen.
-
-1.4
-00:00:09.514 --> 00:00:13.139
-On the left, one process drives the car.
-
-1.5
-00:00:13.139 --> 00:00:17.216
-On the right, five isolated controllers run on QNX.
-
-1.6
-00:00:17.216 --> 00:00:22.200
-Follow the LiDAR sweep, inspect the brakes, then open Judge Tour.
+00:00:06.338 --> 00:00:07.684
+can the car still stop?
 
 2.1
-00:00:24.000 --> 00:00:29.146
-In Rogue Motor, the single process obeys bad torque and collides.
+00:00:09.030 --> 00:00:11.055
+Same highway, same bug. On the left,
 
 2.2
-00:00:29.146 --> 00:00:34.761
-The isolated motor returns E-PERM, stopping twelve point six five
-meters short.
+00:00:11.055 --> 00:00:13.277
+one giant program runs the whole car,
 
 2.3
-00:00:34.761 --> 00:00:37.568
-Disable motor protection in the browser.
-
-2.4
-00:00:37.568 --> 00:00:40.375
-The diff shows the new permission.
-
-2.5
-00:00:40.375 --> 00:00:48.329
-The isolated car hits at 35 mph, the monolithic reference at 73
-mph.
-
-2.6
-00:00:48.329 --> 00:00:50.200
-Restore the original rule.
+00:00:13.277 --> 00:00:15.498
+so one bad app takes everything down.
 
 3.1
-00:00:52.000 --> 00:00:56.969
-Chaos Storm combines process crashes, blocked requests, and a CPU
-flood.
+00:00:16.197 --> 00:00:17.311
+On the right,
 
 3.2
-00:00:56.969 --> 00:01:03.745
-In X-Ray, the watchdogs hold braking and cut torque while Guardian
-restarts LiDAR and Planner.
-
-3.3
-00:01:03.745 --> 00:01:08.262
-The isolated car stops twelve point seven six meters short.
-
-3.4
-00:01:08.262 --> 00:01:13.231
-In Scheduler and EV Curves, follow the brake and torque traces.
-
-3.5
-00:01:13.231 --> 00:01:15.941
-Seven budget demotions lower infotainment priority.
-
-3.6
-00:01:15.941 --> 00:01:18.200
-Seven replenishments raise it again.
+00:00:17.311 --> 00:00:23.121
+QNX gives every part its own locked room:
+sensors, planner, motor, brakes,
+touchscreen.
 
 4.1
-00:01:20.000 --> 00:01:23.830
-Fused combines kernel events with C wire taps.
+00:00:24.180 --> 00:00:25.629
+Each room has a key list,
 
 4.2
-00:01:23.830 --> 00:01:30.052
-Filter for E-PERM or E-S-R-C-H and select a field to highlight its
-bytes.
+00:00:25.629 --> 00:00:28.212
+and the touchscreen holds no key to the
+motor.
 
 4.3
-00:01:30.052 --> 00:01:41.541
-AI Forensics cites packet twenty-three eighty-five at tick seven
-for the first demotion, and packet four seventy at tick five for
-the first replenishment.
-
-4.4
-00:01:41.541 --> 00:01:44.413
-Thirty-four processes come from this capture.
-
-4.5
-00:01:44.413 --> 00:01:49.200
-Try the synthetic generic trace and discover a new topology.
+00:00:28.212 --> 00:00:29.976
+Let's simulate handing it one.
 
 5.1
-00:01:51.000 --> 00:01:57.300
-Target and Proof shows the immutable policy, both build targets,
-and fourteen capture checksums.
+00:00:30.630 --> 00:00:32.560
+One line changes in the rulebook,
 
 5.2
-00:01:57.300 --> 00:02:01.350
-The cockpit also attaches to a live QNX guest.
+00:00:32.560 --> 00:00:33.930
+and the cut-in replays.
 
-5.3
-00:02:01.350 --> 00:02:10.800
-The six-step codelab shows how to build that image and inspect the
-same events with the command line or desktop Wireshark.
+6.1
+00:00:34.730 --> 00:00:36.607
+Now even the protected car hits,
 
-5.4
-00:02:10.800 --> 00:02:16.200
-Open AegisQNX and follow a fault from the road to the packet.
+6.2
+00:00:36.607 --> 00:00:38.360
+at thirty-five miles per hour.
+
+6.3
+00:00:38.360 --> 00:00:40.550
+The single-program car? Seventy-three.
+
+7.1
+00:00:41.363 --> 00:00:42.732
+Take the key back,
+
+7.2
+00:00:42.732 --> 00:00:46.991
+and the motor simply refuses the order.
+Request denied, car safe.
+
+8.1
+00:00:47.980 --> 00:00:50.299
+Now a really bad day: two crashes,
+
+8.2
+00:00:50.299 --> 00:00:53.081
+two forged commands, a hijacked sensor,
+
+8.3
+00:00:53.081 --> 00:00:55.168
+and a runaway app, all at once.
+
+9.1
+00:00:55.830 --> 00:00:57.802
+Watchdogs act like lifeguards:
+
+9.2
+00:00:57.802 --> 00:01:00.168
+they clamp the brakes and cut the motor,
+
+9.3
+00:01:00.168 --> 00:01:02.994
+while a supervisor restarts whatever
+crashed.
+
+10.1
+00:01:04.047 --> 00:01:06.211
+And the runaway app gets a time budget.
+
+10.2
+00:01:06.211 --> 00:01:07.262
+Burn through it,
+
+10.3
+00:01:07.262 --> 00:01:10.539
+and it drops to the back of the line until
+the budget refills.
+
+11.1
+00:01:11.480 --> 00:01:13.379
+Every decision leaves a receipt.
+
+11.2
+00:01:13.379 --> 00:01:17.852
+The built-in Packet Inspector logs over a
+hundred thousand events from a single run.
+
+12.1
+00:01:18.497 --> 00:01:22.346
+Here's the exact moment the touchscreen
+tried to forge a brake command,
+
+12.2
+00:01:22.346 --> 00:01:24.084
+and got refused. Click a field,
+
+12.3
+00:01:24.084 --> 00:01:25.637
+and its raw bytes light up.
+
+13.1
+00:01:26.680 --> 00:01:27.803
+Too much detail?
+
+13.2
+00:01:27.803 --> 00:01:31.040
+AI Forensics explains the root cause in
+plain English,
+
+13.3
+00:01:31.040 --> 00:01:34.012
+and every claim links to the packet that
+proves it.
+
+14.1
+00:01:34.697 --> 00:01:36.858
+It isn't hard-wired to our demo, either.
+
+14.2
+00:01:36.858 --> 00:01:39.020
+Load a trace from a different system,
+
+14.3
+00:01:39.020 --> 00:01:41.309
+and it maps the new processes on its own.
+
+15.1
+00:01:42.347 --> 00:01:44.413
+The crash and the stop replay real,
+
+15.2
+00:01:44.413 --> 00:01:46.092
+verified QNX 8 recordings,
+
+15.3
+00:01:46.092 --> 00:01:49.127
+and a free six-step codelab shows how to
+rebuild them.
+
+16.1
+00:01:49.963 --> 00:01:52.263
+AegisQNX. Follow a fault from the road,
+
+16.2
+00:01:52.263 --> 00:01:53.839
+all the way to the packet.

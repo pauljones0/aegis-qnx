@@ -2,41 +2,67 @@
   {
     "id": 1,
     "startSec": 0,
-    "endSec": 24,
-    "tag": "THE COCKPIT",
-    "title": "When infotainment shares a chip with braking",
-    "narration": "Infotainment and emergency braking can share a chip. What happens if infotainment fails during a cut-in? AegisQNX puts it on screen. On the left, one process drives the car. On the right, five isolated controllers run on QNX. Follow the LiDAR sweep, inspect the brakes, then open Judge Tour."
+    "endSec": 23.8,
+    "tag": "THE HOOK",
+    "title": "Same bug, two cars",
+    "beats": [
+      1,
+      2,
+      3
+    ],
+    "narration": "Your touchscreen and your emergency brakes can share one computer. If the touchscreen goes haywire mid cut-in, can the car still stop? Same highway, same bug. On the left, one giant program runs the whole car, so one bad app takes everything down. On the right, QNX gives every part its own locked room: sensors, planner, motor, brakes, touchscreen."
   },
   {
     "id": 2,
-    "startSec": 24,
-    "endSec": 52,
-    "tag": "THE POLICY",
-    "title": "One missing permission changes the outcome",
-    "narration": "In Rogue Motor, the single process obeys bad torque and collides. The isolated motor returns E-PERM, stopping twelve point six five meters short. Disable motor protection in the browser. The diff shows the new permission. The isolated car hits at 35 mph, the monolithic reference at 73 mph. Restore the original rule."
+    "startSec": 23.8,
+    "endSec": 47.6,
+    "tag": "THE RULEBOOK",
+    "title": "One missing key keeps the car safe",
+    "beats": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "narration": "Each room has a key list, and the touchscreen holds no key to the motor. Let's simulate handing it one. One line changes in the rulebook, and the cut-in replays. Now even the protected car hits, at thirty-five miles per hour. The single-program car? Seventy-three. Take the key back, and the motor simply refuses the order. Request denied, car safe."
   },
   {
     "id": 3,
-    "startSec": 52,
-    "endSec": 80,
-    "tag": "THE FAULT STORM",
-    "title": "Five controllers contain a compound fault",
-    "narration": "Chaos Storm combines process crashes, blocked requests, and a CPU flood. In X-Ray, the watchdogs hold braking and cut torque while Guardian restarts LiDAR and Planner. The isolated car stops twelve point seven six meters short. In Scheduler and EV Curves, follow the brake and torque traces. Seven budget demotions lower infotainment priority. Seven replenishments raise it again."
+    "startSec": 47.6,
+    "endSec": 71.1,
+    "tag": "THE BAD DAY",
+    "title": "Lifeguards and time budgets",
+    "beats": [
+      8,
+      9,
+      10
+    ],
+    "narration": "Now a really bad day: two crashes, two forged commands, a hijacked sensor, and a runaway app, all at once. Watchdogs act like lifeguards: they clamp the brakes and cut the motor, while a supervisor restarts whatever crashed. And the runaway app gets a time budget. Burn through it, and it drops to the back of the line until the budget refills."
   },
   {
     "id": 4,
-    "startSec": 80,
-    "endSec": 111,
-    "tag": "THE TRACE",
-    "title": "From one rejected request to the exact packet",
-    "narration": "Fused combines kernel events with C wire taps. Filter for E-PERM or E-S-R-C-H and select a field to highlight its bytes. AI Forensics cites packet twenty-three eighty-five at tick seven for the first demotion, and packet four seventy at tick five for the first replenishment. Thirty-four processes come from this capture. Try the synthetic generic trace and discover a new topology."
+    "startSec": 71.1,
+    "endSec": 101.967,
+    "tag": "THE RECEIPTS",
+    "title": "From the crash to the exact packet",
+    "beats": [
+      11,
+      12,
+      13,
+      14
+    ],
+    "narration": "Every decision leaves a receipt. The built-in Packet Inspector logs over a hundred thousand events from a single run. Here's the exact moment the touchscreen tried to forge a brake command, and got refused. Click a field, and its raw bytes light up. Too much detail? AI Forensics explains the root cause in plain English, and every claim links to the packet that proves it. It isn't hard-wired to our demo, either. Load a trace from a different system, and it maps the new processes on its own."
   },
   {
     "id": 5,
-    "startSec": 111,
-    "endSec": 138,
-    "tag": "THE PROOF",
-    "title": "Verify the target and rebuild the evidence",
-    "narration": "Target and Proof shows the immutable policy, both build targets, and fourteen capture checksums. The cockpit also attaches to a live QNX guest. The six-step codelab shows how to build that image and inspect the same events with the command line or desktop Wireshark. Open AegisQNX and follow a fault from the road to the packet."
+    "startSec": 101.967,
+    "endSec": 114.767,
+    "tag": "REBUILD IT",
+    "title": "Real recordings and a six-step codelab",
+    "beats": [
+      15,
+      16
+    ],
+    "narration": "The crash and the stop replay real, verified QNX 8 recordings, and a free six-step codelab shows how to rebuild them. AegisQNX. Follow a fault from the road, all the way to the packet."
   }
 ]

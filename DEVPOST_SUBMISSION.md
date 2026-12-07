@@ -28,7 +28,7 @@ Open Judge Tour to see the architecture. Scrub to T22, filter for `EPERM` and `E
 
 - `secpolcompile` builds the seven-type policy. `mkqnximage --type=qemu --secpol=secure` embeds it in the secure image. `secpol -Q` reports `policy id:e98c034c (immutable)`.
 - Each actuator checks its custom ability. LiDAR shares a 1,480 B, 180-ray object through a Planner-PID-scoped read-only handle. Brake and Motor have 35 ms watchdogs. Guardian receives process-death pulses and restarts failed servers.
-- The host workbench fuses native `.kev` events with C11 wire taps. The browser renders vehicle state and runs the what-if experiments. `qnxshark` and the Wireshark extcap provide standalone paths to the same evidence.
+- The host workbench fuses native `.kev` events with C11 wire taps in the built-in **AegisQNX Kernel & IPC Packet Inspector**. The browser renders vehicle state and runs the what-if experiments. `qnxshark` exports the same evidence as `.pcapng`, and a bundled extcap plugin plus `qnx_ipc.lua` dissector open it in Wireshark® for teams that already use it.
 
 [Build and run instructions](./README.md#run-it) · [Target source](./qnx/) · [Guest verification log](./SPIKE_LOG.md)
 
@@ -60,14 +60,14 @@ A useful causal explanation makes its evidence clickable. Engineers can verify a
 
 ## Built With
 
-QNX SDP 8.0, C11, qcc, QEMU, secpol, tracelogger, qconn, Wireshark, Lua, PCAPNG, Node.js, WebSocket, TypeScript, React, Three.js, Vite
+QNX SDP 8.0, C11, qcc, QEMU, secpol, tracelogger, qconn, Lua, PCAPNG, Node.js, WebSocket, TypeScript, React, Three.js, Vite, Chromium DevTools Protocol, FFmpeg, NumPy, edge-tts. Interoperability: `.pcapng` export with an extcap plugin and Lua dissector for Wireshark®.
 
 ## Try it out
 
 - [Live Web Cockpit](https://pauljones0.github.io/aegis-qnx/)
 - [Interactive Codelab](https://pauljones0.github.io/aegis-qnx/codelab/)
 - [GitHub Repo](https://github.com/pauljones0/aegis-qnx)
-- [Demo video](./assets/aegis-qnx-demo.mp4)
+- [Demo video](./assets/aegis-qnx-demo.mp4) · [YouTube thumbnail](./assets/youtube-thumbnail.png)
 <!-- TODO: add YouTube URL -->
 <!-- TODO: add Devpost URL -->
 
@@ -76,14 +76,26 @@ QNX SDP 8.0, C11, qcc, QEMU, secpol, tracelogger, qconn, Wireshark, Lua, PCAPNG,
 | Upload | Caption |
 | --- | --- |
 | [01 · Hero cockpit](./assets/gallery/01-hero-cockpit.png) | Two C11 architectures, one highway, 12.76 m Chaos Storm clearance on the isolated side. |
-| [02 · Fused dissector](./assets/gallery/02-fused-wireshark-dissector.png) | Kernel events meet decoded C11 IPC fields and hex. |
+| [02 · Packet Inspector](./assets/gallery/02-fused-wireshark-dissector.png) | Kernel events meet decoded C11 IPC fields and hex in the built-in AegisQNX Packet Inspector. |
 | [03 · X-Ray and scheduler](./assets/gallery/03-chaos-storm-xray-sched.png) | Sky-docked ECU status and linked scheduler and vehicle timelines. |
 | [04 · AI Forensics](./assets/gallery/04-ai-forensics-copilot.png) | Packet citations connect isolation findings to the Fused trace. |
 | [05 · Build and target proof](./assets/gallery/05-codelab-wireshark-cli.png) | Immutable policy, guest process types, checksums, and build provenance. |
-| [Poster crop source](./assets/hero-chaos-storm.png) | Feature image for the demo and landing page. |
-| [Demo master](./assets/aegis-qnx-demo.mp4) · [English captions](./assets/aegis-qnx-demo.vtt) | 2:18, 1080p at 30 fps. Upload to public YouTube and attach the URL in the Devpost video field. |
+| [YouTube thumbnail](./assets/youtube-thumbnail.png) | 1280×720 launch-film thumbnail rendered from the real crash-versus-stop frame. Use it as the video and gallery cover. |
+| [Poster crop source](./assets/hero-chaos-storm.png) | Feature image for the landing page. |
+| [Launch film](./assets/aegis-qnx-demo.mp4) · [English captions](./assets/aegis-qnx-demo.vtt) | 1:54.77, 1080p at 30 fps, narrated, -16 LUFS, selectable English subtitle track. Upload to public YouTube and attach the URL in the Devpost video field. |
 
-Use image 01 as the gallery thumbnail. Paste the codelab URL into the designated tutorial field.
+Use the YouTube thumbnail as the gallery cover. Paste the codelab URL into the designated tutorial field.
+
+### Launch film beats
+
+| Time | Beat | What the viewer sees |
+| --- | --- | --- |
+| 00:00 | Same bug, two cars | The cursor presses Play. The shared-program car crashes; the isolated car stops 12.76 m short. |
+| 00:08 | One big program / five locked rooms | Camera pushes into the crashed car, then X-Ray opens the five isolated ECU cards. |
+| 00:23 | The rulebook | One Policy Sandbox switch hands the touchscreen the motor key; the browser replay shows 35 mph vs 73 mph; restoring it brings back the denial. |
+| 00:47 | A really bad day | Chaos Storm in X-Ray: crashes, forged commands, a hijacked sensor and a runaway app; watchdogs clamp brakes, cut torque and restart parts; the infotainment budget drops 10 → 2 and refills. |
+| 01:11 | The receipts | 118,415 kernel events, the refused brake command, its highlighted bytes, AI Forensics citations, and a trace from a different system mapped on its own. |
+| 01:41 | Rebuild it | The six-step codelab and the end card. |
 
 ## License and AI Disclosure
 
@@ -91,3 +103,4 @@ Use image 01 as the gallery thumbnail. Paste the codelab URL into the designated
 - **Project license.** [MIT License](./LICENSE). QNX SDP components follow the QNX Non-Commercial License.
 - **AI disclosure.** AI assisted code, tests, and submission materials. Offline AI Forensics links its answers to parsed packets.
 - **Author.** [Paul Jones · @pauljones0](https://github.com/pauljones0)
+- **Trademarks.** Wireshark® is a registered trademark of the Wireshark Foundation. AegisQNX is an independent project and is not affiliated with or endorsed by the Wireshark Foundation.
