@@ -1,27 +1,82 @@
-# AegisQNX — Demo Video & Live Judge Pitch Script (`02:04` / `124.0s`)
+# AegisQNX demo script
 
-**Exact Video Asset:** [`assets/aegis-qnx-demo.mp4`](./assets/aegis-qnx-demo.mp4) (`1920x1080`, `30 fps`, H.264 + AAC)  
-**Captions & Teleprompter:** [`assets/aegis-qnx-demo.vtt`](./assets/aegis-qnx-demo.vtt) · [`assets/teleprompter.html`](./assets/teleprompter.html) · Voiceover Muxer: [`scripts/mux-voiceover.sh`](./scripts/mux-voiceover.sh)
+**Runtime 02:18 · Five chapters · Paul Jones (@pauljones0)**
 
----
+## One-liner
 
-## Synced 5-Chapter Shot-by-Shot Script (1:1 Match with `.vtt` & `build-demo-video.mjs`)
+AegisQNX lets QNX engineers trace an emergency braking fault from a 3D replay to the exact IPC or kernel event.
 
-| Timestamp | Chapter | UI Route / Capture Source | Spoken Narration (Word-for-Word Teleprompter Match) |
-| --- | --- | --- | --- |
-| **00:00 – 00:22** (`22s`) | **01 · Live 5-ECU EV Highway & 3D LiDAR** | `/` (Interactive Sandbox live continuous highway, `C11 Wire`, `T170+`) | *"AegisQNX pairs a live multi-lane autonomous EV simulation directly with a docked Wireshark-grade QNX 8.0 kernel trace debugger. Right now both EVs cruise through highway traffic under identical C11 control math: monolithic single-process on the left, five least-privilege QNX 8.0 microkernel resource managers on the right with a live 180-ray 3D LiDAR point cloud."* |
-| **00:22 – 00:46** (`24s`) | **02 · Unintended Torque Spoof Blocked (`EPERM`)** | `/?scenario=rogue_motor` (`T14 -> T74`) | *"Suppose compromised UID-200 infotainment fires an unauthorized plus-350 Newton-meter traction torque command during a highway cut-in. Monolithic shared state obeys the rogue torque and surges to 30.5 meters per second into a collision. On QNX 8.0, aegis-motor rejects UID 200 with EPERM via iofunc_client_info_able, clamps 0 Newton-meters, and stops safely at 12.65 meters."* |
-| **00:46 – 01:14** (`28s`) | **03 · Compound Chaos Storm & `SCHED_SPORADIC`** | `/?scenario=chaos_storm` + `X-Ray` + `Scheduler` + `IPC Flow Graph` | *"In a compound Chaos Storm — simultaneous LiDAR SIGKILL, Planner SIGSEGV, brake and motor EPERM spoofs, unauthorized shared-memory handle hijack, and CPU flood — 35 millisecond CLOCK_MONOTONIC watchdogs hold 100% braking and zero traction torque while SCHED_SPORADIC demotes infotainment from priority 10 down to 2 and Guardian respawns crashed servers cleanly."* |
-| **01:14 – 01:42** (`28s`) | **04 · Fused Wireshark Dissector & AI Copilot** | `/?scenario=chaos_storm&traceSource=fused` filter `err == EPERM \|\| err == ESRCH \|\| op contains SHM_OPEN` -> `traceView=copilot` -> `#33500` jump | *"Switch to Fused mode to inspect C11 wire structs side-by-side with raw tracelogger kernel events, filter by EPERM or ESRCH with live autocomplete, and dissect clickable hex slices. Then open AI Forensics to review the cited ISO 26262 root-cause chain, copyable secpol patches, and one-click jumps back to exact packet rows."* |
-| **01:42 – 02:04** (`22s`) | **05 · Immutable `secpol`, `qconn`, CLI & QNX Codelab** | `/?traceView=proof` -> `/codelab/index.html` -> End Card | *"Every trace is backed by an immutable QNX security policy, live qconn inspection, standalone qnxshark CLI, Wireshark extcap and Lua dissector, 14 SHA-256 verified QEMU captures, and our reproducible QNX 8.0 Codelab. That is AegisQNX — Wireshark for QNX 8.0."* |
+## Short pitch
 
----
+Infotainment and emergency braking can share a chip. In Chaos Storm, one C11 architecture collides. The five-ECU architecture stops 12.76 meters short in the same QNX 8.0.0 guest. AegisQNX shows both cars and the causal packet on the same screen.
 
-## Tough QNX Judge Q&A (Verified Facts)
+## Exact click path
 
-1. **Q: Are `.secpol`, UIDs, SHM handles, and `.kev` traces authentic QNX 8.0 execution?**  
-   **A:** Yes — `qnx/aegis.secpol` compiles via `secpolcompile` and boots `--secpol=secure`, confirmed by target `secpol -Q -> policy id:e98c034c (immutable)`. `aegis-lidar` transfers its 180-ray (`1,480 B`) `SHM_ANON` cloud via `shm_create_handle(..., O_RDONLY)` scoped to `aegis-planner`, and UID-200 `shm_open_handle()` hijacks fail with `errno=3 (ESRCH)` inside `captures/chaos_storm.jsonl` tick 22 (`DCMD_AEGIS_GET_LIDAR_SHM err=0`, `SHM_OPEN_HANDLE_DENY err=3`).
-2. **Q: Why does `SCHED_SPORADIC` handle CPU policing instead of `sched_aps`?**  
-   **A:** We probed QNX Everywhere SDP 8.0 (`SPIKE_LOG.md`) and confirmed commercial Adaptive Partitioning (`sys/sched_aps.h`) is omitted in the free SDK. AegisQNX configures genuine kernel `SCHED_SPORADIC` (`10 -> 2`, `8ms / 50ms` replenishment budget) on `aegis-infotainment` alongside fixed-priority channels (`18 > 17 > 16 > 14`).
-3. **Q: How is Section 4.6(i) respected?**  
-   **A:** Zero cross-OS comparisons and zero raw OS latency, throughput, or performance benchmarks appear anywhere; every comparison contrasts **Monolithic Single-Process (`aegis-mono`)** vs. **QNX 8.0 Microkernel-Isolated** C11 code inside QNX 8.0.0.
+| Time | Screen direction | Evidence to read |
+| --- | --- | --- |
+| 00:00 to 00:24 | Open the continuous dual highway, cut to Wheel & Brake Detail at Chaos Storm T26, then advance Judge Tour from 1/5 to 2/5. | Cobalt twilight, 180-ray LiDAR, cross-drilled rotors and AEB calipers. |
+| 00:24 to 00:52 | Show verified Rogue Motor. In split Policy Sandbox, turn off **Omit aegis/motor_write from aegis_ivi_t**, play the trial, use **Restore Secure**, then return to the native stop. | `EPERM`, 12.65 m capture, allow-list addition, privilege verdict, 35 mph isolated and 73 mph monolithic simulated impacts. |
+| 00:52 to 01:20 | Play Chaos Storm with X-Ray open and pause on the stopped vehicle. Cut to Scheduler & EV Curves and scrub the capture. | Sky-docked ECU cards, 35 ms watchdog hold, two restarts, 12.76 m stop, 7 demotions and 7 replenishments. |
+| 01:20 to 01:51 | Filter Fused with `err == EPERM \|\| err == ESRCH \|\| op contains SHM_OPEN`. Select the denied handle, then the denied motor command and a decoded hex field. Open **AI Forensics**, run the scheduler prompt, follow **#2385 · T7**, return to **AI Forensics**, and click **Try generic .kev**. | 50,661 Fused packets, 118,415 raw events, #2385 · T7 and #470 · T5, 34 processes before import. Hold the imported topology with `sensor_hub`, `nav_daemon`, `rogue_app`, `log_sink`, `watchdogd`, and the five updated prompts. |
+| 01:51 to 02:18 | Hold the unscrolled three-column **Target & Proof**, show the live QNX guest, then open steps **2** and **3** in the six-step Codelab. Finish on the studio end card. | Both build targets, 14 hashes, `./scripts/build-qnx.sh --check-aarch64`, and `secpol -Q` with `policy id:e98c034c (immutable)`. |
+
+## Spoken narration
+
+Read the blocks verbatim. Leave 1.8 seconds at the end of each chapter. The timed source is [demo-chapters.json](./assets/demo-chapters.json), with [English captions](./assets/aegis-qnx-demo.vtt) and a [teleprompter](./assets/teleprompter.html). Pronounce E-PERM as “ee-perm,” E-S-R-C-H letter by letter, QNX as “cue-en-ex,” and mph as “miles per hour.”
+
+### 00:00 to 00:24 · When infotainment shares a chip with braking
+
+Infotainment and emergency braking can share a chip. What happens if infotainment fails during a cut-in? AegisQNX puts it on screen. On the left, one process drives the car. On the right, five isolated controllers run on QNX. Follow the LiDAR sweep, inspect the brakes, then open Judge Tour.
+
+### 00:24 to 00:52 · One missing permission changes the outcome
+
+In Rogue Motor, the single process obeys bad torque and collides. The isolated motor returns E-PERM, stopping twelve point six five meters short. Disable motor protection in the browser. The diff shows the new permission. The isolated car hits at 35 mph, the monolithic reference at 73 mph. Restore the original rule.
+
+### 00:52 to 01:20 · Five controllers contain a compound fault
+
+Chaos Storm combines process crashes, blocked requests, and a CPU flood. In X-Ray, the watchdogs hold braking and cut torque while Guardian restarts LiDAR and Planner. The isolated car stops twelve point seven six meters short. In Scheduler and EV Curves, follow the brake and torque traces. Seven budget demotions lower infotainment priority. Seven replenishments raise it again.
+
+### 01:20 to 01:51 · From one rejected request to the exact packet
+
+Fused combines kernel events with C wire taps. Filter for E-PERM or E-S-R-C-H and select a field to highlight its bytes. AI Forensics cites packet twenty-three eighty-five at tick seven for the first demotion, and packet four seventy at tick five for the first replenishment. Thirty-four processes come from this capture. Try the synthetic generic trace and discover a new topology.
+
+### 01:51 to 02:18 · Verify the target and rebuild the evidence
+
+Target and Proof shows the immutable policy, both build targets, and fourteen capture checksums. The cockpit also attaches to a live QNX guest. The six-step codelab shows how to build that image and inspect the same events with the command line or desktop Wireshark. Open AegisQNX and follow a fault from the road to the packet.
+
+## Slide plan
+
+| Slide | What to show |
+| --- | --- |
+| Framing | Ask whether braking can stop the car when infotainment fails on the same chip. Show one Chaos Storm still with the collision and the 12.76 m isolated clearance. Cut to the cockpit. |
+| What's next | Boot the aarch64le build on a Raspberry Pi 5 and replay Chaos Storm. Validate discovery against two independent native QNX traces. Add a CI regression report with capture hashes and cited packets. |
+| Appendix A · Architecture | Put the monolithic C11 process and the five ECU identities inside the same QNX 8.0.0 guest. Mark Guardian, PID-scoped LiDAR memory, and the separate Brake and Motor ability checks. |
+| Appendix B · Evidence provenance | Pair verified QNX `.kev` and JSONL captures with their SHA-256 digests. Label the 35 mph and 73 mph results calibrated browser predictions. Label the bundled generic `.kev` a synthetic interoperability fixture. |
+| Appendix C · §4.6(i) boundary | The published comparison covers two C11 application architectures running in the same QNX 8.0.0 guest. The reported measurements are vehicle scenario outcomes. |
+
+## Rehearsal checklist
+
+- [ ] Time three complete runs aloud. Use the teleprompter on the first, click through on the second, and rehearse the fallback on the third. Hit 02:18 with 1.8 seconds of breathing room per chapter.
+- [ ] Pre-open the cockpit, verified Chaos Storm replay, live bridge, Codelab steps 2 and 3, and local MP4. Check the starting view and confirm the guest is online.
+- [ ] Silence notifications, close unrelated tabs, and check playback and captions on the presentation display.
+- [ ] Memorize the opening, “Infotainment and emergency braking can share a chip,” and the close, “Open AegisQNX and follow a fault from the road to the packet.”
+- [ ] Answer Q&A in one sentence first. Name the evidence source and open one packet, command output, or fixture when asked for proof.
+
+## Backup plan
+
+- Use the [1080p master](./assets/aegis-qnx-demo.mp4) for silent review with the selectable English track. The [Chaos Storm GIF](./assets/aegis-qnx-demo.gif) is the short fallback.
+- To rebuild with the native-target insert, start `npm run live` in a separate shell and run `AEGIS_DEMO_LIVE_URL=http://127.0.0.1:4173 npm run build:video`. Without a live bridge, that beat uses the verified Target & Proof view.
+- For voiceover, record one take per chapter, align each take to its start time, and export a single track padded through 02:18. The existing `scripts/mux-voiceover.sh` accepts the track and a destination MP4. Keep the VTT for the upload.
+- If live attach drops during judging, open the [verified Chaos Storm replay](https://pauljones0.github.io/aegis-qnx/?scenario=chaos_storm&tick=75&paused=1) or the [Target & Proof gallery image](./assets/gallery/05-codelab-wireshark-cli.png). The guest capture keeps the outcome and packet walkthrough available offline.
+
+## Judge Q&A
+
+**What ran on QNX?** Seven C11 binaries built with SDP 8.0. The x86_64 QEMU guest ran both architectures and produced the native `.kev` and JSONL scenario captures. The aarch64le target was compile-checked.
+
+**What does the what-if demonstrate?** The browser runs the changed policy model through shared EV physics. The verified Rogue Motor run separately shows the shipped QNX resource manager returning `EPERM`.
+
+**Can I use it without my own vehicle build?** Yes. Import a QNX `.kev` or use the labeled synthetic generic fixture to see topology discovery and packet citations.
+
+**What does §4.6(i) limit here?** The comparison reports simulated vehicle outcomes from two C11 application architectures running inside the same QNX 8.0.0 guest.
+
+**What was checked on ARM64?** All seven binaries compiled for aarch64le. The native captures shown here came from the x86_64 QNX guest.

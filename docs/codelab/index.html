@@ -48,7 +48,7 @@
     <aside>
       <a class="nav-step active" href="#step-1"><span class="nav-num">1</span><span>Overview &amp; ISO 26262 Freedom From Interference Goals</span></a>
 <a class="nav-step " href="#step-2"><span class="nav-num">2</span><span>Environment &amp; Dual-Architecture QNX 8.0 Build</span></a>
-<a class="nav-step " href="#step-3"><span class="nav-num">3</span><span>Confining 7 ECU Identities with Immutable secpol</span></a>
+<a class="nav-step " href="#step-3"><span class="nav-num">3</span><span>Confining 7 Process Identities with Immutable secpol</span></a>
 <a class="nav-step " href="#step-4"><span class="nav-num">4</span><span>Zero-Copy 180-Ray SHM LiDAR &amp; SCHED_SPORADIC Containment</span></a>
 <a class="nav-step " href="#step-5"><span class="nav-num">5</span><span>Dissecting .kev Traces with qnxshark CLI &amp; Wireshark Extcap</span></a>
 <a class="nav-step " href="#step-6"><span class="nav-num">6</span><span>Launch the 3D Autonomous EV &amp; Wireshark Cockpit</span></a>
@@ -68,7 +68,7 @@
         </div>
         <p>Autonomous vehicle controllers combine safety-critical loops (<strong>LiDAR ingestion</strong>, <strong>Path Planning</strong>, <strong>Electric Traction Inverter / Motor</strong>, and <strong>Brake Actuator</strong>) with untrusted consumer subsystems (<strong>Infotainment / IVI</strong>). Under <strong>ISO 26262 Freedom From Interference (FFI)</strong>, faults must remain strictly bounded across four axes:</p>
 <ol><li><strong>Spatial (MMU &amp; Shared Memory):</strong> A crash or illegal pointer dereference in one process must never corrupt or inspect memory owned by safety servers.</li><li><strong>Temporal (Scheduling):</strong> CPU bursts in untrusted infotainment workloads must never starve higher-priority braking, motor, LiDAR, or planning loops.</li><li><strong>Privilege (Security Policies &amp; Kernel Abilities):</strong> Untrusted UIDs cannot hijack actuator <code>devctl()</code> commands, forge <code>setuid</code>, or impersonate safety identities.</li><li><strong>Fault &amp; Recovery (Watchdogs &amp; Guardian Respawn):</strong> Upstream sensor or planner failures must trigger bounded fail-safe holds while <code>procmgr</code> death pulses respawn clean servers.</li></ol>
-<p>In this codelab, you build and inspect <strong>AegisQNX</strong>, a C11 QNX 8.0 microkernel ADAS + EV pipeline compared strictly side-by-side against a <strong>Monolithic Single-Process</strong> C11 baseline—both compiled with <code>qcc</code> and running natively inside QNX 8.0.0 x86-64 (architectural isolation comparison only; zero cross-OS comparisons or raw OS benchmarks).</p>
+<p>In this codelab, you build and inspect <strong>AegisQNX</strong>, a C11 QNX 8.0 microkernel ADAS + EV pipeline compared strictly side-by-side against a <strong>Monolithic Single-Process</strong> C11 baseline. Both compile with <code>qcc</code> and run natively inside the same QNX 8.0.0 x86-64 guest. This exercise examines four FFI axes in the recorded scenarios.</p>
 <div class="callout">Everything in this codelab works with free <strong>QNX Everywhere SDP 8.0</strong> (<code>$HOME/qnx800</code>). Where optional commercial APS (<code>sched_aps</code>) is absent from SDP 8.0, AegisQNX demonstrates native <code>SCHED_SPORADIC</code> replenishment policing cleanly supported by <code>procnto-smp-instr</code>.</div>
       </section>
 
@@ -89,7 +89,7 @@ cd aegis-qnx
       <section class="step-card" id="step-3" data-step="2">
         <div class="step-head">
           <span class="step-num">3</span>
-          <h2>Confining 7 ECU Identities with Immutable secpol</h2>
+          <h2>Confining 7 Process Identities with Immutable secpol</h2>
           <span class="step-dur">Duration 05:00</span>
         </div>
         <p>Rather than running resource managers under default root types, <code>qnx/aegis.secpol</code> defines dedicated least-privilege types (<code>aegis_guardian_t</code>, <code>aegis_brake_t</code>, <code>aegis_motor_t</code>, <code>aegis_lidar_t</code>, <code>aegis_planner_t</code>, <code>aegis_ivi_t</code>, <code>aegis_mono_t</code>) plus 6 custom abilities (<code>aegis/brake_write</code>, <code>aegis/motor_write</code>, <code>aegis/lidar_write</code>, <code>aegis/lidar_read</code>, <code>aegis/actuator_status</code>, <code>aegis/motor_status</code>).</p>
@@ -112,14 +112,15 @@ pidin abilities
           <h2>Zero-Copy 180-Ray SHM LiDAR &amp; SCHED_SPORADIC Containment</h2>
           <span class="step-dur">Duration 05:00</span>
         </div>
-        <p>Instead of copying full point clouds over small <code>devctl()</code> structs, <code>qnx/aegis_lidar.c</code> allocates an anonymous <code>SHM_ANON</code> object holding <strong>180 LiDAR rays (<code>1,480 B</code>)</strong> and mints a handle scoped <strong>exclusively</strong> to <code>aegis-planner</code>'s PID:</p>
+        <p>Instead of copying full point clouds over small <code>devctl()</code> structs, <code>qnx/aegis_lidar.c</code> allocates an anonymous <code>SHM_ANON</code> object holding <strong>180 LiDAR rays (<code>1,480 B</code>, rendered as 900 vertices across five rings)</strong> and mints a handle scoped <strong>exclusively</strong> to <code>aegis-planner</code>'s PID:</p>
 <div class="code-wrap"><div class="code-top"><span>c</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>/* qnx/aegis_lidar.c */
 shm_handle_t handle = 0;
 if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &amp;handle, 0) != 0) {
   return errno ? errno : EACCES;
 }</code></pre></div>
-<p>When <code>aegis-infotainment</code> (<code>uid=200</code>) calls <code>shm_open_handle(stolen_handle)</code> during a Chaos Storm, QNX rejects the handle open with <strong><code>ESRCH</code> (<code>errno=3</code>)</strong> and records <code>AEGIS_SHM_HIJACK_DENIED</code> into <code>tracelogger</code>.</p>
+<p>In the Chaos Storm fixture at T22, find <code>DCMD_AEGIS_GET_LIDAR_SHM</code> with <code>err=0</code> and <code>SHM_OPEN_HANDLE_DENY</code> with <code>err=3 (ESRCH)</code>. The first is a successful handle lookup. The second is the kernel rejecting a handle open by the unrelated UID-200 process.</p>
 <p>Meanwhile, <code>qnx/aegis_infotainment.c</code> configures <code>SCHED_SPORADIC</code> (<code>hi=10 -&gt; lo=2</code>, <code>8 ms / 50 ms</code> replenishment budget). When <code>cpu_flood</code> runs at full CPU load, the QNX Neutrino kernel demotes infotainment to priority <strong>2 (<code>2s</code>)</strong> while safety servers remain pinned on <code>_NTO_CHF_FIXED_PRIORITY</code> channels (<code>18f &gt; 17f &gt; 16f &gt; 14f</code>).</p>
+<p>In the <strong>Chaos Storm → Fused</strong> capture, confirm seven <code>10 → 2</code> budget-exhaustion demotions (first <strong>#2385 · T7</strong>) and seven <code>2 → 10</code> replenishments (first <strong>#470 · T5</strong>) in AI Forensics. Compare their direction before attributing a priority change to the CPU flood.</p>
 <p>Both <strong>Brake (<code>aegis-brake</code>)</strong> and <strong>Motor (<code>aegis-motor</code>)</strong> also attach 35 ms <code>CLOCK_MONOTONIC</code> kernel pulse timers (<code>SIGEV_PULSE_INIT</code>). Any upstream <code>SIGKILL</code> (LiDAR) or <code>SIGSEGV</code> (Planner) trips hardware-like AEB clamping (<code>100%</code> brake, <code>0.0 N*m</code> motor torque cut) while <code>aegis-guardian</code> handles <code>PROCMGR_EVENT_PROCESS_DEATH</code> pulses and respawns clean servers.</p>
       </section>
 
@@ -129,22 +130,20 @@ if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &amp;handle, 0) != 0) {
           <h2>Dissecting .kev Traces with qnxshark CLI &amp; Wireshark Extcap</h2>
           <span class="step-dur">Duration 06:00</span>
         </div>
-        <p>Generate all 7 SHA-256-verified <code>.jsonl</code> + native <code>.kev</code> traces directly inside QNX 8.0 QEMU, then inspect and convert them on your workstation:</p>
-<div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code># 1. Run end-to-end QEMU kernel verification (generates captures/*.kev + SHA256SUMS)
-/usr/bin/python3 scripts/spike-verify.py
-
-# 2. Verify SHA-256 provenance digests
+        <p>Verify the 14 checked-in artifacts (seven scenario pairs of <code>.jsonl</code> wire taps and native <code>.kev</code> traces). Then inspect or convert the Chaos Storm trace on your workstation:</p>
+<div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code># 1. Verify the checked-in SHA-256 digests
 (cd captures &amp;&amp; sha256sum -c SHA256SUMS)
 
-# 3. Query kernel security denials &amp; signals from the CLI
+# 2. Query kernel security denials &amp; signals from the CLI
 node bin/qnxshark.mjs inspect captures/chaos_storm.kev \
   --filter &quot;err == EPERM || err == ESRCH || proto == SIGNAL&quot;
 
-# 4. Run deterministic root-cause AI forensics diagnosis
+# 3. Run deterministic root-cause AI forensics diagnosis
 node bin/qnxshark.mjs diagnose captures/chaos_storm.kev
 
-# 5. Export RFC PCAPNG (LINKTYPE_USER0 = 147) for desktop Wireshark + qnx_ipc.lua
-node bin/qnxshark.mjs convert captures/chaos_storm.kev /tmp/aegis-chaos.pcapng</code></pre></div>
+# 4. Export RFC PCAPNG (LINKTYPE_USER0 = 147) for desktop Wireshark + qnx_ipc.lua
+node bin/qnxshark.mjs convert captures/chaos_storm.kev --out /tmp/aegis-chaos.pcapng</code></pre></div>
+<p>To regenerate the captures, run <code>/usr/bin/python3 scripts/spike-verify.py</code> after Step 2. Regeneration replaces the scenario files and their digests.</p>
 <p>To stream directly into desktop Wireshark:</p>
 <ol><li>Symlink <code>tools/wireshark/qnxshark_extcap.py</code> into <code>~/.config/wireshark/extcap/</code> (or copy with <code>AEGIS_QNX_ROOT</code> set to your repo path):</li></ol>
 <div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>mkdir -p ~/.config/wireshark/extcap ~/.config/wireshark/plugins
@@ -163,9 +162,9 @@ cp tools/wireshark/qnx_ipc.lua ~/.config/wireshark/plugins/qnx_ipc.lua</code></p
 <div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>npm install
 npm run build
 npm run live   # Boots disposable QNX 8.0 QEMU + attaches Cockpit at http://127.0.0.1:4173</code></pre></div>
-<p>Inside the browser workbench:</p>
-<ul><li><strong>Drive &amp; Drop Hazards:</strong> Toggle <strong>WASD</strong> to steer across 3 highway lanes (the QNX AEB envelope protects against impacts), toggle <strong>Swerve</strong> for autonomous lane changes, or click highway asphalt to place cones while viewing the live <strong>540-point 3D LiDAR point cloud</strong>.</li><li><strong>Fuse Kernel + Wire Taps:</strong> Click <strong>Fused</strong> in the debugger bar to interleave real C11 <code>wire_taps</code> with correlated <code>.kev</code> kernel records, drag across the <strong>Scheduler &amp; EV Curves</strong> matrix to brush ticks, right-click any row for <strong>Packet Diff</strong> or <strong>Follow IPC Stream</strong>, or edit 40B structs live in <strong>Packet Crafter</strong>.</li><li><strong>AI Kernel Forensics:</strong> Open the <strong>AI Forensics</strong> tab to translate natural-language queries into validated Wireshark filters, inspect cited <code>#packet</code> causal chains, and copy <code>.secpol</code> / C11 remediation patches.</li></ul>
-<p><a href="../index.html">Open Live AegisQNX Static Web App</a> (when viewing source on GitHub rather than <code>docs/codelab/</code>, run <code>npm run build:pages &amp;&amp; npx serve docs</code> locally).</p>
+<p>For the recorded evidence, open the <a href="https://pauljones0.github.io/aegis-qnx/">hosted cockpit</a>. It replays the guest captures and runs the calibrated browser sandbox. Use the local bridge above to attach to a live QNX guest.</p>
+<ol><li><strong>Orient with Judge Tour.</strong> Open <strong>Judge Tour</strong> and advance through five stops. Open <strong>X-Ray</strong> for the sky-docked ECU cards. Choose <strong>Wheel &amp; Brake Detail</strong> for a close-up. The 3D LiDAR displays <strong>180 rays (900 vertices)</strong>.</li><li><strong>Change one permission.</strong> Select <strong>Policy Sandbox</strong>, use <strong>Split</strong> layout, then turn off <strong>Omit aegis/motor_write from aegis_ivi_t</strong>. Check the allow-list addition, the privilege axis, and the simulated impact speeds of 35 mph in the weakened isolated lane and 73 mph in the monolithic reference. Use <strong>Test Policy in Live Sandbox</strong> to play the counterfactual and <strong>Restore Secure</strong> to restore the defaults. The immutable guest image retains its compiled policy.</li><li><strong>Trace the stopped vehicle.</strong> Select the verified <strong>Chaos Storm</strong> capture, <strong>Fused</strong>, then <strong>Scheduler &amp; EV Curves</strong>. Brush T1 to T75 and compare velocity, braking, and torque. Switch to the <strong>Dissector</strong> at T22 and apply <code>err == EPERM || err == ESRCH || op contains SHM_OPEN</code>. Select a row and a decoded field to find the corresponding hex bytes.</li><li><strong>Check the diagnoses.</strong> Open <strong>AI Forensics</strong> and find <strong>#2385 · T7</strong> and <strong>#470 · T5</strong> in the scheduling explanation. Select a citation to return to its packet. Then select <strong>Try generic .kev</strong>. In the synthetic fixture, find <code>sensor_hub</code> → <code>nav_daemon</code>, <code>nav_daemon</code> → <code>log_sink</code>, and <code>watchdogd</code> → <code>rogue_app</code>. Check the five trace-derived prompts, then return to <strong>Chaos Storm</strong> for the verified guest capture.</li></ol>
+<div class="callout">You can now compile the image, verify its policy, reproduce the architecture comparison, and trace a vehicle outcome to an individual QNX packet.</div>
       </section>
     </main>
   </div>

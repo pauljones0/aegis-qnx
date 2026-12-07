@@ -1,21 +1,118 @@
 WEBVTT
 
-1
-00:00:00.000 --> 00:00:22.000
-AegisQNX pairs a live multi-lane autonomous EV simulation directly with a docked Wireshark-grade QNX 8.0 kernel trace debugger. Right now both EVs cruise through highway traffic under identical C11 control math: monolithic single-process on the left, five least-privilege QNX 8.0 microkernel resource managers on the right with a live 180-ray 3D LiDAR point cloud.
+1.1
+00:00:00.000 --> 00:00:03.624
+Infotainment and emergency braking can share a chip.
 
-2
-00:00:22.000 --> 00:00:46.000
-Suppose compromised UID-200 infotainment fires an unauthorized plus-350 Newton-meter traction torque command during a highway cut-in. Monolithic shared state obeys the rogue torque and surges to 30.5 meters per second into a collision. On QNX 8.0, aegis-motor rejects UID 200 with EPERM via iofunc_client_info_able, clamps 0 Newton-meters, and stops safely at 12.65 meters.
+1.2
+00:00:03.624 --> 00:00:07.249
+What happens if infotainment fails during a cut-in?
 
-3
-00:00:46.000 --> 00:01:14.000
-In a compound Chaos Storm — simultaneous LiDAR SIGKILL, Planner SIGSEGV, brake and motor EPERM spoofs, unauthorized shared-memory handle hijack, and CPU flood — 35 millisecond CLOCK_MONOTONIC watchdogs hold 100% braking and zero traction torque while SCHED_SPORADIC demotes infotainment from priority 10 down to 2 and Guardian respawns crashed servers cleanly.
+1.3
+00:00:07.249 --> 00:00:09.514
+AegisQNX puts it on screen.
 
-4
-00:01:14.000 --> 00:01:42.000
-Switch to Fused mode to inspect C11 wire structs side-by-side with raw tracelogger kernel events, filter by EPERM or ESRCH with live autocomplete, and dissect clickable hex slices. Then open AI Forensics to review the cited ISO 26262 root-cause chain, copyable secpol patches, and one-click jumps back to exact packet rows.
+1.4
+00:00:09.514 --> 00:00:13.139
+On the left, one process drives the car.
 
-5
-00:01:42.000 --> 00:02:04.000
-Every trace is backed by an immutable QNX security policy, live qconn inspection, standalone qnxshark CLI, Wireshark extcap and Lua dissector, 14 SHA-256 verified QEMU captures, and our reproducible QNX 8.0 Codelab. That is AegisQNX — Wireshark for QNX 8.0.
+1.5
+00:00:13.139 --> 00:00:17.216
+On the right, five isolated controllers run on QNX.
+
+1.6
+00:00:17.216 --> 00:00:22.200
+Follow the LiDAR sweep, inspect the brakes, then open Judge Tour.
+
+2.1
+00:00:24.000 --> 00:00:29.146
+In Rogue Motor, the single process obeys bad torque and collides.
+
+2.2
+00:00:29.146 --> 00:00:34.761
+The isolated motor returns E-PERM, stopping twelve point six five
+meters short.
+
+2.3
+00:00:34.761 --> 00:00:37.568
+Disable motor protection in the browser.
+
+2.4
+00:00:37.568 --> 00:00:40.375
+The diff shows the new permission.
+
+2.5
+00:00:40.375 --> 00:00:48.329
+The isolated car hits at 35 mph, the monolithic reference at 73
+mph.
+
+2.6
+00:00:48.329 --> 00:00:50.200
+Restore the original rule.
+
+3.1
+00:00:52.000 --> 00:00:56.969
+Chaos Storm combines process crashes, blocked requests, and a CPU
+flood.
+
+3.2
+00:00:56.969 --> 00:01:03.745
+In X-Ray, the watchdogs hold braking and cut torque while Guardian
+restarts LiDAR and Planner.
+
+3.3
+00:01:03.745 --> 00:01:08.262
+The isolated car stops twelve point seven six meters short.
+
+3.4
+00:01:08.262 --> 00:01:13.231
+In Scheduler and EV Curves, follow the brake and torque traces.
+
+3.5
+00:01:13.231 --> 00:01:15.941
+Seven budget demotions lower infotainment priority.
+
+3.6
+00:01:15.941 --> 00:01:18.200
+Seven replenishments raise it again.
+
+4.1
+00:01:20.000 --> 00:01:23.830
+Fused combines kernel events with C wire taps.
+
+4.2
+00:01:23.830 --> 00:01:30.052
+Filter for E-PERM or E-S-R-C-H and select a field to highlight its
+bytes.
+
+4.3
+00:01:30.052 --> 00:01:41.541
+AI Forensics cites packet twenty-three eighty-five at tick seven
+for the first demotion, and packet four seventy at tick five for
+the first replenishment.
+
+4.4
+00:01:41.541 --> 00:01:44.413
+Thirty-four processes come from this capture.
+
+4.5
+00:01:44.413 --> 00:01:49.200
+Try the synthetic generic trace and discover a new topology.
+
+5.1
+00:01:51.000 --> 00:01:57.300
+Target and Proof shows the immutable policy, both build targets,
+and fourteen capture checksums.
+
+5.2
+00:01:57.300 --> 00:02:01.350
+The cockpit also attaches to a live QNX guest.
+
+5.3
+00:02:01.350 --> 00:02:10.800
+The six-step codelab shows how to build that image and inspect the
+same events with the command line or desktop Wireshark.
+
+5.4
+00:02:10.800 --> 00:02:16.200
+Open AegisQNX and follow a fault from the road to the packet.
