@@ -64,7 +64,7 @@ Target and Proof shows the immutable policy, both build targets, and fourteen ca
 
 ## Backup plan
 
-- Use the [1080p master](./assets/aegis-qnx-demo.mp4) for silent review with the selectable English track. The [Chaos Storm GIF](./assets/aegis-qnx-demo.gif) is the short fallback.
+- Use the [1080p master](./assets/aegis-qnx-demo.mp4) with its synced English voiceover and selectable English caption track. The [Chaos Storm GIF](./assets/aegis-qnx-demo.gif) is the short fallback.
 - To rebuild with the native-target insert, start `npm run live` in a separate shell and run `AEGIS_DEMO_LIVE_URL=http://127.0.0.1:4173 npm run build:video`. Without a live bridge, that beat uses the verified Target & Proof view.
 - For voiceover, record one take per chapter, align each take to its start time, and export a single track padded through 02:18. The existing `scripts/mux-voiceover.sh` accepts the track and a destination MP4. Keep the VTT for the upload.
 - If live attach drops during judging, open the [verified Chaos Storm replay](https://pauljones0.github.io/aegis-qnx/?scenario=chaos_storm&tick=75&paused=1) or the [Target & Proof gallery image](./assets/gallery/05-codelab-wireshark-cli.png). The guest capture keeps the outcome and packet walkthrough available offline.
