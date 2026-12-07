@@ -2,7 +2,7 @@
   {
     "id": 1,
     "startSec": 0,
-    "endSec": 23.8,
+    "endSec": 25.5,
     "tag": "THE HOOK",
     "title": "Same bug, two cars",
     "beats": [
@@ -14,8 +14,8 @@
   },
   {
     "id": 2,
-    "startSec": 23.8,
-    "endSec": 47.6,
+    "startSec": 25.5,
+    "endSec": 49.567,
     "tag": "THE RULEBOOK",
     "title": "One missing key keeps the car safe",
     "beats": [
@@ -28,8 +28,8 @@
   },
   {
     "id": 3,
-    "startSec": 47.6,
-    "endSec": 71.1,
+    "startSec": 49.567,
+    "endSec": 72.567,
     "tag": "THE BAD DAY",
     "title": "Lifeguards and time budgets",
     "beats": [
@@ -41,8 +41,8 @@
   },
   {
     "id": 4,
-    "startSec": 71.1,
-    "endSec": 101.967,
+    "startSec": 72.567,
+    "endSec": 103.9,
     "tag": "THE RECEIPTS",
     "title": "From the crash to the exact packet",
     "beats": [
@@ -55,8 +55,8 @@
   },
   {
     "id": 5,
-    "startSec": 101.967,
-    "endSec": 114.767,
+    "startSec": 103.9,
+    "endSec": 117.967,
     "tag": "REBUILD IT",
     "title": "Real recordings and a six-step codelab",
     "beats": [

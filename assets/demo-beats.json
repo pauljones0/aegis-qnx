@@ -45,9 +45,9 @@
       "leadSec": 0.2,
       "tailSec": 0.9,
       "startSec": 0,
-      "endSec": 8.8,
+      "endSec": 8.033,
       "voiceStartSec": 0.2,
-      "voiceSec": 7.704
+      "voiceSec": 6.942
     },
     {
       "id": 2,
@@ -58,10 +58,10 @@
       "narration": "Same highway, same bug. On the left, one giant program runs the whole car, so one bad app takes everything down.",
       "leadSec": 0.15,
       "tailSec": 0.25,
-      "startSec": 8.8,
-      "endSec": 15.967,
-      "voiceStartSec": 8.95,
-      "voiceSec": 6.768
+      "startSec": 8.033,
+      "endSec": 16.9,
+      "voiceStartSec": 8.183,
+      "voiceSec": 8.48
     },
     {
       "id": 3,
@@ -72,10 +72,10 @@
       "narration": "On the right, QNX gives every part its own locked room: sensors, planner, motor, brakes, touchscreen.",
       "leadSec": 0.15,
       "tailSec": 0.45,
-      "startSec": 15.967,
-      "endSec": 23.8,
-      "voiceStartSec": 16.117,
-      "voiceSec": 7.224
+      "startSec": 16.9,
+      "endSec": 25.5,
+      "voiceStartSec": 17.05,
+      "voiceSec": 8
     },
     {
       "id": 4,
@@ -86,10 +86,10 @@
       "narration": "Each room has a key list, and the touchscreen holds no key to the motor. Let's simulate handing it one.",
       "leadSec": 0.3,
       "tailSec": 0.2,
-      "startSec": 23.8,
-      "endSec": 30.4,
-      "voiceStartSec": 24.1,
-      "voiceSec": 6.096
+      "startSec": 25.5,
+      "endSec": 31.967,
+      "voiceStartSec": 25.8,
+      "voiceSec": 5.951
     },
     {
       "id": 5,
@@ -100,10 +100,10 @@
       "narration": "One line changes in the rulebook, and the cut-in replays.",
       "leadSec": 0.15,
       "tailSec": 0.35,
-      "startSec": 30.4,
-      "endSec": 34.5,
-      "voiceStartSec": 30.55,
-      "voiceSec": 3.6
+      "startSec": 31.967,
+      "endSec": 36,
+      "voiceStartSec": 32.117,
+      "voiceSec": 3.546
     },
     {
       "id": 6,
@@ -114,10 +114,10 @@
       "narration": "Now even the protected car hits, at thirty-five miles per hour. The single-program car? Seventy-three.",
       "leadSec": 0.15,
       "tailSec": 0.35,
-      "startSec": 34.5,
-      "endSec": 41.133,
-      "voiceStartSec": 34.65,
-      "voiceSec": 6.12
+      "startSec": 36,
+      "endSec": 43.1,
+      "voiceStartSec": 36.15,
+      "voiceSec": 6.614
     },
     {
       "id": 7,
@@ -128,10 +128,10 @@
       "narration": "Take the key back, and the motor simply refuses the order. Request denied, car safe.",
       "leadSec": 0.15,
       "tailSec": 0.4,
-      "startSec": 41.133,
-      "endSec": 47.6,
-      "voiceStartSec": 41.283,
-      "voiceSec": 5.928
+      "startSec": 43.1,
+      "endSec": 49.567,
+      "voiceStartSec": 43.25,
+      "voiceSec": 5.902
     },
     {
       "id": 8,
@@ -142,10 +142,10 @@
       "narration": "Now a really bad day: two crashes, two forged commands, a hijacked sensor, and a runaway app, all at once.",
       "leadSec": 0.3,
       "tailSec": 0.2,
-      "startSec": 47.6,
-      "endSec": 55.6,
-      "voiceStartSec": 47.9,
-      "voiceSec": 7.488
+      "startSec": 49.567,
+      "endSec": 58.333,
+      "voiceStartSec": 49.867,
+      "voiceSec": 8.262
     },
     {
       "id": 9,
@@ -156,10 +156,10 @@
       "narration": "Watchdogs act like lifeguards: they clamp the brakes and cut the motor, while a supervisor restarts whatever crashed.",
       "leadSec": 0.15,
       "tailSec": 0.45,
-      "startSec": 55.6,
-      "endSec": 63.667,
-      "voiceStartSec": 55.75,
-      "voiceSec": 7.464
+      "startSec": 58.333,
+      "endSec": 65.767,
+      "voiceStartSec": 58.483,
+      "voiceSec": 6.833
     },
     {
       "id": 10,
@@ -170,10 +170,10 @@
       "narration": "And the runaway app gets a time budget. Burn through it, and it drops to the back of the line until the budget refills.",
       "leadSec": 0.3,
       "tailSec": 0.35,
-      "startSec": 63.667,
-      "endSec": 71.1,
-      "voiceStartSec": 63.967,
-      "voiceSec": 6.792
+      "startSec": 65.767,
+      "endSec": 72.567,
+      "voiceStartSec": 66.067,
+      "voiceSec": 6.154
     },
     {
       "id": 11,
@@ -184,10 +184,10 @@
       "narration": "Every decision leaves a receipt. The built-in Packet Inspector logs over a hundred thousand events from a single run.",
       "leadSec": 0.3,
       "tailSec": 0.2,
-      "startSec": 71.1,
-      "endSec": 78.267,
-      "voiceStartSec": 71.4,
-      "voiceSec": 6.672
+      "startSec": 72.567,
+      "endSec": 80.1,
+      "voiceStartSec": 72.867,
+      "voiceSec": 7.021
     },
     {
       "id": 12,
@@ -198,10 +198,10 @@
       "narration": "Here's the exact moment the touchscreen tried to forge a brake command, and got refused. Click a field, and its raw bytes light up.",
       "leadSec": 0.15,
       "tailSec": 0.45,
-      "startSec": 78.267,
-      "endSec": 86.3,
-      "voiceStartSec": 78.417,
-      "voiceSec": 7.44
+      "startSec": 80.1,
+      "endSec": 88.4,
+      "voiceStartSec": 80.25,
+      "voiceSec": 7.684
     },
     {
       "id": 13,
@@ -212,10 +212,10 @@
       "narration": "Too much detail? AI Forensics explains the root cause in plain English, and every claim links to the packet that proves it.",
       "leadSec": 0.3,
       "tailSec": 0.25,
-      "startSec": 86.3,
-      "endSec": 94.467,
-      "voiceStartSec": 86.6,
-      "voiceSec": 7.632
+      "startSec": 88.4,
+      "endSec": 96.767,
+      "voiceStartSec": 88.7,
+      "voiceSec": 7.814
     },
     {
       "id": 14,
@@ -226,10 +226,10 @@
       "narration": "It isn't hard-wired to our demo, either. Load a trace from a different system, and it maps the new processes on its own.",
       "leadSec": 0.15,
       "tailSec": 0.45,
-      "startSec": 94.467,
-      "endSec": 101.967,
-      "voiceStartSec": 94.617,
-      "voiceSec": 6.912
+      "startSec": 96.767,
+      "endSec": 103.9,
+      "voiceStartSec": 96.917,
+      "voiceSec": 6.521
     },
     {
       "id": 15,
@@ -240,10 +240,10 @@
       "narration": "The crash and the stop replay real, verified QNX 8 recordings, and a free six-step codelab shows how to rebuild them.",
       "leadSec": 0.3,
       "tailSec": 0.2,
-      "startSec": 101.967,
-      "endSec": 109.533,
-      "voiceStartSec": 102.267,
-      "voiceSec": 7.08
+      "startSec": 103.9,
+      "endSec": 112.267,
+      "voiceStartSec": 104.2,
+      "voiceSec": 7.855
     },
     {
       "id": 16,
@@ -254,12 +254,12 @@
       "narration": "AegisQNX. Follow a fault from the road, all the way to the packet.",
       "leadSec": 0.35,
       "tailSec": 0.72,
-      "startSec": 109.533,
-      "endSec": 114.767,
-      "voiceStartSec": 109.883,
-      "voiceSec": 4.176
+      "startSec": 112.267,
+      "endSec": 117.967,
+      "voiceStartSec": 112.617,
+      "voiceSec": 4.641
     }
   ],
-  "runtimeSec": 114.767,
-  "voiceSource": "edge-tts en-US-AndrewMultilingualNeural +12%"
+  "runtimeSec": 117.967,
+  "voiceSource": "AEGIS_VOICE_DIR studio narration"
 }

@@ -3,186 +3,186 @@ WEBVTT
 NOTE AegisQNX launch film. Cues are timed from the measured narration of each beat.
 
 1.1
-00:00:00.280 --> 00:00:03.951
+00:00:00.280 --> 00:00:03.574
 Your touchscreen and your emergency brakes
 can share one computer.
 
 1.2
-00:00:03.951 --> 00:00:06.338
+00:00:03.574 --> 00:00:05.714
 If the touchscreen goes haywire mid
 cut-in,
 
 1.3
-00:00:06.338 --> 00:00:07.684
+00:00:05.714 --> 00:00:06.922
 can the car still stop?
 
 2.1
-00:00:09.030 --> 00:00:11.055
+00:00:08.263 --> 00:00:10.825
 Same highway, same bug. On the left,
 
 2.2
-00:00:11.055 --> 00:00:13.277
+00:00:10.825 --> 00:00:13.634
 one giant program runs the whole car,
 
 2.3
-00:00:13.277 --> 00:00:15.498
+00:00:13.634 --> 00:00:16.443
 so one bad app takes everything down.
 
 3.1
-00:00:16.197 --> 00:00:17.311
+00:00:17.130 --> 00:00:18.369
 On the right,
 
 3.2
-00:00:17.311 --> 00:00:23.121
+00:00:18.369 --> 00:00:24.830
 QNX gives every part its own locked room:
 sensors, planner, motor, brakes,
 touchscreen.
 
 4.1
-00:00:24.180 --> 00:00:25.629
+00:00:25.880 --> 00:00:27.293
 Each room has a key list,
 
 4.2
-00:00:25.629 --> 00:00:28.212
+00:00:27.293 --> 00:00:29.811
 and the touchscreen holds no key to the
 motor.
 
 4.3
-00:00:28.212 --> 00:00:29.976
+00:00:29.811 --> 00:00:31.531
 Let's simulate handing it one.
 
 5.1
-00:00:30.630 --> 00:00:32.560
+00:00:32.197 --> 00:00:34.096
 One line changes in the rulebook,
 
 5.2
-00:00:32.560 --> 00:00:33.930
+00:00:34.096 --> 00:00:35.443
 and the cut-in replays.
 
 6.1
-00:00:34.730 --> 00:00:36.607
+00:00:36.230 --> 00:00:38.267
 Now even the protected car hits,
 
 6.2
-00:00:36.607 --> 00:00:38.360
+00:00:38.267 --> 00:00:40.168
 at thirty-five miles per hour.
 
 6.3
-00:00:38.360 --> 00:00:40.550
+00:00:40.168 --> 00:00:42.544
 The single-program car? Seventy-three.
 
 7.1
-00:00:41.363 --> 00:00:42.732
+00:00:43.330 --> 00:00:44.693
 Take the key back,
 
 7.2
-00:00:42.732 --> 00:00:46.991
+00:00:44.693 --> 00:00:48.932
 and the motor simply refuses the order.
 Request denied, car safe.
 
 8.1
-00:00:47.980 --> 00:00:50.299
+00:00:49.947 --> 00:00:52.515
 Now a really bad day: two crashes,
 
 8.2
-00:00:50.299 --> 00:00:53.081
+00:00:52.515 --> 00:00:55.597
 two forged commands, a hijacked sensor,
 
 8.3
-00:00:53.081 --> 00:00:55.168
+00:00:55.597 --> 00:00:57.909
 and a runaway app, all at once.
 
 9.1
-00:00:55.830 --> 00:00:57.802
+00:00:58.563 --> 00:01:00.361
 Watchdogs act like lifeguards:
 
 9.2
-00:00:57.802 --> 00:01:00.168
+00:01:00.361 --> 00:01:02.519
 they clamp the brakes and cut the motor,
 
 9.3
-00:01:00.168 --> 00:01:02.994
+00:01:02.519 --> 00:01:05.096
 while a supervisor restarts whatever
 crashed.
 
 10.1
-00:01:04.047 --> 00:01:06.211
+00:01:06.147 --> 00:01:08.098
 And the runaway app gets a time budget.
 
 10.2
-00:01:06.211 --> 00:01:07.262
+00:01:08.098 --> 00:01:09.046
 Burn through it,
 
 10.3
-00:01:07.262 --> 00:01:10.539
+00:01:09.046 --> 00:01:12.001
 and it drops to the back of the line until
 the budget refills.
 
 11.1
-00:01:11.480 --> 00:01:13.379
+00:01:12.947 --> 00:01:14.950
 Every decision leaves a receipt.
 
 11.2
-00:01:13.379 --> 00:01:17.852
+00:01:14.950 --> 00:01:19.668
 The built-in Packet Inspector logs over a
 hundred thousand events from a single run.
 
 12.1
-00:01:18.497 --> 00:01:22.346
+00:01:20.330 --> 00:01:24.311
 Here's the exact moment the touchscreen
 tried to forge a brake command,
 
 12.2
-00:01:22.346 --> 00:01:24.084
+00:01:24.311 --> 00:01:26.109
 and got refused. Click a field,
 
 12.3
-00:01:24.084 --> 00:01:25.637
+00:01:26.109 --> 00:01:27.714
 and its raw bytes light up.
 
 13.1
-00:01:26.680 --> 00:01:27.803
+00:01:28.780 --> 00:01:29.931
 Too much detail?
 
 13.2
-00:01:27.803 --> 00:01:31.040
+00:01:29.931 --> 00:01:33.248
 AI Forensics explains the root cause in
 plain English,
 
 13.3
-00:01:31.040 --> 00:01:34.012
+00:01:33.248 --> 00:01:36.294
 and every claim links to the packet that
 proves it.
 
 14.1
-00:01:34.697 --> 00:01:36.858
+00:01:36.997 --> 00:01:39.030
 It isn't hard-wired to our demo, either.
 
 14.2
-00:01:36.858 --> 00:01:39.020
+00:01:39.030 --> 00:01:41.064
 Load a trace from a different system,
 
 14.3
-00:01:39.020 --> 00:01:41.309
+00:01:41.064 --> 00:01:43.218
 and it maps the new processes on its own.
 
 15.1
-00:01:42.347 --> 00:01:44.413
+00:01:44.280 --> 00:01:46.583
 The crash and the stop replay real,
 
 15.2
-00:01:44.413 --> 00:01:46.092
+00:01:46.583 --> 00:01:48.453
 verified QNX 8 recordings,
 
 15.3
-00:01:46.092 --> 00:01:49.127
+00:01:48.453 --> 00:01:51.835
 and a free six-step codelab shows how to
 rebuild them.
 
 16.1
-00:01:49.963 --> 00:01:52.263
+00:01:52.697 --> 00:01:55.272
 AegisQNX. Follow a fault from the road,
 
 16.2
-00:01:52.263 --> 00:01:53.839
+00:01:55.272 --> 00:01:57.037
 all the way to the packet.

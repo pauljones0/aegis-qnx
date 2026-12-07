@@ -29,17 +29,17 @@ QNX Non-Commercial License §4.6(i). The comparison is limited to vehicle scenar
 Chapters
 
 00:00 Same bug, two cars
-00:23 One missing key keeps the car safe
-00:47 Lifeguards and time budgets
-01:11 From the crash to the exact packet
-01:41 Real recordings and a six-step codelab
+00:25 One missing key keeps the car safe
+00:49 Lifeguards and time budgets
+01:12 From the crash to the exact packet
+01:43 Real recordings and a six-step codelab
 
 Open the cockpit https://pauljones0.github.io/aegis-qnx/
 Build the target https://pauljones0.github.io/aegis-qnx/codelab/
 Read the source https://github.com/pauljones0/aegis-qnx
 Follow Paul Jones https://github.com/pauljones0
 
-Narration: synthetic voice. Music and sound effects: synthesized for this film, no third-party samples.
+Narration: ElevenLabs studio voice (Eleven v4, Liam). Music and sound effects: synthesized for this film, no third-party samples.
 Wireshark® is a registered trademark of the Wireshark Foundation. AegisQNX is an independent project and is not affiliated with or endorsed by the Wireshark Foundation. AegisQNX exports standard .pcapng files and ships an optional extcap plugin and Lua dissector for teams that open captures in Wireshark®.
 ```
 

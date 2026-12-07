@@ -16,7 +16,7 @@
 <a href="./assets/aegis-qnx-demo.mp4"><img src="./assets/youtube-thumbnail.png" width="490" alt="Launch film thumbnail: same bug, one car crashes, one car stops 12.76 m short. Watch the film."></a>
 <img src="./assets/aegis-qnx-demo.gif" width="320" alt="Animated loop: the cursor presses Play, the shared-program car crashes while the isolated car stops 12.76 m short, then one rulebook switch flips in the Policy Sandbox.">
 
-[Watch the 1:54.77 launch film](./assets/aegis-qnx-demo.mp4) · [English captions](./assets/aegis-qnx-demo.vtt) · [Read the engineering story](./BLOG_POST.md)
+[Watch the 1:57.97 launch film](./assets/aegis-qnx-demo.mp4) · [English captions](./assets/aegis-qnx-demo.vtt) · [Read the engineering story](./BLOG_POST.md)
 
 </div>
 

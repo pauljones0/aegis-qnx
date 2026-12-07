@@ -1,8 +1,8 @@
 # AegisQNX demo script
 
-**Launch film 01:54.77 · 16 beats · five chapters · Paul Jones (@pauljones0)**
+**Launch film 01:57.97 · 16 beats · five chapters · Paul Jones (@pauljones0)**
 
-The film is built voice first. [demo-beats.json](./assets/demo-beats.json) holds the narration and the measured timing of every beat; [demo-chapters.json](./assets/demo-chapters.json), the [English captions](./assets/aegis-qnx-demo.vtt) and the [teleprompter](./assets/teleprompter.html) are regenerated from the same numbers by `npm run build:video`.
+The film is built voice first. The checked-in master is voiced with ElevenLabs `Eleven v4` (`Liam - Energetic, Social Media Creator`) supplied via `AEGIS_VOICE_DIR`. [demo-beats.json](./assets/demo-beats.json) holds the narration and the measured timing of every beat; [demo-chapters.json](./assets/demo-chapters.json), the [English captions](./assets/aegis-qnx-demo.vtt) and the [teleprompter](./assets/teleprompter.html) are regenerated from the same numbers by `npm run build:video`.
 
 ## One-liner
 
@@ -18,20 +18,20 @@ Your touchscreen and your emergency brakes can share one computer. In the verifi
 | --- | --- | --- |
 | 00:00 | 01 Same bug, two cars | Cursor enters and presses **Play** on Chaos Storm. Slow push-in. Left car crashes (thud, **CRASHED** badge); right car stops (chime, **12.76 m to spare**). Bezel caption: *Same bug. Two outcomes.* |
 | 00:08 | 02 One big program | Spring zoom into the crashed left lane; cursor rests on **KILLED (sig=9)**; badge **1 bug · took down the whole car**. |
-| 00:15 | 03 Five locked rooms | Pull back, cursor clicks **X-Ray**; camera lands on the five sandbox cards and the cursor sweeps sensors → planner → motor → brakes → touchscreen. |
-| 00:23 | 04 The key list | Cut-the-curve into **Policy Sandbox**. Badge **NO KEY · touchscreen → motor** beside the chapter marker. |
-| 00:30 | 05 One line changes | Click flips the switch; camera to the allow-list diff (**+1 line**); cursor presses **Test Policy in Live Sandbox**. |
-| 00:34 | 06 Simulated replay | Both lanes stay on screen through impact, then the camera moves to the outcome table: **35 mph** (protected car, key handed over) and **73 mph** (single-program car). Browser prediction, labeled as such. |
-| 00:41 | 07 Key taken back | Cursor presses **Restore Secure**; bezel shows **DENIED** while the table reads `EPERM · 0 N·m TORQUE_CUT` with a confirm chime. |
-| 00:47 | 08 A really bad day | Cut to Chaos Storm in X-Ray; cursor presses **Play**; camera holds the five cards together as they flip to *Restarted*, *Motor EPERM*, *Blocked EPERM*, *SPORADIC p2*. |
-| 00:55 | 09 Lifeguards | Camera to the stopped car and its telemetry rail: **AEB 100%**, **0 N·m**, **2 restarts**. |
-| 01:03 | 10 Time budget | Cut to **Scheduler & EV Curves**; cursor presses **Play**; zoom on the infotainment row: **10 → 2**, then **2 → 10**. |
-| 01:11 | 11 Packet Inspector | Cut to the full Packet Inspector; badge **118,415 kernel events · one run**; cursor clicks the **EPERM / ESRCH** quick filter and its expression appears. |
-| 01:18 | 12 The refusal | Click the refused `DCMD_AEGIS_SET_CMD` row (**REFUSED** badge), click `brake_pct`, camera pushes into the highlighted hex bytes. |
-| 01:26 | 13 AI Forensics | Cut to **AI Forensics**; click *Why did QNX stop safely?* and **Diagnose**; camera moves down to the causal timeline; click **#14553 · T22** to jump to the packet. |
-| 01:34 | 14 Any QNX trace | Back to **AI Forensics**, click **Try generic .kev**; the discovery card switches to **IMPORTED TRACE** (chime) and maps `sensor_hub`, `nav_daemon`, `rogue_app`, `log_sink`, `watchdogd`. |
-| 01:41 | 15 Rebuild it | Cut to the six-step codelab; cursor clicks step 2 and the camera pushes into `./scripts/build-qnx.sh --check-aarch64`. |
-| 01:49 | 16 AegisQNX | End card: split-screen Chaos Storm replay, wordmark, 12.76 m · 118,415 · 14 count-ups, cockpit and codelab URLs; music swells. |
+| 00:16 | 03 Five locked rooms | Pull back, cursor clicks **X-Ray**; camera lands on the five sandbox cards and the cursor sweeps sensors → planner → motor → brakes → touchscreen. |
+| 00:25 | 04 The key list | Cut-the-curve into **Policy Sandbox**. Badge **NO KEY · touchscreen → motor** beside the chapter marker. |
+| 00:31 | 05 One line changes | Click flips the switch; camera to the allow-list diff (**+1 line**); cursor presses **Test Policy in Live Sandbox**. |
+| 00:36 | 06 Simulated replay | Both lanes stay on screen through impact, then the camera moves to the outcome table: **35 mph** (protected car, key handed over) and **73 mph** (single-program car). Browser prediction, labeled as such. |
+| 00:43 | 07 Key taken back | Cursor presses **Restore Secure**; bezel shows **DENIED** while the table reads `EPERM · 0 N·m TORQUE_CUT` with a confirm chime. |
+| 00:49 | 08 A really bad day | Cut to Chaos Storm in X-Ray; cursor presses **Play**; camera holds the five cards together as they flip to *Restarted*, *Motor EPERM*, *Blocked EPERM*, *SPORADIC p2*. |
+| 00:58 | 09 Lifeguards | Camera to the stopped car and its telemetry rail: **AEB 100%**, **0 N·m**, **2 restarts**. |
+| 01:05 | 10 Time budget | Cut to **Scheduler & EV Curves**; cursor presses **Play**; zoom on the infotainment row: **10 → 2**, then **2 → 10**. |
+| 01:12 | 11 Packet Inspector | Cut to the full Packet Inspector; badge **118,415 kernel events · one run**; cursor clicks the **EPERM / ESRCH** quick filter and its expression appears. |
+| 01:20 | 12 The refusal | Click the refused `DCMD_AEGIS_SET_CMD` row (**REFUSED** badge), click `brake_pct`, camera pushes into the highlighted hex bytes. |
+| 01:28 | 13 AI Forensics | Cut to **AI Forensics**; click *Why did QNX stop safely?* and **Diagnose**; camera moves down to the causal timeline; click **#14553 · T22** to jump to the packet. |
+| 01:36 | 14 Any QNX trace | Back to **AI Forensics**, click **Try generic .kev**; the discovery card switches to **IMPORTED TRACE** (chime) and maps `sensor_hub`, `nav_daemon`, `rogue_app`, `log_sink`, `watchdogd`. |
+| 01:43 | 15 Rebuild it | Cut to the six-step codelab; cursor clicks step 2 and the camera pushes into `./scripts/build-qnx.sh --check-aarch64`. |
+| 01:52 | 16 AegisQNX | End card: split-screen Chaos Storm replay, wordmark, 12.76 m · 118,415 · 14 count-ups, cockpit and codelab URLs; music swells. |
 
 ## Spoken narration
 
@@ -43,27 +43,27 @@ Read each beat verbatim. No acronyms are spoken: the badges carry `EPERM`, `ESRC
 2. Same highway, same bug. On the left, one giant program runs the whole car, so one bad app takes everything down.
 3. On the right, QNX gives every part its own locked room: sensors, planner, motor, brakes, touchscreen.
 
-### 00:23 · One missing key keeps the car safe
+### 00:25 · One missing key keeps the car safe
 
 4. Each room has a key list, and the touchscreen holds no key to the motor. Let's simulate handing it one.
 5. One line changes in the rulebook, and the cut-in replays.
 6. Now even the protected car hits, at thirty-five miles per hour. The single-program car? Seventy-three.
 7. Take the key back, and the motor simply refuses the order. Request denied, car safe.
 
-### 00:47 · Lifeguards and time budgets
+### 00:49 · Lifeguards and time budgets
 
 8. Now a really bad day: two crashes, two forged commands, a hijacked sensor, and a runaway app, all at once.
 9. Watchdogs act like lifeguards: they clamp the brakes and cut the motor, while a supervisor restarts whatever crashed.
 10. And the runaway app gets a time budget. Burn through it, and it drops to the back of the line until the budget refills.
 
-### 01:11 · From the crash to the exact packet
+### 01:12 · From the crash to the exact packet
 
 11. Every decision leaves a receipt. The built-in Packet Inspector logs over a hundred thousand events from a single run.
 12. Here's the exact moment the touchscreen tried to forge a brake command, and got refused. Click a field, and its raw bytes light up.
 13. Too much detail? AI Forensics explains the root cause in plain English, and every claim links to the packet that proves it.
 14. It isn't hard-wired to our demo, either. Load a trace from a different system, and it maps the new processes on its own.
 
-### 01:41 · Real recordings and a six-step codelab
+### 01:43 · Real recordings and a six-step codelab
 
 15. The crash and the stop replay real, verified QNX 8 recordings, and a free six-step codelab shows how to rebuild them.
 16. AegisQNX. Follow a fault from the road, all the way to the packet.
