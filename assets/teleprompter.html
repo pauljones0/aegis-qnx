@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AegisQNX — Demo Teleprompter (2:04)</title>
+  <title>AegisQNX Demo Teleprompter (02:18)</title>
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; background: #090d16; color: #e2e8f0; }
@@ -22,40 +22,40 @@
   <header>
     <div><strong>AegisQNX Pitch Teleprompter</strong> · Space = Start/Pause · R = Reset</div>
     <div class="controls">
-      <span class="clock" id="clock">00:00.0 / 02:04</span>
+      <span class="clock" id="clock">00:00.0 / 02:18</span>
       <button onclick="toggle()">Play / Pause</button>
       <button onclick="resetPrompt()">Reset</button>
     </div>
   </header>
   <main>
-    <section class="beat" id="beat-1" data-start="0" data-end="22">
-      <div class="beat-meta">01 · LIVE 5-ECU EV HIGHWAY & 3D LIDAR (00:00 -> 00:22)</div>
-      <div class="beat-text">AegisQNX pairs a live multi-lane autonomous EV simulation directly with a docked Wireshark-grade QNX 8.0 kernel trace debugger. Right now both EVs cruise through highway traffic under identical C11 control math: monolithic single-process on the left, five least-privilege QNX 8.0 microkernel resource managers on the right with a live 180-ray 3D LiDAR point cloud.</div>
+    <section class="beat" id="beat-1" data-start="0" data-end="24">
+      <div class="beat-meta">THE COCKPIT (00:00 -> 00:24)</div>
+      <div class="beat-text">Infotainment and emergency braking can share a chip. What happens if infotainment fails during a cut-in? AegisQNX puts that failure on screen. On the left, one process drives the car. On the right, five isolated controllers run on QNX. Follow the LiDAR sweep, inspect the brakes, then open Judge Tour.</div>
     </section>
-<section class="beat" id="beat-2" data-start="22" data-end="46">
-      <div class="beat-meta">02 · UNINTENDED TORQUE SPOOF BLOCKED (EPERM) (00:22 -> 00:46)</div>
-      <div class="beat-text">Suppose compromised UID-200 infotainment fires an unauthorized plus-350 Newton-meter traction torque command during a highway cut-in. Monolithic shared state obeys the rogue torque and surges to 30.5 meters per second into a collision. On QNX 8.0, aegis-motor rejects UID 200 with EPERM via iofunc_client_info_able, clamps 0 Newton-meters, and stops safely at 12.65 meters.</div>
+<section class="beat" id="beat-2" data-start="24" data-end="52">
+      <div class="beat-meta">THE POLICY (00:24 -> 00:52)</div>
+      <div class="beat-text">In the recorded motor fault, the single process obeys the bad torque request and collides. The isolated motor returns E-PERM, and the car stops twelve point six five meters short. Turn off motor protection in the browser. The permission appears in the diff. The isolated car hits at thirty-five, and the monolithic reference at seventy-three. Restore the rule.</div>
     </section>
-<section class="beat" id="beat-3" data-start="46" data-end="74">
-      <div class="beat-meta">03 · COMPOUND CHAOS STORM & SCHED_SPORADIC (00:46 -> 01:14)</div>
-      <div class="beat-text">In a compound Chaos Storm — simultaneous LiDAR SIGKILL, Planner SIGSEGV, brake and motor EPERM spoofs, unauthorized shared-memory handle hijack, and CPU flood — 35 millisecond CLOCK_MONOTONIC watchdogs hold 100% braking and zero traction torque while SCHED_SPORADIC demotes infotainment from priority 10 down to 2 and Guardian respawns crashed servers cleanly.</div>
+<section class="beat" id="beat-3" data-start="52" data-end="80">
+      <div class="beat-meta">THE FAULT STORM (00:52 -> 01:20)</div>
+      <div class="beat-text">Chaos Storm combines process crashes, blocked requests, and a CPU flood. In X-Ray, the watchdogs hold braking and cut torque while Guardian restarts LiDAR and Planner. The isolated car stops twelve point seven six meters short. In Scheduler and EV Curves, follow the brake and torque traces. Seven budget demotions lower infotainment priority. Seven replenishments raise it again.</div>
     </section>
-<section class="beat" id="beat-4" data-start="74" data-end="102">
-      <div class="beat-meta">04 · FUSED WIRESHARK DISSECTOR & AI COPILOT (01:14 -> 01:42)</div>
-      <div class="beat-text">Switch to Fused mode to inspect C11 wire structs side-by-side with raw tracelogger kernel events, filter by EPERM or ESRCH with live autocomplete, and dissect clickable hex slices. Then open AI Forensics to review the cited ISO 26262 root-cause chain, copyable secpol patches, and one-click jumps back to exact packet rows.</div>
+<section class="beat" id="beat-4" data-start="80" data-end="111">
+      <div class="beat-meta">THE TRACE (01:20 -> 01:51)</div>
+      <div class="beat-text">Fused combines kernel events with C wire taps. Filter for E-PERM or E-S-R-C-H and select a field to highlight its bytes. AI Forensics cites packet twenty-three eighty-five at tick seven for the first demotion, and packet four seventy at tick five for the first replenishment. Thirty-four processes come from this capture. Try the synthetic generic trace and discover a new topology.</div>
     </section>
-<section class="beat" id="beat-5" data-start="102" data-end="124">
-      <div class="beat-meta">05 · IMMUTABLE SECPOL, QCONN CLI & QNX CODELAB (01:42 -> 02:04)</div>
-      <div class="beat-text">Every trace is backed by an immutable QNX security policy, live qconn inspection, standalone qnxshark CLI, Wireshark extcap and Lua dissector, 14 SHA-256 verified QEMU captures, and our reproducible QNX 8.0 Codelab. That is AegisQNX — Wireshark for QNX 8.0.</div>
+<section class="beat" id="beat-5" data-start="111" data-end="138">
+      <div class="beat-meta">THE PROOF (01:51 -> 02:18)</div>
+      <div class="beat-text">Target and Proof shows the immutable policy, both build targets, and fourteen capture checksums. The cockpit also attaches to a live QNX guest. The six-step codelab shows how to build that image and inspect the same events with the command line or desktop Wireshark. Open AegisQNX and follow a fault from the road to the packet.</div>
     </section>
   </main>
   <script>
     let elapsed = 0, running = false, lastTs = 0;
-    const total = 124;
+    const total = 138;
     function render() {
       const m = String(Math.floor(elapsed / 60)).padStart(2, '0');
       const s = (elapsed % 60).toFixed(1).padStart(4, '0');
-      document.getElementById('clock').textContent = m + ':' + s + ' / 02:04';
+      document.getElementById('clock').textContent = m + ':' + s + ' / 02:18';
       document.querySelectorAll('.beat').forEach((el) => {
         const st = Number(el.dataset.start), en = Number(el.dataset.end);
         const on = elapsed >= st && elapsed < en;
