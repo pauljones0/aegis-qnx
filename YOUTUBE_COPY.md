@@ -1,56 +1,64 @@
 # AegisQNX YouTube and launch copy
 
+Upload [aegis-qnx-demo.mp4](./assets/aegis-qnx-demo.mp4) with [youtube-thumbnail.png](./assets/youtube-thumbnail.png) as the custom thumbnail and [aegis-qnx-demo.vtt](./assets/aegis-qnx-demo.vtt) as the English subtitle track.
+
 ## Title options
 
-1. AegisQNX: Trace Emergency Braking on QNX 8.0 with Wireshark
-2. AegisQNX: Blocking a 350 N*m Rogue Motor Command on QNX 8.0
-3. AegisQNX: Find the Fault in a 50,661-Packet QNX 8.0 Trace
+1. Same Bug, Two Cars: Can the Brakes Survive a Touchscreen Crash? (QNX 8.0)
+2. AegisQNX: Follow a Car Crash Down to the Exact Kernel Packet on QNX 8.0
+3. One Missing Key Keeps the Car Safe: Fault Isolation on QNX 8.0
 
 ## YouTube description
 
 ```text
-Can emergency braking stop the car when infotainment fails on the same chip? AegisQNX lets you follow the answer from a 3D highway replay to a QNX 8.0 kernel packet.
+Your touchscreen and your emergency brakes can share one computer. If the touchscreen goes haywire during a highway cut-in, can the car still stop?
 
-Pick a highway fault and watch two C11 architectures replay it side by side. In the verified Chaos Storm run, the single-process car collides while the five-ECU car stops 12.76 m short. Open the trace beneath the road to see the denied requests, watchdog action, and scheduler events behind the stop.
+AegisQNX replays the same fault on two software designs running in the same QNX 8.0 guest. The single-program car crashes. The car built from five isolated parts stops 12.76 m short. Then the film follows the fault from the road down to the exact message the kernel refused.
 
-Core Features
+What you will see
 
-- A 3D dual-car cockpit with a five-step Judge Tour and sky-docked ECU X-Ray.
-- A calibrated browser Policy Sandbox with allow-list diffs and simulated impacts at 35 mph and 73 mph.
-- A Fused dissector with 50,661 Chaos Storm packets, filters, and field-to-hex inspection.
-- Packet-cited AI Forensics and auto-discovery demonstrated with a synthetic generic .kev interoperability fixture.
-- A six-step codelab, qnxshark CLI, and desktop Wireshark extcap.
+- Same bug, two cars: a verified QNX 8.0 capture, side by side in 3D.
+- The rulebook: every part gets a key list. Hand the touchscreen the motor key in the browser Policy Sandbox and the simulated replay shows 35 mph and 73 mph impacts. Take the key back and the motor refuses the order.
+- A really bad day: two crashes, two forged commands, a hijacked sensor and a runaway app at once. Watchdogs clamp the brakes and cut the motor while a supervisor restarts what crashed; the runaway app's time budget drops it to the back of the line.
+- The receipts: the built-in AegisQNX Kernel & IPC Packet Inspector logs 118,415 kernel events from one run, highlights the refused brake command byte by byte, and AI Forensics links every claim to the packet that proves it.
+- Any trace: load a trace from a different system and the workbench maps its processes on its own.
+- Rebuild it: 14 checksummed capture files and a free six-step codelab.
 
-QNX Non-Commercial License §4.6(i). The comparison is limited to vehicle scenario outcomes for two C11 application architectures running in the same QNX 8.0.0 guest.
+QNX Non-Commercial License §4.6(i). The comparison is limited to vehicle scenario outcomes for two C11 application architectures running in the same QNX 8.0.0 guest. The 35 mph / 73 mph figures are calibrated browser predictions; the crash and the 12.76 m stop replay verified QNX captures.
 
 Chapters
 
-00:00 When infotainment shares a chip with braking
-00:24 One missing permission changes the outcome
-00:52 Five controllers contain a compound fault
-01:20 From one rejected request to the exact packet
-01:51 Verify the target and rebuild the evidence
+00:00 Same bug, two cars
+00:23 One missing key keeps the car safe
+00:47 Lifeguards and time budgets
+01:11 From the crash to the exact packet
+01:41 Real recordings and a six-step codelab
 
 Open the cockpit https://pauljones0.github.io/aegis-qnx/
 Build the target https://pauljones0.github.io/aegis-qnx/codelab/
 Read the source https://github.com/pauljones0/aegis-qnx
 Follow Paul Jones https://github.com/pauljones0
+
+Narration: synthetic voice. Music and sound effects: synthesized for this film, no third-party samples.
+Wireshark® is a registered trademark of the Wireshark Foundation. AegisQNX is an independent project and is not affiliated with or endorsed by the Wireshark Foundation. AegisQNX exports standard .pcapng files and ships an optional extcap plugin and Lua dissector for teams that open captures in Wireshark®.
 ```
 
 <!-- TODO: add Devpost URL -->
 <!-- TODO: add LinkedIn URL -->
 
+## Tags
+
+QNX, QNX 8.0, fault isolation, automotive software, software-defined vehicle, ISO 26262, kernel tracing, packet inspector, secpol, watchdog, SCHED_SPORADIC, autonomous EV, hackathon
+
 ## LinkedIn
 
-Could emergency braking still stop the car when infotainment fails on the same chip?
+Your touchscreen and your emergency brakes can share one computer. What happens to the brakes when the touchscreen crashes mid cut-in?
 
-I built AegisQNX to follow that question from a 3D highway replay down to individual QNX 8.0 kernel and IPC packets. In the verified Chaos Storm run, the monolithic car collides. The car backed by five isolated ECUs stops 12.76 m short.
+I built AegisQNX to answer that on screen and then prove it. In the verified QNX 8.0 Chaos Storm capture, the single-program car crashes. The car built from five isolated parts stops 12.76 m short. The built-in Packet Inspector then shows the exact brake command the kernel refused, byte by byte.
 
-Open Judge Tour, then toggle the motor permission in Policy Sandbox. One allow-list entry changes the simulated outcome to a 35 mph impact in the isolated lane.
+Watch the two-minute launch film, then hand the touchscreen the motor key yourself in the Policy Sandbox: https://pauljones0.github.io/aegis-qnx/
 
-Try it at https://pauljones0.github.io/aegis-qnx/
-
-Rebuild the guest at https://pauljones0.github.io/aegis-qnx/codelab/
+Rebuild the guest with the six-step codelab: https://pauljones0.github.io/aegis-qnx/codelab/
 
 <!-- TODO: add YouTube URL -->
 <!-- TODO: add Devpost URL -->
@@ -59,12 +67,12 @@ Rebuild the guest at https://pauljones0.github.io/aegis-qnx/codelab/
 
 **1/3**
 
-What happens to emergency braking when infotainment fails on the same chip? In AegisQNX's QNX 8.0 Chaos Storm capture, one car collides. The five-ECU car stops 12.76 m short. Follow the fault from the road to the packet. https://pauljones0.github.io/aegis-qnx/
+Same bug, two cars. In AegisQNX's verified QNX 8.0 capture, the single-program car crashes and the car built from five isolated parts stops 12.76 m short. Follow the fault from the road to the packet. https://pauljones0.github.io/aegis-qnx/
 
 **2/3**
 
-Two packets explain a scheduler puzzle. In AegisQNX, #470 at T5 restores priority, and #2385 at T7 drops it when the budget runs out. Follow the citations in the 50,661-packet Fused trace.
+Every part gets a key list. Hand the touchscreen the motor key in the browser sandbox and the replay hits at 35 mph. Take it back and the motor refuses the order, and the Packet Inspector shows the refused bytes.
 
 **3/3**
 
-Try the Policy Sandbox, then rebuild the QNX 8.0 guest yourself. The six-step codelab goes from the immutable policy and PID-scoped LiDAR memory to the native traces. https://pauljones0.github.io/aegis-qnx/codelab/
+Rebuild it yourself: 14 checksummed capture files and a free six-step codelab, from the immutable policy to your first traced fault. https://pauljones0.github.io/aegis-qnx/codelab/

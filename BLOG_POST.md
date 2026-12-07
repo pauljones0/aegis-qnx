@@ -2,7 +2,7 @@
 slug: qnx-8-fault-isolation-aegisqnx
 title: "Tracing Emergency Braking Faults on QNX 8.0"
 description: "Follow a QNX 8.0 fault from a simulated highway stop to the kernel packet that explains it, with immutable policy, shared memory, and scheduler evidence."
-keywords: ["QNX 8.0", "fault isolation", "kernel tracing", "Freedom From Interference", "Wireshark"]
+keywords: ["QNX 8.0", "fault isolation", "kernel tracing", "Freedom From Interference", "packet inspection"]
 readingTime: "7 min"
 author: "Paul Jones"
 ---
@@ -11,7 +11,11 @@ author: "Paul Jones"
 
 The brake held.
 
-In the Chaos Storm recording, a simulated electric vehicle backed by five isolated controllers stops **12.76 m** short. The single-process car collides. Both C11 architectures run in the same QNX 8.0.0 guest. AegisQNX puts the two cars above a packet dissector, letting you start at the stop and work backward to the kernel events and application messages that explain it.
+In the Chaos Storm recording, a simulated electric vehicle backed by five isolated controllers stops **12.76 m** short. The single-process car collides. Both C11 architectures run in the same QNX 8.0.0 guest. AegisQNX puts the two cars above its built-in Kernel & IPC Packet Inspector, letting you start at the stop and work backward to the kernel events and application messages that explain it.
+
+[![AegisQNX launch film: same bug, one car crashes, one car stops 12.76 m short](./assets/youtube-thumbnail.png)](./assets/aegis-qnx-demo.mp4)
+
+*Two minutes, narrated: [watch the launch film](./assets/aegis-qnx-demo.mp4) ([captions](./assets/aegis-qnx-demo.vtt)).*
 
 ![Chaos Storm replay with two vehicles above the Fused packet dissector](./assets/gallery/01-hero-cockpit.png)
 
@@ -69,7 +73,7 @@ if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &handle, 0) != 0) {
 
 At T22, a successful `DCMD_AEGIS_GET_LIDAR_SHM` appears alongside `SHM_OPEN_HANDLE_DENY`. The lookup reports `err=0`. The unrelated process tries to open the scoped handle and QNX returns **`ESRCH` (errno 3)**. In Fused mode, inspect the two records, then select a decoded field to see which bytes carry its value.
 
-![Fused dissector showing denied commands and decoded C11 fields alongside packet hex](./assets/gallery/02-fused-wireshark-dissector.png)
+![Packet Inspector showing denied commands and decoded C11 fields alongside packet hex](./assets/gallery/02-fused-wireshark-dissector.png)
 
 The same moment also tests recovery. Brake and Motor use 35 ms monotonic pulse watchdogs to hold full braking and cut torque when upstream messages stop arriving. Guardian handles process-death notifications and respawns LiDAR and Planner. Their new PIDs make the recovery visible in the guest log. [Guest trace and recovery log](./SPIKE_LOG.md)
 
@@ -98,10 +102,14 @@ The apparent reversal in the intro comes from two different scheduler operations
 
 The offline forensic path derives its answers from the parsed packets and links back to packet numbers. Try a scheduler question, reopen the cited packet, then ask what changed at T22. **Try generic .kev** uses a synthetic interoperability fixture. Its events produce a topology with `sensor_hub`, `nav_daemon`, `rogue_app`, `log_sink`, and `watchdogd`, plus five new questions grounded in that trace.
 
-For desktop analysis, `qnxshark` can inspect, diagnose, convert, or attach. The extcap and `qnx_ipc.lua` dissector use USER0 (DLT 147), including struct ID 8 for `aegis_lidar_shm_t`. The same capture can travel from the cockpit to a command-line review or a saved desktop session with the evidence intact. [CLI implementation](./bin/qnxshark.mjs) · [Desktop integration](./tools/wireshark/)
+For desktop analysis, `qnxshark` can inspect, diagnose, convert, or attach. Its `.pcapng` export uses USER0 (DLT 147), including struct ID 8 for `aegis_lidar_shm_t`, and the bundled extcap plugin and `qnx_ipc.lua` dissector let teams open the same capture in Wireshark®. The same capture can travel from the cockpit to a command-line review or a saved desktop session with the evidence intact. [CLI implementation](./bin/qnxshark.mjs) · [Desktop interoperability files](./tools/wireshark/)
 
 For a guest build, start with **Target & Proof**. It gives the immutable policy ID, process identities, and capture hashes in one view. The codelab shows how to reproduce those checks with `secpol -Q`, `pidin`, and `sha256sum`. Save the hash with the packet number when you cite a finding. A packet number can be reused by another run or assigned differently when the trace source changes. The hash and the source selection help a teammate reopen the same evidence.
 
 ![Target & Proof with immutable policy, process identities, and the capture digest ledger](./assets/gallery/05-codelab-wireshark-cli.png)
 
 The next experiment I want to make easier is a review of two traces from someone else's QNX application. Start with a stable capture, run one controlled fault, and link the first observable change in the review. The six-step codelab gets you from the secure guest build to that first checkable packet. [Build the guest and trace your first fault](https://pauljones0.github.io/aegis-qnx/codelab/)
+
+---
+
+*Wireshark® is a registered trademark of the Wireshark Foundation. AegisQNX is an independent project and is not affiliated with or endorsed by the Wireshark Foundation.*

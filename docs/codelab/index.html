@@ -8,7 +8,7 @@
     type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0f16'/%3E%3Cpath d='M16 5L26 9.5v7c0 5.6-4.2 9.8-10 11.5C10.2 26.3 6 22.1 6 16.5v-7L16 5z' fill='none' stroke='%232dd4bf' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%232dd4bf'/%3E%3C/svg%3E"
   />
-  <title>Building &amp; Debugging a 5-ECU Autonomous EV Pipeline on QNX 8.0 with Wireshark &amp; AegisQNX</title>
+  <title>Building &amp; Debugging a 5-ECU Autonomous EV Pipeline on QNX 8.0 with AegisQNX</title>
   <style>
     :root { --bg: #0b0f16; --card: #121822; --ink: #e8eef6; --muted: #93a3b8; --accent: #2dd4bf; --border: rgba(255,255,255,0.1); }
     * { box-sizing: border-box; }
@@ -50,14 +50,14 @@
 <a class="nav-step " href="#step-2"><span class="nav-num">2</span><span>Environment &amp; Dual-Architecture QNX 8.0 Build</span></a>
 <a class="nav-step " href="#step-3"><span class="nav-num">3</span><span>Confining 7 Process Identities with Immutable secpol</span></a>
 <a class="nav-step " href="#step-4"><span class="nav-num">4</span><span>Zero-Copy 180-Ray SHM LiDAR &amp; SCHED_SPORADIC Containment</span></a>
-<a class="nav-step " href="#step-5"><span class="nav-num">5</span><span>Dissecting .kev Traces with qnxshark CLI &amp; Wireshark Extcap</span></a>
-<a class="nav-step " href="#step-6"><span class="nav-num">6</span><span>Launch the 3D Autonomous EV &amp; Wireshark Cockpit</span></a>
+<a class="nav-step " href="#step-5"><span class="nav-num">5</span><span>Dissecting .kev Traces with the qnxshark CLI &amp; PCAPNG Export</span></a>
+<a class="nav-step " href="#step-6"><span class="nav-num">6</span><span>Launch the 3D Autonomous EV Cockpit &amp; Packet Inspector</span></a>
     </aside>
     <main>
       <div class="hero">
-        <h1>Building &amp; Debugging a 5-ECU Autonomous EV Pipeline on QNX 8.0 with Wireshark &amp; AegisQNX</h1>
-        <div class="hero-meta">ID: qnx8-aegis-wireshark-ev · Categories: automotive,developer-tooling · Status: published</div>
-        <p>Hands-on QNX SDP 8.0 codelab: compile immutable secpol policies, scope zero-copy LiDAR shared memory handles, enforce SCHED_SPORADIC CPU budgets and 35 ms watchdogs, and dissect live .kev microkernel traces with qnxshark and Wireshark.</p>
+        <h1>Building &amp; Debugging a 5-ECU Autonomous EV Pipeline on QNX 8.0 with AegisQNX</h1>
+        <div class="hero-meta">ID: qnx8-aegis-ev-fault-isolation · Categories: automotive,developer-tooling · Status: published</div>
+        <p>Hands-on QNX SDP 8.0 codelab: compile immutable secpol policies, scope zero-copy LiDAR shared memory handles, enforce SCHED_SPORADIC CPU budgets and 35 ms watchdogs, and dissect live .kev microkernel traces with qnxshark and the AegisQNX Kernel &amp; IPC Packet Inspector.</p>
       </div>
       
       <section class="step-card" id="step-1" data-step="0">
@@ -127,7 +127,7 @@ if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &amp;handle, 0) != 0) {
       <section class="step-card" id="step-5" data-step="4">
         <div class="step-head">
           <span class="step-num">5</span>
-          <h2>Dissecting .kev Traces with qnxshark CLI &amp; Wireshark Extcap</h2>
+          <h2>Dissecting .kev Traces with the qnxshark CLI &amp; PCAPNG Export</h2>
           <span class="step-dur">Duration 06:00</span>
         </div>
         <p>Verify the 14 checked-in artifacts (seven scenario pairs of <code>.jsonl</code> wire taps and native <code>.kev</code> traces). Then inspect or convert the Chaos Storm trace on your workstation:</p>
@@ -141,21 +141,21 @@ node bin/qnxshark.mjs inspect captures/chaos_storm.kev \
 # 3. Run deterministic root-cause AI forensics diagnosis
 node bin/qnxshark.mjs diagnose captures/chaos_storm.kev
 
-# 4. Export RFC PCAPNG (LINKTYPE_USER0 = 147) for desktop Wireshark + qnx_ipc.lua
+# 4. Export RFC PCAPNG (LINKTYPE_USER0 = 147) for desktop analysis with qnx_ipc.lua
 node bin/qnxshark.mjs convert captures/chaos_storm.kev --out /tmp/aegis-chaos.pcapng</code></pre></div>
 <p>To regenerate the captures, run <code>/usr/bin/python3 scripts/spike-verify.py</code> after Step 2. Regeneration replaces the scenario files and their digests.</p>
-<p>To stream directly into desktop Wireshark:</p>
+<p>Optional interoperability: if your team already uses Wireshark®, the bundled extcap plugin streams the same trace into it:</p>
 <ol><li>Symlink <code>tools/wireshark/qnxshark_extcap.py</code> into <code>~/.config/wireshark/extcap/</code> (or copy with <code>AEGIS_QNX_ROOT</code> set to your repo path):</li></ol>
 <div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>mkdir -p ~/.config/wireshark/extcap ~/.config/wireshark/plugins
 ln -sf &quot;$(pwd)/tools/wireshark/qnxshark_extcap.py&quot; ~/.config/wireshark/extcap/qnxshark_extcap.py
 cp tools/wireshark/qnx_ipc.lua ~/.config/wireshark/plugins/qnx_ipc.lua</code></pre></div>
-<ol start="2"><li>Launch Wireshark and select the <strong>QNX 8.0 Kernel &amp; IPC Trace (AegisQNX)</strong> capture interface.</li></ol>
+<ol start="2"><li>Launch Wireshark® and select the <strong>QNX 8.0 Kernel &amp; IPC Trace (AegisQNX)</strong> capture interface.</li></ol>
       </section>
 
       <section class="step-card" id="step-6" data-step="5">
         <div class="step-head">
           <span class="step-num">6</span>
-          <h2>Launch the 3D Autonomous EV &amp; Wireshark Cockpit</h2>
+          <h2>Launch the 3D Autonomous EV Cockpit &amp; Packet Inspector</h2>
           <span class="step-dur">Duration 04:00</span>
         </div>
         <p>Start the interactive Node/WebSocket bridge + React 19 + Three.js cockpit (or attach to live QEMU):</p>
@@ -163,8 +163,9 @@ cp tools/wireshark/qnx_ipc.lua ~/.config/wireshark/plugins/qnx_ipc.lua</code></p
 npm run build
 npm run live   # Boots disposable QNX 8.0 QEMU + attaches Cockpit at http://127.0.0.1:4173</code></pre></div>
 <p>For the recorded evidence, open the <a href="https://pauljones0.github.io/aegis-qnx/">hosted cockpit</a>. It replays the guest captures and runs the calibrated browser sandbox. Use the local bridge above to attach to a live QNX guest.</p>
-<ol><li><strong>Orient with Judge Tour.</strong> Open <strong>Judge Tour</strong> and advance through five stops. Open <strong>X-Ray</strong> for the sky-docked ECU cards. Choose <strong>Wheel &amp; Brake Detail</strong> for a close-up. The 3D LiDAR displays <strong>180 rays (900 vertices)</strong>.</li><li><strong>Change one permission.</strong> Select <strong>Policy Sandbox</strong>, use <strong>Split</strong> layout, then turn off <strong>Omit aegis/motor_write from aegis_ivi_t</strong>. Check the allow-list addition, the privilege axis, and the simulated impact speeds of 35 mph in the weakened isolated lane and 73 mph in the monolithic reference. Use <strong>Test Policy in Live Sandbox</strong> to play the counterfactual and <strong>Restore Secure</strong> to restore the defaults. The immutable guest image retains its compiled policy.</li><li><strong>Trace the stopped vehicle.</strong> Select the verified <strong>Chaos Storm</strong> capture, <strong>Fused</strong>, then <strong>Scheduler &amp; EV Curves</strong>. Brush T1 to T75 and compare velocity, braking, and torque. Switch to the <strong>Dissector</strong> at T22 and apply <code>err == EPERM || err == ESRCH || op contains SHM_OPEN</code>. Select a row and a decoded field to find the corresponding hex bytes.</li><li><strong>Check the diagnoses.</strong> Open <strong>AI Forensics</strong> and find <strong>#2385 · T7</strong> and <strong>#470 · T5</strong> in the scheduling explanation. Select a citation to return to its packet. Then select <strong>Try generic .kev</strong>. In the synthetic fixture, find <code>sensor_hub</code> → <code>nav_daemon</code>, <code>nav_daemon</code> → <code>log_sink</code>, and <code>watchdogd</code> → <code>rogue_app</code>. Check the five trace-derived prompts, then return to <strong>Chaos Storm</strong> for the verified guest capture.</li></ol>
-<div class="callout">You can now compile the image, verify its policy, reproduce the architecture comparison, and trace a vehicle outcome to an individual QNX packet.</div>
+<ol><li><strong>Orient with Judge Tour.</strong> Open <strong>Judge Tour</strong> and advance through five stops. Open <strong>X-Ray</strong> for the sky-docked ECU cards. Choose <strong>Wheel &amp; Brake Detail</strong> for a close-up. The 3D LiDAR displays <strong>180 rays (900 vertices)</strong>.</li><li><strong>Change one permission.</strong> Select <strong>Policy Sandbox</strong>, use <strong>Split</strong> layout, then turn off <strong>Omit aegis/motor_write from aegis_ivi_t</strong>. Check the allow-list addition, the privilege axis, and the simulated impact speeds of 35 mph in the weakened isolated lane and 73 mph in the monolithic reference. Use <strong>Test Policy in Live Sandbox</strong> to play the counterfactual and <strong>Restore Secure</strong> to restore the defaults. The immutable guest image retains its compiled policy.</li><li><strong>Trace the stopped vehicle.</strong> Select the verified <strong>Chaos Storm</strong> capture, <strong>Fused</strong>, then <strong>Scheduler &amp; EV Curves</strong>. Brush T1 to T75 and compare velocity, braking, and torque. Switch to the <strong>Packet Dissector</strong> at T22 and apply <code>err == EPERM || err == ESRCH || op contains SHM_OPEN</code>. Select a row and a decoded field to find the corresponding hex bytes.</li><li><strong>Check the diagnoses.</strong> Open <strong>AI Forensics</strong> and find <strong>#2385 · T7</strong> and <strong>#470 · T5</strong> in the scheduling explanation. Select a citation to return to its packet. Then select <strong>Try generic .kev</strong>. In the synthetic fixture, find <code>sensor_hub</code> → <code>nav_daemon</code>, <code>nav_daemon</code> → <code>log_sink</code>, and <code>watchdogd</code> → <code>rogue_app</code>. Check the five trace-derived prompts, then return to <strong>Chaos Storm</strong> for the verified guest capture.</li></ol>
+<div class="callout">You can now compile the image, verify its policy, reproduce the architecture comparison, and trace a vehicle outcome to an individual QNX packet. The two-minute <a href="https://github.com/pauljones0/aegis-qnx/blob/main/assets/aegis-qnx-demo.mp4">AegisQNX launch film</a> walks the same path from the crash to the packet.</div>
+<p>Wireshark® is a registered trademark of the Wireshark Foundation. AegisQNX is an independent project and is not affiliated with or endorsed by the Wireshark Foundation.</p>
       </section>
     </main>
   </div>

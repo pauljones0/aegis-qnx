@@ -13,10 +13,10 @@
 <p><a href="#what-it-does">Features</a> · <a href="#architecture">Architecture</a> · <a href="#build-context">Build context</a> · <a href="#run-it">Run it</a> · <a href="#verification">Verification</a></p>
 
 <!-- TODO: replace with YouTube URL after upload -->
-<a href="./assets/aegis-qnx-demo.mp4"><img src="./assets/hero-chaos-storm.png" width="490" alt="Chaos Storm demo poster. Watch the full demo."></a>
-<img src="./assets/aegis-qnx-demo.gif" width="320" alt="Animated Chaos Storm replay showing the two vehicles and sky-docked ECU status.">
+<a href="./assets/aegis-qnx-demo.mp4"><img src="./assets/youtube-thumbnail.png" width="490" alt="Launch film thumbnail: same bug, one car crashes, one car stops 12.76 m short. Watch the film."></a>
+<img src="./assets/aegis-qnx-demo.gif" width="320" alt="Animated loop: the cursor presses Play, the shared-program car crashes while the isolated car stops 12.76 m short, then one rulebook switch flips in the Policy Sandbox.">
 
-[Watch the 2:18 demo](./assets/aegis-qnx-demo.mp4) · [Read the engineering story](./BLOG_POST.md)
+[Watch the 1:56 launch film](./assets/aegis-qnx-demo.mp4) · [English captions](./assets/aegis-qnx-demo.vtt) · [Read the engineering story](./BLOG_POST.md)
 
 </div>
 
@@ -24,7 +24,7 @@
 | :---: | :---: | :---: | :---: | :---: |
 | **7** | **14** | **470,880** `.kev` events | **12.76 m** isolated / **0.00 m** monolithic | **0** |
 
-The same QNX 8.0.0 guest runs both C11 architectures. AegisQNX docks a Wireshark-grade debugger beneath the 3D EV replay so you can follow a fault from a vehicle outcome to the IPC request, scheduler event, or process restart that explains it. The capture demonstrates the four ISO 26262 Freedom From Interference (FFI) axes in the test scenarios. [Guest verification log](./SPIKE_LOG.md) · [Capture checksums](./captures/SHA256SUMS)
+The same QNX 8.0.0 guest runs both C11 architectures. AegisQNX docks its own **Kernel & IPC Packet Inspector** beneath the 3D EV replay so you can follow a fault from a vehicle outcome to the IPC request, scheduler event, or process restart that explains it. The capture demonstrates the four ISO 26262 Freedom From Interference (FFI) axes in the test scenarios. [Guest verification log](./SPIKE_LOG.md) · [Capture checksums](./captures/SHA256SUMS)
 
 ### Verified QNX 8.0 evidence
 
@@ -49,7 +49,7 @@ The same QNX 8.0.0 guest runs both C11 architectures. AegisQNX docks a Wireshark
 </tr>
 <tr>
 <td valign="top"><strong>Cross from the road to the bytes.</strong><br>Filter 50,661 Fused Chaos Storm packets, follow an IPC stream, or select a field to highlight its C11 hex slice. Reopen a packet cited by AI Forensics.</td>
-<td valign="top"><strong>Bring a trace from another QNX project.</strong><br>Discover processes and IPC edges from imported <code>.kev</code>. Use <code>qnxshark</code> to inspect or export, or open a live capture with the desktop Wireshark extcap.</td>
+<td valign="top"><strong>Bring a trace from another QNX project.</strong><br>Discover processes and IPC edges from imported <code>.kev</code>. Use <code>qnxshark</code> to inspect or export <code>.pcapng</code>, or stream a live capture into Wireshark® through the bundled extcap plugin.</td>
 </tr>
 </table>
 
@@ -78,8 +78,8 @@ flowchart LR
         guardian --> trace
     end
     trace --> bridge["Node bridge or verified capture files"]
-    bridge --> cockpit["3D cockpit + Fused dissector"]
-    bridge --> cli["qnxshark CLI + Wireshark extcap"]
+    bridge --> cockpit["3D cockpit + Packet Inspector"]
+    bridge --> cli["qnxshark CLI + .pcapng export"]
     classDef evidence fill:#123349,stroke:#4da1a8,color:#f3fcff
     class trace,bridge,cockpit,cli evidence
 ```
@@ -94,7 +94,7 @@ The immutable `.secpol` confines seven process types and six custom abilities. T
 | Isolation | Resource managers, immutable `secpol`, `SHM_ANON`, native `SCHED_SPORADIC`, kernel pulses |
 | Evidence | `tracelogger`, `.kev`, C11 wire taps, SHA-256, `qconn`, SSH |
 | Workbench | Node.js, WebSocket, TypeScript, React, Three.js, Vite |
-| Desktop analysis | `qnxshark`, PCAPNG, Wireshark extcap, Lua dissector, USER0 / DLT 147 |
+| Desktop analysis | `qnxshark`, PCAPNG (USER0 / DLT 147), interoperability with Wireshark® via `tools/wireshark/qnx_ipc.lua` and `qnxshark_extcap.py` |
 
 ## Build context
 
@@ -113,7 +113,7 @@ The free QNX Everywhere SDP 8.0 installation omits the commercial Adaptive Parti
 aegis-qnx/
 ├── qnx/          C11 target binaries and kernel security policy
 ├── bin/          qnxshark CLI
-├── tools/        Desktop Wireshark extcap and Lua dissector
+├── tools/        Extcap plugin and Lua dissector for opening captures in Wireshark®
 ├── shared/       Trace formats, forensics and EV physics
 ├── server/       Target connection and WebSocket bridge
 ├── client/       3D cockpit and trace workbench
@@ -175,6 +175,8 @@ python3 scripts/verify-codelab-qemu.py
 
 [Target proof](./SPIKE_LOG.md) · [Demo timing and shot list](./DEMO_SCRIPT.md) · [Devpost media checklist](./DEVPOST_SUBMISSION.md#media-gallery-checklist)
 
+**Rebuild the launch film.** `npm run build:pages && npm run build:video` films the real cockpit frame by frame under a virtual clock, then mixes narration, synthesized SFX and music to -16 LUFS. Swap in studio narration with `AEGIS_VOICE_DIR=/path/to/takes npm run build:video` (`beat-01.mp3` … `beat-16.mp3`); every beat start, click, camera move, SFX cue, ducking envelope and caption is re-timed from the measured takes. Beats live in [demo-beats.json](./assets/demo-beats.json).
+
 </details>
 
 ## Author
@@ -191,5 +193,7 @@ python3 scripts/verify-codelab-qemu.py
 - **QNX Non-Commercial License §4.6(i).** Published comparisons cover the monolithic single-process and five-ECU isolated C11 architectures executing on QNX 8.0.0. Reported outcomes are scenario evidence.
 - **Repository license.** AegisQNX is released under the [MIT License](./LICENSE). QNX SDP components are governed by the QNX Non-Commercial License.
 - **AI disclosure.** AI assisted development, verification tooling, and submission editing. The native evidence comes from QNX guest execution. The offline forensic path cites parsed packets, and the optional bring-your-own-key assistant uses the same trace context.
+- **Launch film audio.** Narration is edge-tts (or studio takes via `AEGIS_VOICE_DIR`); the music bed and every sound effect are synthesized by `scripts/demo-studio-audio.py`, with no third-party samples.
+- **Trademarks.** Wireshark® is a registered trademark of the Wireshark Foundation. AegisQNX is an independent project and is not affiliated with or endorsed by the Wireshark Foundation.
 
 <div align="center"><a href="#top">↑ Back to top</a></div>

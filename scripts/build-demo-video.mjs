@@ -1,948 +1,903 @@
 #!/usr/bin/env node
 /**
- * Build Broadcast 1080p@30fps Demo Video (<3:00), Highlight GIF, WebVTT Captions, & Synced Teleprompter.
- * Records Chromium at 1920x1080 using the timing and narration in assets/demo-chapters.json.
+ * AegisQNX Season 4 broadcast launch film.
+ *
+ * Voice first: every beat in assets/demo-beats.json is synthesized (edge-tts) or loaded from
+ * AEGIS_VOICE_DIR, probed with ffprobe, and laid end to end on the 30 fps grid. Everything else is
+ * derived from those measured durations: Chromium frame counts, cursor glides and clicks, spring
+ * camera targets, seams, SFX cue times, the music ducking envelope, the WebVTT cues, chapters and
+ * the teleprompter.
+ *
+ * The real cockpit (docs/ static build) runs in headless Chromium under a virtual clock and is
+ * filmed one frame at a time, so the 3D EV, playback ticks and UI transitions are exactly 30 fps
+ * no matter how long a screenshot takes. A stage overlay adds the camera, an oversized pointer,
+ * kinetic metric badges and cut-the-curve seams on an opaque automotive canvas.
+ *
+ *   node scripts/build-demo-video.mjs                 full build (voice → film → audio → mux → GIF → thumbnail)
+ *   AEGIS_VOICE_DIR=/takes node scripts/…             studio narration (beat-01.mp3 … beat-NN.mp3)
+ *   node scripts/build-demo-video.mjs --skip-capture  reuse .run/studio/video.mp4 + cues, re-mix and re-mux
+ *   node scripts/build-demo-video.mjs --scene=policy  film one scene to .run/studio/scene-policy.mp4 (preview)
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import WebSocket from 'ws';
+import {
+  captureJpeg, delay, installVirtualClock, launchChromium, navigate, startStaticServer,
+} from './demo-studio-cdp.mjs';
+import { buildTimeline, prepareVoice } from './demo-studio-voice.mjs';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const DOCS_DIR = path.join(ROOT, 'docs');
-const ASSETS_DIR = path.join(ROOT, 'assets');
-const FRAMES_DIR = path.join(ROOT, '.run', 'video-frames');
-const CHAPTER_BREATHING_SEC = 1.8;
+const DOCS = path.join(ROOT, 'docs');
+const ASSETS = path.join(ROOT, 'assets');
+const RUN = path.join(ROOT, '.run', 'studio');
+const FFMPEG = '/usr/bin/ffmpeg';
+const FFPROBE = '/usr/bin/ffprobe';
+const FPS = 30;
+const BEATS_PATH = path.join(ASSETS, 'demo-beats.json');
+const STAGE_SRC = fs.readFileSync(path.join(__dirname, 'demo-studio-stage.js'), 'utf8');
 
-const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+const cli = process.argv.slice(2);
+const SKIP_CAPTURE = cli.includes('--skip-capture');
+const ONLY_SCENE = cli.find((a) => a.startsWith('--scene='))?.split('=')[1];
 
-const CHAPTERS = JSON.parse(fs.readFileSync(path.join(ASSETS_DIR, 'demo-chapters.json'), 'utf8'));
-const spokenWords = (text) => text.trim().replace(/\bmph\b/g, 'miles per hour').split(/\s+/).length;
+// --------------------------------------------------------------------------------------------
+// Scenes: which real cockpit URL each group of beats films.
+// --------------------------------------------------------------------------------------------
+const app = (params) => `/index.html?${new URLSearchParams(params)}`;
+const chaos = { scenario: 'chaos_storm', paused: '1' };
+const tickReady = (tick) => `(document.querySelector('.timeline-tick')?.textContent || '').trim() === 'T${tick}'`;
+const stageReady = `Boolean(window.__aegisModelsLoaded && document.querySelector('.split-canvas'))`;
+const phase = (word) => `(document.querySelector('.phase-pill')?.textContent || '').includes('${word}')`;
+const PLAY_TICK_SEC = 0.085; // highwaySession fault playback interval (85 ms per verified tick)
 
-function verifyChapters() {
-  const runtime = CHAPTERS.at(-1)?.endSec;
-  if (runtime < 135 || runtime > 150 || CHAPTERS.length !== 5) {
-    throw new Error('Expected five chapters totaling 135 to 150 seconds');
-  }
-  for (const [index, chapter] of CHAPTERS.entries()) {
-    const { id, startSec, endSec, narration } = chapter;
-    const words = spokenWords(narration);
-    if (id !== index + 1 || startSec !== (CHAPTERS[index - 1]?.endSec ?? 0) ||
-        endSec - startSec <= CHAPTER_BREATHING_SEC ||
-        words / (endSec - startSec - CHAPTER_BREATHING_SEC) > 2.25) {
-      throw new Error(`Chapter ${id} has an invalid timeline or exceeds its narration budget`);
-    }
-  }
-}
-
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.jsonl': 'application/x-ndjson; charset=utf-8',
-  '.kev': 'application/octet-stream',
-  '.glb': 'model/gltf-binary',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.lua': 'text/plain; charset=utf-8',
-  '.md': 'text/markdown; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
+const SCENES = {
+  storm: {
+    url: app({ ...chaos, tick: '14', trace: '0' }),
+    ready: `${stageReady} && ${tickReady(14)}`,
+    camStart: { S: 0.92 },
+    watch: [
+      { id: 'impact', expr: phase('COLLIDED'), kind: 'thud', gainDb: -1 },
+      { id: 'stop', expr: phase('SAFE STOP'), kind: 'chime', gainDb: -5 },
+    ],
+  },
+  policy: {
+    url: app({ ...chaos, tick: '32', traceView: 'policy', traceLayout: 'split' }),
+    ready: `${stageReady} && document.querySelectorAll('[data-rule-id]').length >= 5`,
+    camStart: { target: '.policy-rule-list', fit: 0.86, maxS: 1.75 },
+    watch: [{ id: 'sim-impact', expr: phase('COLLIDED'), kind: 'thud', gainDb: -3 }],
+  },
+  xray: {
+    url: app({ ...chaos, tick: '19', xray: '1', trace: '0' }),
+    ready: `${stageReady} && ${tickReady(19)} && Boolean(document.querySelector('.xray-pane.right'))`,
+    camStart: { S: 1.0 },
+    watch: [{ id: 'stop', expr: phase('SAFE STOP'), kind: 'chime', gainDb: -7 }],
+  },
+  sched: {
+    url: app({ ...chaos, tick: '7', traceView: 'sched', traceSource: 'fused', traceLayout: 'split' }),
+    ready: `${stageReady} && ${tickReady(7)} && Boolean(document.querySelector('.sched-matrix'))`,
+    camStart: { S: 1.0 },
+  },
+  packets: {
+    url: app({ ...chaos, tick: '22', traceSource: 'fused', traceLayout: 'full' }),
+    ready: `${tickReady(22)} && document.querySelectorAll('tr.ws-pkt-row').length > 5 && (document.querySelector('.ws-head-badge')?.textContent || '').includes('50,661')`,
+    camStart: { target: '.ws-head-tick', fit: 0.6, maxS: 1.75 },
+  },
+  forensics: {
+    url: app({ ...chaos, tick: '75', traceSource: 'fused', traceLayout: 'full', traceView: 'copilot' }),
+    ready: `${tickReady(75)} && document.querySelectorAll('.copilot-chain-item').length >= 1 && Boolean(document.querySelector('.discovery-generic-btn'))`,
+    camStart: { target: '.copilot-prompt-row', fit: 0.82, maxS: 1.6, dy: 40 },
+    watch: [{ id: 'imported', expr: `(document.querySelector('.discovery-card .verified-badge')?.textContent || '') === 'IMPORTED TRACE'`, kind: 'chime', gainDb: -6 }],
+  },
+  codelab: {
+    url: '/codelab/index.html',
+    subject: 'body',
+    ready: `document.readyState === 'complete' && document.querySelectorAll('.nav-step').length === 6`,
+    prepare: `(() => {
+      document.documentElement.style.overflow = 'hidden';
+      Object.assign(document.body.style, { position: 'fixed', inset: '0', overflow: 'hidden', height: '100vh' });
+      document.body.scrollTop = 0;
+    })()`,
+    camStart: { S: 0.92 },
+  },
+  endcard: {
+    url: '/__studio/endcard.html',
+    subject: '#card',
+    subjectStyle: { boxShadow: 'none', borderRadius: '0', background: 'transparent' },
+    ready: `Boolean(document.querySelector('#card'))`,
+    camStart: { S: 1.0, drift: 0.008 },
+  },
 };
 
-function startDocsServer() {
-  const server = http.createServer((req, res) => {
-    const reqPath = (req.url || '/').split('?')[0];
-    let fsPath = path.join(DOCS_DIR, decodeURIComponent(reqPath === '/' ? '/index.html' : reqPath));
-    if (reqPath.endsWith('/') || (fs.existsSync(fsPath) && fs.statSync(fsPath).isDirectory())) {
-      fsPath = path.join(fsPath, 'index.html');
-    }
-    if (!fsPath.startsWith(DOCS_DIR) || !fs.existsSync(fsPath) || fs.statSync(fsPath).isDirectory()) {
-      res.writeHead(404);
-      res.end('Not found');
-      return;
-    }
-    const ext = path.extname(fsPath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
-    fs.createReadStream(fsPath).pipe(res);
-  });
-  return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => {
-      resolve({ server, port: server.address().port });
+// --------------------------------------------------------------------------------------------
+// Shots: per-beat choreography. Times come only from the beat's measured voice window.
+//   b.at(f)  = voice start + f × voice duration      b.sec(s) = beat start + s
+//   b.end(s) = beat end − s
+// --------------------------------------------------------------------------------------------
+const playBtn = 'button[aria-label="Play simulation"]';
+const SHOTS = {
+  hook(b) {
+    const playT = b.sec(1.0);
+    b.cursorIn(b.sec(0.15), playBtn, { dur: 0.8, fromX: 0.36 });
+    b.click(playT, playBtn);
+    b.cam(b.sec(0.2), { S: 0.95, drift: 0.01 });
+    b.cursorOut(b.sec(1.55), { dir: 'bottom', dur: 0.6 });
+    b.cam(b.sec(1.7), { S: 1.06, fx: 960, fy: 580, drift: 0.018, omega: 3.2 });
+    const impact = playT + (56 - 14) * PLAY_TICK_SEC;
+    const stop = playT + (75 - 14) * PLAY_TICK_SEC;
+    b.badge(impact + 0.08, { id: 'crash', value: 'CRASHED', label: 'one shared program', tone: 'crit', screen: { x: 96, y: 700 } });
+    b.badge(stop + 0.45, { id: 'stop', value: '12.76 m', label: 'to spare · safe stop', tone: 'ok', screen: { x: 1824, y: 700, align: 'right' } });
+    b.lower(stop + 0.9, { html: 'Same bug. <em>Two outcomes.</em>', until: b.end(0.05) });
+    return { playT, impact, stop };
+  },
+  'left-pane'(b) {
+    b.unbadge(b.sec(0.1), 'crash');
+    b.unbadge(b.sec(0.1), 'stop');
+    b.cam(b.sec(0.05), { S: 1.32, fx: 470, fy: 640, whoosh: true, omega: 4.2 });
+    b.cursorIn(b.at(0.42), '.telemetry-rail.left .rail-badge', { dur: 0.8, fromX: 0.3 });
+    b.cam(b.at(0.45), { S: 1.42, fx: 470, fy: 820, omega: 3.6 });
+    b.badge(b.at(0.72), { id: 'killed', value: '1 bug', label: 'took down the whole car', tone: 'crit', anchor: '.telemetry-rail.left .rail-badge', place: 'above', gap: 30 });
+    b.cursorOut(b.end(0.5), { dir: 'bottom', dur: 0.5 });
+  },
+  rooms(b) {
+    b.unbadge(b.sec(0.05), 'killed');
+    b.cam(b.sec(0.05), { S: 1.0, whoosh: true, omega: 4.6 });
+    const xray = { sel: 'button.pill-btn', text: 'X-Ray' };
+    b.cursorIn(b.sec(0.1), xray, { from: 'right', fromY: 0.18, dur: 0.75 });
+    b.click(b.sec(0.95), xray);
+    b.cam(b.sec(1.35), { target: '.xray-qnx-wrap', fit: 0.97, maxS: 1.8, omega: 4.4 });
+    const card = (i) => ({ sel: '.xray-sandbox-card', index: i });
+    b.move(b.at(0.5), card(0), { dur: 0.5 });
+    b.move(b.at(0.62), card(1), { dur: 0.32 });
+    b.move(b.at(0.72), card(2), { dur: 0.3 });
+    b.move(b.at(0.81), card(3), { dur: 0.3 });
+    b.move(b.at(0.9), card(4), { dur: 0.3 });
+    b.cursorOut(b.end(0.42), { dir: 'right', dur: 0.4 });
+  },
+  keys(b) {
+    const rule = '[data-rule-id="deny_ivi_motor_write"]';
+    b.cam(b.sec(0.05), { target: '.policy-rule-list', fit: 0.9, maxS: 1.8, drift: 0.01 });
+    b.badge(b.at(0.32), { id: 'nokey', value: 'NO KEY', label: 'touchscreen → motor', tone: 'ok', anchor: rule, place: 'right', gap: 26 });
+    b.cursorIn(b.at(0.62), rule, { dur: 0.85, fromX: 0.4 });
+  },
+  diff(b) {
+    const rule = '[data-rule-id="deny_ivi_motor_write"]';
+    b.click(b.sec(0.12), rule);
+    b.unbadge(b.sec(0.15), 'nokey');
+    b.cam(b.sec(0.35), { target: '.policy-diff-card', fit: 0.88, maxS: 1.6, whoosh: true, omega: 4.4 });
+    b.badge(b.at(0.3), { id: 'diff', value: '+1 line', label: 'the touchscreen now holds the motor key', tone: 'warn', anchor: '.policy-diff-card', place: 'center' });
+    b.move(b.at(0.42), '.policy-run-btn', { dur: 0.7 });
+    b.click(b.at(0.88), '.policy-run-btn');
+    b.unbadge(b.at(0.88), 'diff');
+    b.cam(b.at(0.9), { S: 1.18, fx: 960, fy: 230, whoosh: true, omega: 3.8 });
+  },
+  outcome(b) {
+    b.cursorOut(b.sec(0.2), { dir: 'bottom', dur: 0.5 });
+    b.cam(b.at(0.08), { target: '.policy-compare-card', fit: 0.9, maxS: 1.55, whoosh: true, omega: 4.0 });
+    b.badge(b.at(0.3), { id: 'qnx35', value: '35 mph', label: 'protected car, key handed over', tone: 'warn', anchor: { sel: '.policy-compare-table .pct-qnx', text: '35 mph' }, place: 'right', gap: 14 });
+    b.badge(b.at(0.76), { id: 'mono73', value: '73 mph', label: 'single-program car', tone: 'crit', anchor: { sel: '.policy-compare-table .pct-mono', text: '73 mph impact' }, place: 'above', gap: 16 });
+  },
+  restore(b) {
+    const restore = '.policy-actions button[title^="Restore the shipped"]';
+    b.cursorIn(b.sec(0.0), restore, { dur: 0.7, fromX: 0.3 });
+    b.click(b.at(0.14), restore);
+    b.unbadge(b.at(0.16), 'qnx35');
+    b.unbadge(b.at(0.16), 'mono73');
+    b.cam(b.at(0.3), { target: { sel: '.policy-compare-table tr', text: 'Motor' }, fit: 0.9, maxS: 1.7, omega: 4.2 });
+    b.badge(b.at(0.62), { id: 'denied', value: 'DENIED', label: 'the motor refuses the order', tone: 'ok', anchor: { sel: '.policy-compare-table .pct-qnx', text: 'TORQUE_CUT' }, place: 'below', gap: 18, blip: false });
+    b.sfx('chime', b.at(0.64), -8);
+    b.cursorOut(b.end(0.75), { dir: 'right', dur: 0.5 });
+  },
+  storm(b) {
+    b.cursorIn(b.sec(0.1), playBtn, { dur: 0.75, fromX: 0.3 });
+    b.click(b.sec(0.9), playBtn);
+    b.cursorOut(b.sec(1.25), { dir: 'bottom', dur: 0.55 });
+    const card = (i) => ({ sel: '.xray-sandbox-card', index: i });
+    b.cam(b.sec(1.05), { target: '.xray-qnx-wrap', fit: 0.97, maxS: 1.8, whoosh: true, omega: 4.6 });
+    b.cam(b.at(0.26), { target: card(0), fit: 0.5, maxS: 2.4, dx: 90, omega: 3.4 });
+    b.cam(b.at(0.46), { target: card(2), fit: 0.5, maxS: 2.4, omega: 3.4 });
+    b.cam(b.at(0.68), { target: card(4), fit: 0.5, maxS: 2.4, omega: 3.4 });
+  },
+  lifeguards(b) {
+    b.cam(b.sec(0.05), { S: 1.25, fx: 1440, fy: 640, whoosh: true, omega: 3.8 });
+    b.cam(b.at(0.34), { target: '.telemetry-rail.right', fit: 0.96, maxS: 1.9, omega: 3.6 });
+    b.badge(b.at(0.3), { id: 'aeb', value: 'AEB 100%', label: 'brakes clamped', tone: 'ok', anchor: '.telemetry-rail.right .rm-brake', place: 'above', gap: 26, size: 'small' });
+    b.badge(b.at(0.48), { id: 'cut', value: '0 N·m', label: 'motor cut', tone: 'warn', anchor: '.telemetry-rail.right .rm-motor', place: 'above', gap: 26, size: 'small' });
+    b.unbadge(b.at(0.7), 'aeb');
+    b.unbadge(b.at(0.7), 'cut');
+    b.cursorIn(b.at(0.62), '.rail-ecus', { dur: 0.7, fromX: 0.8 });
+    b.badge(b.at(0.8), { id: 'restart', value: '2 restarts', label: 'LiDAR + planner back online', tone: 'ok', anchor: '.rail-ecus', place: 'above', gap: 26, size: 'small' });
+    b.cursorOut(b.end(0.42), { dir: 'right', dur: 0.4 });
+  },
+  budget(b) {
+    const ivi = { sel: '.sched-label-row', text: 'aegis-infotainment' };
+    b.cursorIn(b.sec(0.1), playBtn, { dur: 0.75, fromX: 0.3 });
+    b.click(b.sec(0.9), playBtn);
+    b.cursorOut(b.sec(1.3), { dir: 'bottom', dur: 0.55 });
+    b.cam(b.sec(1.0), { target: '.sched-matrix-card', fit: 0.98, maxS: 1.3, whoosh: true, omega: 4.0 });
+    b.cam(b.at(0.42), { target: ivi, S: 1.5, dx: 300, omega: 3.4 });
+    b.badge(b.at(0.55), { id: 'demote', value: '10 → 2', label: 'budget spent: back of the line', tone: 'warn', anchor: ivi, place: 'above', gap: 24 });
+    b.badge(b.at(0.86), { id: 'refill', value: '2 → 10', label: 'budget refilled', tone: 'ok', anchor: ivi, place: 'below', gap: 24 });
+  },
+  receipts(b) {
+    const filter = '.ws-filter-input';
+    b.cam(b.sec(0.05), { target: '.ws-head-tick', fit: 0.6, maxS: 1.75, drift: 0.01 });
+    b.badge(b.at(0.48), { id: 'events', value: '118,415', label: 'kernel events · one run', tone: 'info', anchor: '.ws-head-tick', place: 'below', gap: 22 });
+    b.cam(b.at(0.62), { target: '.ws-filter-bar', fit: 0.98, maxS: 1.3, ay: 2.4, whoosh: true, omega: 4.2 });
+    b.cursorIn(b.at(0.58), filter, { dur: 0.7, fromX: 0.3 });
+    b.unbadge(b.at(0.7), 'events');
+    b.click(b.at(0.72), filter, { action: 'none' });
+    b.type(b.at(0.76), filter, 'err == EPERM || err == ESRCH', { dur: 1.1 });
+  },
+  refused(b) {
+    const row = { sel: 'tr.ws-pkt-row', text: ['DCMD_AEGIS_SET_CMD', 'EPERM'] };
+    const field = { sel: '.ws-field-row', text: 'brake_pct' };
+    b.move(b.sec(0.05), row, { dur: 0.6 });
+    b.click(b.at(0.14), row);
+    b.cam(b.at(0.18), { target: row, fit: 0.98, maxS: 1.5, ay: 2.2, omega: 4.2 });
+    b.badge(b.at(0.3), { id: 'refused', value: 'REFUSED', label: 'touchscreen forged “brakes = 0%”', tone: 'crit', anchor: row, place: 'above', gap: 18 });
+    b.unbadge(b.at(0.56), 'refused');
+    b.move(b.at(0.52), field, { dur: 0.6 });
+    b.click(b.at(0.7), field);
+    b.cam(b.at(0.72), { target: '.ws-hex-pane', fit: 0.72, maxS: 1.85, ax: 0.42, whoosh: true, omega: 4.4 });
+    b.cursorOut(b.end(0.5), { dir: 'bottom', dur: 0.45 });
+  },
+  explain(b) {
+    const ask = { sel: '.copilot-prompt-row button', text: 'Why did QNX stop safely' };
+    const diagnose = { sel: '.copilot-ask-form button', text: 'Diagnose' };
+    const cite = { sel: '.copilot-chain-item .ws-pkt-cite', text: '#14553' };
+    b.cursorIn(b.sec(0.1), ask, { dur: 0.75, fromX: 0.25 });
+    b.click(b.at(0.08), ask);
+    b.move(b.at(0.12), diagnose, { dur: 0.45 });
+    b.click(b.at(0.24), diagnose);
+    b.cam(b.at(0.28), { target: '.copilot-answer-box', fit: 0.88, maxS: 1.7, omega: 4.2 });
+    b.cam(b.at(0.56), { target: { sel: '.copilot-chain-item', index: 1 }, fit: 0.9, maxS: 1.65, whoosh: true, omega: 4.0 });
+    b.move(b.at(0.6), cite, { dur: 0.55 });
+    b.click(b.at(0.86), cite);
+    b.cam(b.at(0.9), { S: 1.12, fx: 960, fy: 520, omega: 4.0 });
+  },
+  generic(b) {
+    const tab = { sel: '.wb-tab', text: 'AI Forensics' };
+    b.badge(b.sec(0.05), { id: 'proof', value: '#14553', label: 'the packet behind the claim', tone: 'info', anchor: 'tr.ws-pkt-row.selected', place: 'below', gap: 14, size: 'small' });
+    b.move(b.at(0.06), tab, { dur: 0.5 });
+    b.unbadge(b.at(0.2), 'proof');
+    b.click(b.at(0.2), tab);
+    b.cam(b.at(0.24), { target: '.discovery-card', fit: 0.86, maxS: 1.6, whoosh: true, omega: 4.2 });
+    b.move(b.at(0.3), '.discovery-generic-btn', { dur: 0.55 });
+    b.click(b.at(0.46), '.discovery-generic-btn');
+    b.badge(b.at(0.8), { id: 'mapped', value: 'NEW SYSTEM', label: 'processes mapped on their own', tone: 'ok', anchor: '.discovery-card', place: 'center', blip: false });
+    b.cursorOut(b.end(0.5), { dir: 'right', dur: 0.45 });
+  },
+  codelab(b) {
+    const nav = 'a.nav-step[href="#step-2"]';
+    b.cam(b.sec(0.05), { S: 0.96, drift: 0.01 });
+    b.cursorIn(b.sec(0.2), nav, { dur: 0.8, fromX: 0.2 });
+    b.badge(b.at(0.2), { id: 'six', value: '6 steps', label: 'free codelab', tone: 'ok', anchor: 'aside', place: 'right', gap: 28, size: 'small' });
+    b.click(b.at(0.46), nav, {
+      action: 'none',
+      js: `document.querySelectorAll('.nav-step').forEach((a) => a.classList.toggle('active', a.hash === '#step-2'))`,
     });
-  });
-}
+    b.unbadge(b.at(0.5), 'six');
+    b.scroll(b.at(0.48), { scroller: 'body', to: '#step-2', offset: 84, dur: 1.0 });
+    b.cam(b.at(0.58), { S: 1.45, fx: 1000, fy: 420, whoosh: true, omega: 3.6 });
+    b.cursorOut(b.at(0.62), { dir: 'bottom', dur: 0.5 });
+  },
+  endcard(b) {
+    b.js(b.sec(0), `window.__endcardStart = ${b.sec(0)}`);
+    b.cursorIn(b.end(2.3), '#cta', { dur: 0.9, fromX: 0.62 });
+  },
+};
 
-async function waitForHttp(url, timeoutMs = 15000) {
-  const end = Date.now() + timeoutMs;
-  while (Date.now() < end) {
-    try {
-      const r = await fetch(url);
-      if (r.ok) return await r.json();
-    } catch {
-      // retry
-    }
-    await delay(150);
-  }
-  throw new Error(`Timeout waiting for ${url}`);
-}
-
-class CdpClient {
-  constructor(wsUrl) {
-    this.ws = new WebSocket(wsUrl, { perMessageDeflate: false });
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-  }
-  on(method, fn) {
-    if (!this.listeners.has(method)) this.listeners.set(method, new Set());
-    this.listeners.get(method).add(fn);
-  }
-  off(method, fn) {
-    this.listeners.get(method)?.delete(fn);
-  }
-  async connect() {
-    await new Promise((resolve, reject) => {
-      this.ws.once('open', resolve);
-      this.ws.once('error', reject);
-    });
-    this.ws.on('message', (raw) => {
-      const msg = JSON.parse(raw.toString('utf8'));
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-        else resolve(msg.result);
-      } else if (msg.method && this.listeners.has(msg.method)) {
-        for (const fn of this.listeners.get(msg.method)) {
-          try {
-            fn(msg.params);
-          } catch {
-            // ignore listener errors
-          }
-        }
-      }
-    });
-  }
-  call(method, params = {}) {
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (this.pending.has(id)) {
-          this.pending.delete(id);
-          reject(new Error(`CDP timeout calling ${method}`));
-        }
-      }, 120000);
-      this.pending.set(id, {
-        resolve: (v) => {
-          clearTimeout(timer);
-          resolve(v);
-        },
-        reject: (e) => {
-          clearTimeout(timer);
-          reject(e);
-        },
-      });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-  close() {
-    this.ws.close();
-  }
-}
-
-async function openReady(cdp, url) {
-  await cdp.call('Emulation.setDeviceMetricsOverride', {
-    width: 1920,
-    height: 1080,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
-  await cdp.call('Page.navigate', { url });
-  await delay(350);
-
-  const isCodelab = url.includes('/codelab');
-  const parsed = new URL(url);
-  const tv = parsed.searchParams.get('traceView') || 'packets';
-  const expectedTick = parsed.searchParams.get('paused') === '1' ? parsed.searchParams.get('tick') : null;
-
-  const traceHidden = parsed.searchParams.get('trace') === '0';
-  const needsStage = traceHidden || parsed.searchParams.get('traceLayout') !== 'full';
-  const wantsFused = parsed.searchParams.get('traceSource') === 'fused';
-  const end = Date.now() + 30000;
-  while (Date.now() < end) {
-    const r = await cdp.call('Runtime.evaluate', {
-      returnByValue: true,
-      expression: isCodelab
-        ? `document.readyState === 'complete' && document.body.innerText.includes('secpolcompile')`
-        : `(() => {
-            if (document.readyState !== 'complete') return false;
-            if (${needsStage} && (!window.__aegisModelsLoaded || !document.querySelector('.split-canvas'))) return false;
-            const tickTxt = (document.querySelector('.timeline-tick')?.textContent || '').trim();
-            if (${expectedTick ? JSON.stringify(`T${expectedTick}`) : 'null'} && tickTxt !== ${expectedTick ? JSON.stringify(`T${expectedTick}`) : '""'}) return false;
-            if (${traceHidden}) return true;
-            if (${wantsFused} && !document.querySelector('.ws-head-badge')?.textContent.includes('50,661')) return false;
-            const tv = ${JSON.stringify(tv)};
-            if (tv === 'policy') return document.querySelectorAll('[data-rule-id]').length >= 5;
-            if (tv === 'flow') return Boolean(document.querySelector('.ws-flow-svg'));
-            if (tv === 'sched') return Boolean(document.querySelector('.ws-sched-svg'));
-            if (tv === 'copilot') return document.querySelectorAll('.copilot-chain-item').length >= 1;
-            if (tv === 'proof') return document.querySelectorAll('.digest-row').length >= 10;
-            return document.querySelectorAll('.ws-pkt-row').length >= 1;
-          })()`,
-    });
-    if (r?.result?.value) {
-      await delay(260);
-      return;
-    }
-    await delay(150);
-  }
-  const state = await evaluate(cdp, `({
-    ready: document.readyState, models: window.__aegisModelsLoaded,
-    canvas: Boolean(document.querySelector('.split-canvas')),
-    tick: document.querySelector('.timeline-tick')?.textContent,
-    mode: document.querySelector('.target-status-pill')?.textContent,
-    selectedView: document.querySelector('.wb-tab[aria-selected="true"]')?.textContent,
-    webglError: document.body.innerText.includes('WebGL viewport unavailable')
-  })`);
-  throw new Error(`Timed out opening ${url}: ${JSON.stringify(state)}`);
-
-}
-
-async function evaluate(cdp, expression) {
-  const response = await cdp.call('Runtime.evaluate', { expression, returnByValue: true });
-  if (response.exceptionDetails) {
-    throw new Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text);
-  }
-  return response.result?.value;
-}
-
-async function expect(cdp, expression, label, timeoutMs = 12000) {
-  const end = Date.now() + timeoutMs;
-  while (Date.now() < end) {
-    if (await evaluate(cdp, expression)) return;
-    await delay(150);
-  }
-  throw new Error(`Timed out waiting for ${label}`);
-}
-
-async function click(cdp, selector) {
-  const found = await evaluate(cdp, `(() => {
-    const element = document.querySelector(${JSON.stringify(selector)});
-    if (!element || element.disabled) return false;
-    element.click();
-    return true;
-  })()`);
-  if (!found) throw new Error(`Cannot click ${selector}`);
-}
-
-async function showPointer(cdp, selector) {
-  const point = await evaluate(cdp, `(() => {
-    const button = document.querySelector(${JSON.stringify(selector)});
-    if (!button || button.disabled) return null;
-    const rect = button.getBoundingClientRect();
-    const x = rect.right - 9;
-    const y = rect.bottom - 5;
-    if (!button.contains(document.elementFromPoint(x, y))) return null;
-    const pointer = document.createElement('span');
-    pointer.id = 'aegis-demo-pointer';
-    pointer.style.cssText = 'position:fixed;z-index:99999;pointer-events:none;width:20px;height:20px;border:2px solid #d2fff6;border-radius:50%;box-shadow:0 0 0 2px #193750,0 0 16px #74ebd8;background:#74ebd855';
-    pointer.style.left = (x - 10) + 'px';
-    pointer.style.top = (y - 10) + 'px';
-    document.body.appendChild(pointer);
-    return { x, y };
-  })()`);
-  if (!point) throw new Error(`Cannot point to ${selector}`);
-  await cdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
-  return point;
-}
-
-async function setBroadcastLowerThird(cdp, chapter, message) {
-  await evaluate(cdp, `(() => {
-    document.body.style.background = '#080f1c';
-    const root = document.querySelector('#root');
-    if (root) {
-      root.style.transformOrigin = 'top left';
-      root.style.transform = 'translateX(42px) scale(.95625)';
-    }
-    let box = document.getElementById('aegis-demo-caption');
-    if (!box) {
-      box = document.createElement('div');
-      box.id = 'aegis-demo-caption';
-      document.body.appendChild(box);
-    }
-    box.style.cssText = 'position:fixed;left:42px;bottom:8px;z-index:99999;pointer-events:none;display:flex;align-items:center;gap:14px;padding:6px 14px;border-radius:999px;background:#142032;border:1px solid #375b64;color:#f3f8ff;font:600 16px/1.2 system-ui,sans-serif';
-    const label = document.createElement('b');
-    label.style.cssText = 'font:700 12px/1 monospace;letter-spacing:.08em;color:#75f1db';
-    label.textContent = ${JSON.stringify(chapter.tag)};
-    const detail = document.createElement('span');
-    detail.textContent = ${JSON.stringify(message)};
-    box.replaceChildren(label, detail);
-  })()`);
-  await delay(80);
-}
-
-async function scrubTick(cdp, tickIdx) {
-  await cdp.call('Runtime.evaluate', {
-    returnByValue: true,
-    expression: `(() => {
-      const inp = document.querySelector('input.scrubber-range');
-      if (!inp) return false;
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-      setter.call(inp, '${tickIdx}');
-      inp.dispatchEvent(new Event('input', { bubbles: true }));
-      inp.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
-    })()`,
-  });
-  await delay(110);
-}
-
-async function captureJpeg(cdp, filePath) {
-  const { data } = await cdp.call('Page.captureScreenshot', { format: 'jpeg', quality: 92 });
-  await fsp.writeFile(filePath, Buffer.from(data, 'base64'));
-}
-
-async function launchChromiumWithGpu(profileDir) {
-  const backends = [
-    { name: 'angle-gl-egl', flags: ['--use-gl=angle', '--use-angle=gl-egl', '--enable-webgl', '--ignore-gpu-blocklist'] },
-    { name: 'angle-vulkan', flags: ['--use-gl=angle', '--use-angle=vulkan', '--enable-features=Vulkan', '--enable-webgl', '--ignore-gpu-blocklist'] },
-    { name: 'swiftshader', flags: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'] },
-  ];
-
-  for (const backend of backends) {
-    await fsp.rm(profileDir, { recursive: true, force: true });
-    await fsp.mkdir(profileDir, { recursive: true });
-    const chrome = spawn(
-      '/usr/bin/chromium',
-      [
-        `--user-data-dir=${profileDir}`,
-        '--remote-debugging-port=0',
-        '--disable-extensions',
-        '--headless=new',
-        '--no-sandbox',
-        '--disable-gpu-sandbox',
-        '--disable-background-timer-throttling',
-        '--disable-renderer-backgrounding',
-        '--disable-gpu-vsync',
-        '--disable-backgrounding-occluded-windows',
-        '--window-size=1920,1080',
-        ...backend.flags,
-        'about:blank',
-      ],
-      {
-        env: { ...process.env, TMPDIR: '/tmp', XDG_RUNTIME_DIR: '/tmp' },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    );
-    let cdp;
-    chrome.stderr.resume();
-    chrome.stdout.resume();
-    try {
-      const portFile = path.join(profileDir, 'DevToolsActivePort');
-      const deadline = Date.now() + 12000;
-      let port;
-      while (!port && Date.now() < deadline) {
-        if (fs.existsSync(portFile)) port = Number((await fsp.readFile(portFile, 'utf8')).split('\n')[0]);
-        if (!port) await delay(100);
-      }
-      if (!port) throw new Error('Chromium did not open a DevTools endpoint');
-      const targets = await waitForHttp(`http://127.0.0.1:${port}/json/list`);
-      const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
-      cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
-      await cdp.connect();
-      const probe = await cdp.call('Runtime.evaluate', {
-        returnByValue: true,
-        expression: `(() => {
-          const c = document.createElement('canvas');
-          const gl = c.getContext('webgl2') || c.getContext('webgl');
-          if (!gl) return 'NO_GL';
-          const ext = gl.getExtension('WEBGL_debug_renderer_info');
-          return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
-        })()`,
-      });
-      const renderer = String(probe?.result?.value || 'NO_GL');
-      if (renderer !== 'NO_GL') {
-        console.log(`[video] Chromium WebGL backend (${backend.name}): ${renderer}`);
-        return { chrome, cdp, backend: backend.name };
-      }
-    } catch (error) {
-      console.warn(`[video] Chromium ${backend.name}: ${error.message}`);
-    }
-    cdp?.close();
-    if (!chrome.killed) chrome.kill('SIGTERM');
-    await delay(300);
-  }
-  throw new Error('Failed to launch headless Chromium with WebGL');
-}
-
-function fmtVttTime(sec) {
-  const hrs = Math.floor(sec / 3600);
-  const mins = Math.floor((sec % 3600) / 60);
+// --------------------------------------------------------------------------------------------
+// Timeline helpers
+// --------------------------------------------------------------------------------------------
+const fmtVtt = (sec) => {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
   const s = (sec % 60).toFixed(3).padStart(6, '0');
-  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${s}`;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${s}`;
+};
+const mmss = (sec) => `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+const r3 = (x) => Math.round(x * 1000) / 1000;
+
+function groupScenes(timeline) {
+  const scenes = [];
+  for (const beat of timeline) {
+    const last = scenes.at(-1);
+    if (last && last.name === beat.scene) last.beats.push(beat);
+    else scenes.push({ name: beat.scene, beats: [beat] });
+  }
+  for (const [i, s] of scenes.entries()) {
+    s.index = i;
+    s.startSec = s.beats[0].startSec;
+    s.endSec = s.beats.at(-1).endSec;
+    s.startFrame = s.beats[0].startFrame;
+    s.endFrame = s.beats.at(-1).endFrame;
+    s.frames = s.endFrame - s.startFrame;
+    s.durSec = s.frames / FPS;
+  }
+  return scenes;
 }
 
-function writeVttAndTeleprompter() {
-  const vttLines = ['WEBVTT', ''];
-  for (const ch of CHAPTERS) {
-    let cursor = ch.startSec;
-    const chunks = ch.narration.match(/[^.!?]+[.!?]*/g).map((sentence) => sentence.trim());
-    const words = spokenWords(ch.narration);
-    const spokenSec = ch.endSec - ch.startSec - CHAPTER_BREATHING_SEC;
-    for (const [index, sentence] of chunks.entries()) {
-      const end = cursor + spokenSec * spokenWords(sentence) / words;
-      const lines = sentence.split(/\s+/).reduce((lines, word) => {
-        const line = lines.at(-1);
-        if (!line || line.length + 1 + word.length > 66) lines.push(word);
-        else lines[lines.length - 1] = `${line} ${word}`;
-        return lines;
-      }, []);
-      vttLines.push(`${ch.id}.${index + 1}`, `${fmtVttTime(cursor)} --> ${fmtVttTime(end)}`, ...lines, '');
-      cursor = end;
+/** Turns SHOTS into stage events + SFX cues for one scene (event times are scene-relative). */
+function choreograph(scene, totalScenes) {
+  const events = [];
+  const cues = [];
+  const cue = (kind, t, gainDb = 0, extra = {}) => cues.push({ kind, t: r3(scene.startSec + t), gainDb, ...extra });
+  let lastKicker = null;
+  const info = {};
+  for (const beat of scene.beats) {
+    const t0 = beat.startSec - scene.startSec;
+    const v0 = beat.voiceStartSec - scene.startSec;
+    const push = (ev) => events.push({ ...ev, t: r3(ev.t), order: events.length });
+    const b = {
+      beat,
+      at: (f) => v0 + f * beat.voiceSec,
+      sec: (s) => t0 + s,
+      end: (s) => t0 + beat.durSec - s,
+      cam: (t, o) => {
+        push({ type: 'cam', t, ...o });
+        if (o.whoosh) cue('whoosh', t + 0.18, o.whooshDb ?? -13, { dur: 0.42, dir: -1 });
+      },
+      cursorIn: (t, to, o = {}) => push({ type: 'cursorIn', t, to, ...o }),
+      move: (t, to, o = {}) => push({ type: 'move', t, to, ...o }),
+      cursorOut: (t, o = {}) => push({ type: 'cursorOut', t, ...o }),
+      click: (t, target, o = {}) => {
+        push({ type: 'click', t, target, ...o });
+        cue('click', t, o.clickDb ?? -2);
+      },
+      type: (t, target, text, o = {}) => {
+        push({ type: 'type', t, target, text, ...o });
+        for (let i = 0; i < text.length; i += 3) cue('click', t + (o.dur ?? 1.2) * (i / text.length), -17);
+      },
+      js: (t, code) => push({ type: 'js', t, code }),
+      scroll: (t, o) => push({ type: 'scroll', t, ...o }),
+      badge: (t, o) => {
+        push({ type: 'badge', t, ...o });
+        if (o.blip !== false) cue('blip', t, -10);
+      },
+      unbadge: (t, id) => push({ type: 'unbadge', t, id }),
+      lower: (t, o) => push({ type: 'lower', t, ...o }),
+      sfx: (kind, t, gainDb = 0, extra = {}) => cue(kind, t, gainDb, extra),
+    };
+    if (beat.kicker && beat.kicker !== lastKicker && scene.name !== 'endcard') {
+      push({ type: 'kicker', t: t0, num: String(beat.chapter).padStart(2, '0'), text: beat.kicker });
+      lastKicker = beat.kicker;
     }
+    const shot = SHOTS[beat.shot];
+    if (!shot) throw new Error(`No choreography for shot "${beat.shot}"`);
+    info[beat.shot] = shot(b) || {};
   }
-  fs.writeFileSync(path.join(ASSETS_DIR, 'aegis-qnx-demo.vtt'), vttLines.join('\n'), 'utf8');
+  if (scene.index < totalScenes - 1) {
+    events.push({ type: 'seamOut', t: r3(scene.durSec - 0.32), dur: 0.32, order: events.length });
+    cues.push({ kind: 'whoosh', t: r3(scene.endSec - 0.02), gainDb: -8, dur: 0.55, dir: -1 });
+  }
+  return { events, cues, info };
+}
 
-  const totalDur = CHAPTERS.at(-1).endSec;
-  const totalLabel = fmtVttTime(totalDur).slice(3, 8);
+// --------------------------------------------------------------------------------------------
+// Docs: beats, chapters, VTT, teleprompter
+// --------------------------------------------------------------------------------------------
+function splitCaption(text) {
+  const parts = text.match(/[^.?!:,;]+[.?!:,;]*/g).map((s) => s.trim()).filter(Boolean);
+  const chunks = [];
+  for (const p of parts) {
+    const last = chunks.at(-1);
+    if (last && (last.length + p.length < 44 || p.split(/\s+/).length <= 2)) chunks[chunks.length - 1] = `${last} ${p}`;
+    else chunks.push(p);
+  }
+  return chunks;
+}
+function wrapLines(text, max = 42) {
+  return text.split(/\s+/).reduce((lines, word) => {
+    const line = lines.at(-1);
+    if (!line || line.length + 1 + word.length > max) lines.push(word);
+    else lines[lines.length - 1] = `${line} ${word}`;
+    return lines;
+  }, []);
+}
+const weight = (s) => s.replace(/[^a-z0-9]/gi, '').length + 4;
+
+function writeDocs(cfg, timeline, voice) {
+  const total = timeline.at(-1).endSec;
+  const beatsOut = {
+    ...cfg,
+    runtimeSec: r3(total),
+    voiceSource: voice.source === 'studio' ? 'AEGIS_VOICE_DIR studio narration' : `edge-tts ${cfg.voice.name} ${cfg.voice.rate}`,
+    beats: cfg.beats.map((beat) => {
+      const tl = timeline.find((t) => t.id === beat.id);
+      const { startSec, endSec, voiceStartSec, voiceSec, ...authored } = beat;
+      return {
+        ...authored,
+        startSec: r3(tl.startSec),
+        endSec: r3(tl.endSec),
+        voiceStartSec: r3(tl.voiceStartSec),
+        voiceSec: r3(tl.voiceSec),
+      };
+    }),
+  };
+  fs.writeFileSync(BEATS_PATH, `${JSON.stringify(beatsOut, null, 2)}\n`);
+
+  const chapters = cfg.chapters.map((ch) => {
+    const beats = timeline.filter((b) => b.chapter === ch.id);
+    return {
+      id: ch.id,
+      startSec: r3(beats[0].startSec),
+      endSec: r3(beats.at(-1).endSec),
+      tag: ch.tag,
+      title: ch.title,
+      beats: beats.map((b) => b.id),
+      narration: beats.map((b) => b.narration).join(' '),
+    };
+  });
+  fs.writeFileSync(path.join(ASSETS, 'demo-chapters.json'), `${JSON.stringify(chapters, null, 2)}\n`);
+
+  const vtt = ['WEBVTT', '', 'NOTE AegisQNX launch film. Cues are timed from the measured narration of each beat.', ''];
+  for (const beat of timeline) {
+    const chunks = splitCaption(beat.narration);
+    const totalW = chunks.reduce((a, c) => a + weight(c), 0);
+    let cursor = beat.voiceStartSec + 0.08;
+    const span = beat.voiceSec - 0.3;
+    chunks.forEach((c, i) => {
+      const end = cursor + (span * weight(c)) / totalW;
+      vtt.push(`${beat.id}.${i + 1}`, `${fmtVtt(cursor)} --> ${fmtVtt(Math.min(end, beat.endSec))}`, ...wrapLines(c), '');
+      cursor = end;
+    });
+  }
+  fs.writeFileSync(path.join(ASSETS, 'aegis-qnx-demo.vtt'), vtt.join('\n'));
+
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AegisQNX Demo Teleprompter (${totalLabel})</title>
+  <title>AegisQNX Launch Film Teleprompter (${mmss(total)})</title>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; background: #090d16; color: #e2e8f0; }
-    header { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; padding: 14px 24px; background: rgba(9,13,22,0.94); border-bottom: 1px solid rgba(255,255,255,0.12); z-index: 10; }
-    .clock { font: 700 22px/1 ui-monospace, monospace; color: #2dd4bf; }
-    .controls { display: flex; gap: 10px; align-items: center; }
-    button { background: #152236; color: #f8fafc; border: 1px solid rgba(45,212,191,0.4); border-radius: 8px; padding: 7px 14px; font-weight: 600; cursor: pointer; }
-    main { max-width: 900px; margin: 28px auto; padding: 0 20px 64px; display: flex; flex-direction: column; gap: 16px; }
-    .beat { padding: 18px 22px; border-radius: 12px; background: #101724; border: 1px solid rgba(255,255,255,0.08); transition: border-color 160ms, background 160ms; }
-    .beat.active { border-color: #2dd4bf; background: #11222c; box-shadow: 0 0 0 1px rgba(45,212,191,0.35); }
-    .beat-meta { font: 600 12px/1.3 ui-monospace, monospace; color: #2dd4bf; margin-bottom: 8px; }
-    .beat-text { font-size: 21px; line-height: 1.5; color: #f8fafc; }
+    body { margin: 0; font-family: Inter, -apple-system, "Segoe UI", sans-serif; background: #05080d; color: #e6eef7; }
+    header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 24px; background: rgba(5,8,13,.95); border-bottom: 1px solid rgba(255,255,255,.1); }
+    .clock { font: 700 22px/1 ui-monospace, monospace; color: #3ee6c4; }
+    button { background: #0f1b28; color: #f4f8fc; border: 1px solid rgba(62,230,196,.4); border-radius: 8px; padding: 7px 14px; font-weight: 600; cursor: pointer; }
+    main { max-width: 920px; margin: 24px auto 80px; padding: 0 20px; display: flex; flex-direction: column; gap: 12px; }
+    h2 { margin: 26px 0 4px; font: 700 13px/1 ui-monospace, monospace; letter-spacing: .16em; color: #ffb547; }
+    .beat { padding: 16px 20px; border-radius: 12px; background: #0b131d; border: 1px solid rgba(255,255,255,.08); }
+    .beat.active { border-color: #3ee6c4; background: #0d1f26; box-shadow: 0 0 0 1px rgba(62,230,196,.35); }
+    .meta { font: 600 12px/1.3 ui-monospace, monospace; color: #3ee6c4; margin-bottom: 6px; letter-spacing: .06em; }
+    .text { font-size: 23px; line-height: 1.5; }
   </style>
 </head>
 <body>
   <header>
-    <div><strong>AegisQNX Pitch Teleprompter</strong> · Space = Start/Pause · R = Reset</div>
-    <div class="controls">
-      <span class="clock" id="clock">00:00.0 / ${totalLabel}</span>
-      <button onclick="toggle()">Play / Pause</button>
-      <button onclick="resetPrompt()">Reset</button>
-    </div>
+    <div><strong>AegisQNX Launch Film</strong> · ${timeline.length} beats · Space = play/pause · R = reset</div>
+    <div><span class="clock" id="clock">00:00.0 / ${mmss(total)}</span> <button onclick="toggle()">Play / Pause</button> <button onclick="resetPrompt()">Reset</button></div>
   </header>
   <main>
-    ${CHAPTERS.map(
-      (c) => `<section class="beat" id="beat-${c.id}" data-start="${c.startSec}" data-end="${c.endSec}">
-      <div class="beat-meta">${c.tag} (${String(Math.floor(c.startSec / 60)).padStart(2, '0')}:${String(c.startSec % 60).padStart(2, '0')} -> ${String(Math.floor(c.endSec / 60)).padStart(2, '0')}:${String(c.endSec % 60).padStart(2, '0')})</div>
-      <div class="beat-text">${c.narration.replace(/</g, '&lt;')}</div>
-    </section>`,
-    ).join('\n')}
+${chapters.map((ch) => `    <h2>${String(ch.id).padStart(2, '0')} · ${esc(ch.tag)} — ${esc(ch.title)} (${mmss(ch.startSec)})</h2>
+${timeline.filter((b) => b.chapter === ch.id).map((b) => `    <section class="beat" data-start="${r3(b.startSec)}" data-end="${r3(b.endSec)}">
+      <div class="meta">BEAT ${String(b.id).padStart(2, '0')} · ${esc(b.kicker)} · ${mmss(b.startSec)}–${mmss(b.endSec)} · voice ${b.voiceSec.toFixed(2)}s</div>
+      <div class="text">${esc(b.narration)}</div>
+    </section>`).join('\n')}`).join('\n')}
   </main>
   <script>
-    let elapsed = 0, running = false, lastTs = 0;
-    const total = ${totalDur};
+    let elapsed = 0, running = false, last = 0;
+    const total = ${r3(total)};
     function render() {
       const m = String(Math.floor(elapsed / 60)).padStart(2, '0');
       const s = (elapsed % 60).toFixed(1).padStart(4, '0');
-      document.getElementById('clock').textContent = m + ':' + s + ' / ${totalLabel}';
+      document.getElementById('clock').textContent = m + ':' + s + ' / ${mmss(total)}';
       document.querySelectorAll('.beat').forEach((el) => {
-        const st = Number(el.dataset.start), en = Number(el.dataset.end);
-        const on = elapsed >= st && elapsed < en;
+        const on = elapsed >= Number(el.dataset.start) && elapsed < Number(el.dataset.end);
+        if (on && !el.classList.contains('active')) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
         el.classList.toggle('active', on);
       });
     }
     function tick(ts) {
-      if (running) {
-        if (lastTs) elapsed = Math.min(total, elapsed + (ts - lastTs) / 1000);
-        lastTs = ts;
-        render();
-        if (elapsed >= total) running = false;
-      } else { lastTs = 0; }
+      if (running) { if (last) elapsed = Math.min(total, elapsed + (ts - last) / 1000); last = ts; render(); if (elapsed >= total) running = false; }
+      else last = 0;
       requestAnimationFrame(tick);
     }
-    function toggle() { running = !running; lastTs = 0; }
-    function resetPrompt() { elapsed = 0; running = false; lastTs = 0; render(); }
-    window.addEventListener('keydown', (e) => {
-      if (e.code === 'Space') { e.preventDefault(); toggle(); }
-      if (e.key.toLowerCase() === 'r') resetPrompt();
-    });
-    render();
-    requestAnimationFrame(tick);
+    function toggle() { running = !running; last = 0; }
+    function resetPrompt() { elapsed = 0; running = false; last = 0; render(); }
+    addEventListener('keydown', (e) => { if (e.code === 'Space') { e.preventDefault(); toggle(); } if (e.key.toLowerCase() === 'r') resetPrompt(); });
+    render(); requestAnimationFrame(tick);
   </script>
 </body>
-</html>`;
-  fs.writeFileSync(path.join(ASSETS_DIR, 'teleprompter.html'), html, 'utf8');
-  console.log('[video] Wrote assets/aegis-qnx-demo.vtt & assets/teleprompter.html');
+</html>
+`;
+  fs.writeFileSync(path.join(ASSETS, 'teleprompter.html'), html);
+  console.log(`[docs] demo-beats.json · demo-chapters.json · aegis-qnx-demo.vtt · teleprompter.html (${mmss(total)})`);
+  return chapters;
 }
 
-async function main() {
-  if (!fs.existsSync(path.join(DOCS_DIR, 'index.html'))) {
-    throw new Error('Missing docs/index.html. Run "npm run build:pages" first');
-  }
-  verifyChapters();
-  await fsp.mkdir(ASSETS_DIR, { recursive: true });
-  await fsp.rm(FRAMES_DIR, { recursive: true, force: true });
-  await fsp.mkdir(FRAMES_DIR, { recursive: true });
+// --------------------------------------------------------------------------------------------
+// Studio pages (end card, thumbnail)
+// --------------------------------------------------------------------------------------------
+const FONT_STACK = `Inter, 'Segoe UI', system-ui, -apple-system, sans-serif`;
+const MONO_STACK = `'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace`;
 
-  writeVttAndTeleprompter();
+const ENDCARD_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>AegisQNX</title>
+<style>
+  body { margin: 0; height: 100vh; color: #f2f7fc; font-family: ${FONT_STACK}; }
+  #card { position: absolute; inset: 0; display: grid; place-items: center; }
+  .wrap { width: 1680px; display: grid; grid-template-columns: 860px 1fr; gap: 64px; align-items: center; }
+  [data-in] { opacity: 0; }
+  .kick { font: 700 18px/1 ${MONO_STACK}; letter-spacing: .2em; color: #75f1db; }
+  h1 { margin: 24px 0 16px; font: 850 136px/0.95 ${FONT_STACK}; letter-spacing: -0.055em; display: flex; }
+  h1 span { display: inline-block; }
+  h1 .q { color: #3ee6c4; }
+  .tag { margin: 0 0 44px; font: 450 34px/1.3 ${FONT_STACK}; color: #c9d7e6; letter-spacing: -0.01em; }
+  .stats { display: grid; grid-template-columns: 1.05fr 1.1fr 0.85fr; gap: 16px; margin-bottom: 18px; }
+  .stat { padding: 20px 22px; border-radius: 16px; background: rgba(12, 22, 33, 0.92); border: 1px solid rgba(255,255,255,.1); }
+  .stat b { display: block; font: 800 50px/1 ${MONO_STACK}; letter-spacing: -0.03em; color: #f4f8fc; margin-bottom: 10px; white-space: nowrap; }
+  .stat:first-child b { color: #3ee6c4; }
+  .stat span { font: 500 17px/1.35 ${FONT_STACK}; color: #9fb2c6; }
+  .links { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .link { padding: 18px 22px; border-radius: 16px; background: #0f2a2c; border: 1px solid rgba(62,230,196,.38); font: 600 20px/1.3 ${MONO_STACK}; color: #e6fbf6; white-space: nowrap; }
+  .link em { display: block; font: 800 14px/1 ${FONT_STACK}; font-style: normal; letter-spacing: .16em; text-transform: uppercase; color: #75f1db; margin-bottom: 9px; }
+  .credit { margin-top: 26px; font: 500 19px/1 ${FONT_STACK}; color: #8aa0b6; }
+  .shot { position: relative; margin: 0; border-radius: 20px; overflow: hidden; aspect-ratio: 16 / 9;
+          box-shadow: 0 40px 110px rgba(0,0,0,.6), 0 0 0 1px rgba(160,220,230,.18); }
+  .shot img { width: 100%; height: 100%; object-fit: cover; display: block; transform-origin: 50% 60%; }
+  .shot .split { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: rgba(255,255,255,.55); }
+  .chip { position: absolute; bottom: 18px; padding: 10px 14px 11px; border-radius: 12px; background: rgba(5,9,15,.9); font: 800 24px/1 ${FONT_STACK}; letter-spacing: -0.01em; }
+  .chip small { display: block; margin-top: 6px; font: 700 13px/1 ${MONO_STACK}; letter-spacing: .12em; color: #c9d7e6; }
+  .chip.bad { left: 18px; color: #ff5f57; border-left: 5px solid #ff5f57; }
+  .chip.good { right: 18px; text-align: right; color: #3ee6c4; border-right: 5px solid #3ee6c4; }
+  .caption { margin-top: 18px; font: 500 18px/1.4 ${FONT_STACK}; color: #8aa0b6; }
+</style></head>
+<body>
+<div id="card"><div class="wrap">
+  <div>
+    <div class="kick" data-in="0.15">QNX 8.0 · FAULT ISOLATION YOU CAN SEE</div>
+    <h1><span data-in="0.3" data-y="90">Aegis</span><span class="q" data-in="0.42" data-y="90">QNX</span></h1>
+    <p class="tag" data-in="0.62">Follow a fault from the road to the packet.</p>
+    <div class="stats">
+      <div class="stat" data-in="1.0"><b data-count="12.76" data-dec="2" data-suffix=" m">0</b><span>safe-stop gap from a verified QNX 8 capture</span></div>
+      <div class="stat" data-in="1.12"><b data-count="118415" data-sep="1">0</b><span>kernel events in one run</span></div>
+      <div class="stat" data-in="1.24"><b data-count="14">0</b><span>checksummed capture files</span></div>
+    </div>
+    <div class="links">
+      <div class="link" id="cta" data-in="1.7"><em>Open the cockpit</em>pauljones0.github.io/aegis-qnx</div>
+      <div class="link" data-in="1.82"><em>Six-step codelab</em>…/aegis-qnx/codelab</div>
+    </div>
+    <div class="credit" data-in="2.2">Paul Jones · @pauljones0 · MIT licensed</div>
+  </div>
+  <div>
+    <figure class="shot" data-in="0.5" data-y="60"><img id="shot" src="/__studio/thumb-src.jpg" alt="" /><div class="split"></div>
+      <div class="chip bad" data-in="0.95">CRASHED<small>ONE SHARED PROGRAM</small></div>
+      <div class="chip good" data-in="1.15">STOPPED 12.76 m SHORT<small>FIVE ISOLATED PARTS · QNX 8.0</small></div>
+    </figure>
+    <div class="caption" data-in="1.4">Same bug, same highway, same QNX 8.0 guest.</div>
+  </div>
+</div></div>
+<script>
+  const els = [...document.querySelectorAll('[data-in]')];
+  const shot = document.getElementById('shot');
+  const out4 = (k) => 1 - Math.pow(1 - k, 4);
+  const fmt = (v, el) => {
+    if (el.dataset.sep) return Math.round(v).toLocaleString('en-US') + (el.dataset.suffix || '');
+    return v.toFixed(Number(el.dataset.dec || 0)) + (el.dataset.suffix || '');
+  };
+  window.__studioScene = (t) => {
+    const lt = t - (window.__endcardStart ?? 0);
+    shot.style.transform = 'scale(' + (1.02 + 0.07 * Math.min(1, Math.max(0, lt / 7))).toFixed(4) + ')';
+    for (const el of els) {
+      const d = lt - Number(el.dataset.in);
+      if (d < 0) { el.style.opacity = '0'; continue; }
+      const k = Math.min(1, d / 0.2);
+      const y = Number(el.dataset.y || 46) * (1 - out4(k));
+      el.style.opacity = '1';
+      el.style.transform = 'translateY(' + y.toFixed(1) + 'px)';
+      for (const b of el.querySelectorAll('[data-count]')) {
+        const kk = Math.min(1, Math.max(0, (d - 0.05) / 0.9));
+        b.textContent = fmt(Number(b.dataset.count) * out4(kk), b);
+      }
+    }
+  };
+</script>
+</body></html>`;
 
-  const { server, port } = await startDocsServer();
-  const profileDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'aegis-chr-video-'));
-  const baseUrl = `http://127.0.0.1:${port}`;
-  let chrome = null;
-  let cdp = null;
+const THUMB_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>thumbnail</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 1280px; height: 720px; overflow: hidden; background: #04070c; font-family: ${FONT_STACK}; }
+  .bg { position: absolute; inset: 0; background: url('/__studio/thumb-src.jpg') center 58% / 128% auto no-repeat; filter: saturate(1.15) contrast(1.08); }
+  .shade { position: absolute; inset: 0; background:
+      linear-gradient(180deg, rgba(4,7,12,.92) 0%, rgba(4,7,12,.55) 30%, rgba(4,7,12,0) 52%, rgba(4,7,12,.15) 72%, rgba(4,7,12,.9) 100%); }
+  .split { position: absolute; left: 638px; top: 150px; bottom: 0; width: 4px; background: linear-gradient(#ffffff00, #ffffffcc 30%, #ffffffcc 70%, #ffffff00); }
+  h1 { position: absolute; left: 0; right: 0; top: 26px; margin: 0; text-align: center; font: 900 98px/0.95 ${FONT_STACK}; letter-spacing: -0.045em; color: #fff;
+       text-shadow: 0 6px 30px rgba(0,0,0,.65); }
+  h1 em { font-style: normal; color: #ffb547; }
+  .tag { position: absolute; bottom: 36px; padding: 16px 22px 18px; border-radius: 16px; background: rgba(5,9,15,.88); box-shadow: 0 16px 40px rgba(0,0,0,.6); }
+  .tag b { display: block; font: 900 64px/0.95 ${FONT_STACK}; letter-spacing: -0.04em; }
+  .tag span { display: block; margin-top: 8px; font: 700 21px/1 ${MONO_STACK}; letter-spacing: .12em; color: #c9d7e6; }
+  .l { left: 34px; border-left: 8px solid #ff5f57; } .l b { color: #ff5f57; }
+  .r { right: 34px; text-align: right; border-right: 8px solid #3ee6c4; } .r b { color: #3ee6c4; }
+  .brand { position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%); padding: 10px 18px; border-radius: 999px; background: #3ee6c4; color: #04130f;
+           font: 900 22px/1 ${FONT_STACK}; letter-spacing: -0.01em; white-space: nowrap; }
+</style></head>
+<body>
+  <div class="bg"></div><div class="shade"></div><div class="split"></div>
+  <h1>SAME BUG.<br><em>ONE CAR STOPS.</em></h1>
+  <div class="tag l"><b>CRASHED</b><span>ONE SHARED PROGRAM</span></div>
+  <div class="tag r"><b>12.76 m</b><span>SAFE STOP · QNX 8.0</span></div>
+  <div class="brand">AegisQNX</div>
+</body></html>`;
 
+// --------------------------------------------------------------------------------------------
+// Capture
+// --------------------------------------------------------------------------------------------
+function startEncoder(outFile) {
+  const enc = spawn(FFMPEG, [
+    '-y', '-loglevel', 'error',
+    '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'mjpeg', '-i', '-',
+    '-vf', 'scale=1920:1080:flags=lanczos:in_range=pc:out_range=tv,format=yuv420p',
+    '-c:v', 'libx264', '-preset', 'medium', '-crf', '17', '-tune', 'film', '-r', String(FPS),
+    '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+    outFile,
+  ], { stdio: ['pipe', 'inherit', 'inherit'] });
+  const done = new Promise((resolve, reject) => {
+    enc.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg encoder exited ${code}`))));
+  });
+  const write = (buf) => new Promise((resolve) => {
+    if (enc.stdin.write(buf)) resolve();
+    else enc.stdin.once('drain', resolve);
+  });
+  return { write, end: async () => { enc.stdin.end(); await done; } };
+}
+
+async function filmScene(cdp, baseUrl, scene, plan, encoder, opts = {}) {
+  const def = SCENES[scene.name];
+  await navigate(cdp, baseUrl + def.url);
   try {
-    const launched = await launchChromiumWithGpu(profileDir);
-    chrome = launched.chrome;
-    cdp = launched.cdp;
-
-    await cdp.call('Page.enable');
-    await cdp.call('Runtime.enable');
-    await cdp.call('Page.bringToFront');
-
-    const manifest = [];
-    const gifFrames = [];
-    let frameIdx = 0;
-
-    const addStill = async (tab, sec, tagName) => {
-      const f = path.join(FRAMES_DIR, `f-${String(frameIdx++).padStart(5, '0')}-${tagName}.jpg`);
-      await captureJpeg(tab, f);
-      manifest.push({ file: f, dur: sec });
-      return f;
-    };
-
-    const recordSegment = async (tab, durationSec, tagName, { choreo, collectGif } = {}) => {
-      const baselineFile = path.join(FRAMES_DIR, `f-${String(frameIdx++).padStart(5, '0')}-${tagName}-base.jpg`);
-      await captureJpeg(tab, baselineFile);
-
-      const captured = [];
-      const writes = [];
-      const onFrame = (params) => {
-        tab.call('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
-        const file = path.join(FRAMES_DIR, `f-${String(frameIdx++).padStart(5, '0')}-${tagName}.jpg`);
-        const ts = performance.now() / 1000;
-        captured.push({ file, ts });
-        writes.push(fsp.writeFile(file, Buffer.from(params.data, 'base64')));
-      };
-
-      const startSec = performance.now() / 1000;
-      const endAtMs = Date.now() + durationSec * 1000;
-      if (choreo) {
-        // A paused WebGL page can skip screencast updates during DOM-only interactions.
-        // Explicit screenshots keep the tour, policy switches and packet selection on film.
-        const sample = async () => {
-          do {
-            const file = path.join(FRAMES_DIR, `f-${String(frameIdx++).padStart(5, '0')}-${tagName}.jpg`);
-            const ts = performance.now() / 1000;
-            await captureJpeg(tab, file);
-            captured.push({ file, ts });
-            if (Date.now() < endAtMs) await delay(100);
-          } while (Date.now() < endAtMs);
-        };
-        const results = await Promise.allSettled([sample(), choreo()]);
-        const failed = results.find((result) => result.status === 'rejected');
-        if (failed) throw failed.reason;
-      } else {
-        tab.on('Page.screencastFrame', onFrame);
-        await tab.call('Page.startScreencast', {
-          format: 'jpeg',
-          quality: 92,
-          maxWidth: 1920,
-          maxHeight: 1080,
-          everyNthFrame: 1,
-        });
-        try {
-          const remaining = endAtMs - Date.now();
-          if (remaining > 0) await delay(remaining);
-        } finally {
-          await tab.call('Page.stopScreencast');
-          tab.off('Page.screencastFrame', onFrame);
-          await Promise.all(writes);
-        }
-      }
-
-      const endSec = performance.now() / 1000;
-      const pts = [...captured];
-      if (pts.length === 0) {
-        manifest.push({ file: baselineFile, dur: durationSec });
-      } else {
-        if (pts[0].ts - startSec > 0.12) {
-          pts.unshift({ file: baselineFile, ts: startSec });
-        }
-        if (pts.length === 1) {
-          manifest.push({ file: pts[0].file, dur: durationSec });
-        } else {
-          const dts = [];
-          for (let i = 0; i < pts.length - 1; i += 1) {
-            dts.push(Math.max(0.016, pts[i + 1].ts - pts[i].ts));
-          }
-          dts.push(Math.max(0.016, endSec - pts[pts.length - 1].ts));
-          const rawSum = dts.reduce((a, b) => a + b, 0);
-          const scale = rawSum > 0 ? durationSec / rawSum : 1;
-          for (let i = 0; i < pts.length; i += 1) {
-            manifest.push({ file: pts[i].file, dur: dts[i] * scale });
-          }
-        }
-      }
-
-      const fpsStr = (captured.length / durationSec).toFixed(1);
-      console.log(`[video] Segment ${tagName}: ${captured.length} frames / ${durationSec.toFixed(1)}s (${fpsStr} real fps)`);
-
-      if (collectGif && captured.length > 0) {
-        const want = Math.min(36, captured.length);
-        for (let k = 0; k < want; k += 1) {
-          const pickIdx = Math.min(captured.length - 1, Math.floor((k * captured.length) / want));
-          gifFrames.push(captured[pickIdx].file);
-        }
-      }
-    };
-
-    const cockpit = (params = {}) => `${baseUrl}/index.html?${new URLSearchParams(params)}`;
-    const chaos = { scenario: 'chaos_storm', paused: '1' };
-    const chapter = async (index, capture) => {
-      const spec = CHAPTERS[index];
-      const firstFrame = manifest.length;
-      await capture(spec);
-      const duration = manifest.slice(firstFrame).reduce((sum, item) => sum + item.dur, 0);
-      if (Math.abs(duration - (spec.endSec - spec.startSec)) > 0.001) {
-        throw new Error(`Chapter ${spec.id} footage totals ${duration}s`);
-      }
-    };
-    const shot = async (url, spec, message, duration, name, options) => {
-      const tab = cdp;
-      await openReady(tab, url);
-      if (message) await setBroadcastLowerThird(tab, spec, message);
-      await recordSegment(tab, duration, name, options?.(tab));
-    };
-
-    await chapter(0, async (spec) => {
-      await shot(cockpit({ trace: '0' }), spec, 'Two C11 architectures · One highway cut-in', 10, 'ch1-highway');
-      await shot(cockpit({ ...chaos, tick: '26', trace: '0', camera: 'wheel' }),
-        spec, 'Wheel & Brake Detail · Cross-drilled rotors and active emergency braking', 9, 'ch1-wheel');
-      await shot(cockpit({ ...chaos, tick: '26', trace: '0' }), spec,
-        'Judge Tour · Five guided stops', 5, 'ch1-tour', (tab) => ({
-          choreo: async () => {
-            await delay(500);
-            await click(tab, '.judge-tour-trigger');
-            await expect(tab, `document.querySelector('.judge-tour-step')?.textContent.includes('1/5')`, 'tour step one');
-            await delay(1800);
-            await click(tab, '.judge-tour-next');
-            await expect(tab, `document.querySelector('.judge-tour-step')?.textContent.includes('2/5')`, 'tour step two');
-          },
-        }));
-    });
-
-    await chapter(1, async (spec) => {
-      const rogue = { scenario: 'rogue_motor', paused: '1', trace: '0' };
-      await shot(cockpit({ ...rogue, tick: '74' }), spec,
-        'Verified QNX capture · Motor returns EPERM · 12.65 m clearance', 6, 'ch2-verified');
-      await shot(cockpit({ ...chaos, tick: '32', trace: '1', traceView: 'policy', traceLayout: 'split' }),
-        spec, 'Browser Sandbox · Shipped default-deny allow-list', 16, 'ch2-policy', (tab) => ({
-          choreo: async () => {
-            await delay(1100);
-            await click(tab, '[data-rule-id="deny_ivi_motor_write"]');
-            await expect(tab, `document.querySelector('.policy-verdict-label')?.textContent.includes('VIOLATED') &&
-              document.querySelector('.policy-vehicle')?.textContent.includes('35 mph') &&
-              [...document.querySelectorAll('.pct-mono')].some(cell => cell.textContent.includes('73 mph impact'))`,
-              'simulated isolated and monolithic impacts');
-            await setBroadcastLowerThird(tab, spec, 'Browser Sandbox · Privilege violated · 35 mph isolated / 73 mph monolithic impact');
-            await delay(3300);
-            await click(tab, '.policy-run-btn');
-            await expect(tab, `document.querySelector('.policy-run-status')?.textContent.includes('Policy experiment running')`, 'sandbox trial');
-            await expect(tab, `document.querySelector('.telemetry-rail.right')?.textContent.includes('+350')`,
-              'simulated torque reached the motor', 10000);
-            await expect(tab, `document.querySelector('.phase-pill')?.textContent.includes('COLLIDED')`,
-              'sandbox collision', 10000);
-            await delay(1400);
-            await click(tab, '.policy-actions button[title^="Restore the shipped"]');
-            await expect(tab, `document.querySelector('.policy-verdict-label')?.textContent.includes('4/4')`, 'restored default policy');
-            await setBroadcastLowerThird(tab, spec, 'Browser Sandbox · Shipped protections restored');
-          },
-        }));
-      await shot(cockpit({ ...rogue, tick: '74' }), spec,
-        'Verified QNX capture · 12.65 m clearance with the immutable policy', 6, 'ch2-restored');
-    });
-
-    await chapter(2, async (spec) => {
-      await shot(cockpit({ ...chaos, tick: '19', xray: '1', trace: '0' }), spec,
-        'Verified Chaos Storm · Five ECU cards above the LiDAR', 13, 'ch3-xray', (tab) => ({
-          collectGif: true,
-          choreo: async () => {
-            await delay(1200);
-            await click(tab, 'button[aria-label="Play simulation"]');
-            await expect(tab, `document.querySelector('.timeline-tick')?.textContent.trim() === 'T75'`, 'end of Chaos Storm');
-            await setBroadcastLowerThird(tab, spec, 'Verified Chaos Storm · Watchdog hold and recovery · 12.76 m clearance');
-          },
-        }));
-      await shot(cockpit({ ...chaos, tick: '7', xray: '1', traceView: 'sched', traceSource: 'fused', traceLayout: 'split' }),
-        spec, 'T1 to T75 · 7 demotions (10 → 2) · 7 replenishments (2 → 10)', 15, 'ch3-curves', (tab) => ({
-          choreo: async () => {
-            for (const tick of [21, 25, 43, 74]) {
-              await delay(2400);
-              await scrubTick(tab, tick);
-              await expect(tab, `document.querySelector('.timeline-tick')?.textContent.trim() === 'T${tick + 1}'`, `curve cursor at T${tick + 1}`);
-            }
-          },
-        }));
-    });
-
-    const forensics = cockpit({ ...chaos, tick: '75', traceSource: 'fused', traceLayout: 'full', traceView: 'copilot' });
-    await chapter(3, async (spec) => {
-      await shot(cockpit({ ...chaos, tick: '22', traceSource: 'fused', traceLayout: 'full' }),
-        spec, '50,661 Fused packets · 118,415 raw kernel events', 10, 'ch4-dissector', (tab) => ({
-          choreo: async () => {
-            await delay(1100);
-            await evaluate(tab, `(() => {
-              const input = document.querySelector('.ws-filter-input');
-              input.focus();
-              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input,
-                'err == EPERM || err == ESRCH || op contains SHM_OPEN');
-              input.dispatchEvent(new Event('input', { bubbles: true }));
-              input.blur();
-            })()`);
-            await expect(tab, `[...document.querySelectorAll('tr.ws-pkt-row')].some(row => /SHM_OPEN_HANDLE_DENY|AEGIS_SHM_HIJACK_DENIED/.test(row.textContent))`, 'filtered SHM denial');
-            await evaluate(tab, `[...document.querySelectorAll('tr.ws-pkt-row')]
-              .find(row => /SHM_OPEN_HANDLE_DENY|AEGIS_SHM_HIJACK_DENIED/.test(row.textContent)).click()`);
-            await delay(2400);
-            await evaluate(tab, `[...document.querySelectorAll('tr.ws-pkt-row')]
-              .find(row => row.textContent.includes('DCMD_AEGIS_SET_TORQUE') && row.textContent.includes('EPERM')).click()`);
-            await expect(tab, `Boolean(document.querySelector('.ws-field-row.clickable'))`, 'decoded motor command');
-            await click(tab, '.ws-field-row.clickable');
-          },
-        }));
-      await shot(forensics, spec, '34 discovered processes · #2385 · T7 demotion · #470 · T5 replenishment',
-        13, 'ch4-copilot', (tab) => ({
-          choreo: async () => {
-            await expect(tab, `[...document.querySelectorAll('.copilot-chain-item')].some(item =>
-                item.querySelector('.ws-pkt-cite')?.textContent.trim() === '#2385 · T7' &&
-                /replenishment restored prio 2 -> 10 at #470, T5/.test(item.textContent)) &&
-              document.querySelector('.discovery-stats b')?.textContent === '34'`, 'verified scheduling citations and process discovery');
-            await click(tab, '.copilot-prompt-row button:last-child');
-            await expect(tab, `document.querySelector('.copilot-answer-text')?.textContent.includes('#470, T5')`,
-              'offline scheduling answer with the replenishment citation');
-            await delay(8000);
-            await evaluate(tab, `[...document.querySelectorAll('.copilot-chain-item .ws-pkt-cite')]
-              .find(button => button.textContent.includes('#2385')).click()`);
-            await expect(tab, `document.querySelector('.ws-pkt-row.selected .col-no')?.textContent === '2385'`, 'citation jump to packet 2385');
-          },
-        }));
-      await openReady(cdp, forensics);
-      await setBroadcastLowerThird(cdp, spec, 'Import a synthetic generic .kev fixture');
-      const pointer = await showPointer(cdp, '.discovery-generic-btn');
-      await addStill(cdp, 0.9, 'ch4-generic-hover');
-      await cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...pointer });
-      await evaluate(cdp, `document.getElementById('aegis-demo-pointer').style.scale = '0.65'`);
-      await addStill(cdp, 0.3, 'ch4-generic-click');
-      await cdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...pointer });
-      await expect(cdp, `(() => {
-        const discovery = document.querySelector('.discovery-card');
-        const names = ['sensor_hub', 'nav_daemon', 'rogue_app', 'log_sink', 'watchdogd'];
-        const edges = discovery?.querySelector('.discovery-grid')?.innerText ?? '';
-        const prompts = [...document.querySelectorAll('.copilot-prompt-row button')].map(button => button.innerText);
-        return discovery?.querySelector('.verified-badge')?.textContent === 'IMPORTED TRACE' &&
-          names.every(name => edges.includes(name)) && prompts.length === 5 &&
-          ['sensor_hub', 'nav_daemon', 'rogue_app', 'log_sink'].every(name => prompts.some(prompt => prompt.includes(name)));
-      })()`, 'imported .kev topology and five trace-derived prompts', 20000);
-      await evaluate(cdp, `document.getElementById('aegis-demo-pointer')?.remove()`);
-      await setBroadcastLowerThird(cdp, spec, 'Synthetic generic .kev fixture · Imported topology and trace-derived prompts');
-      await addStill(cdp, 6.8, 'ch4-generic-imported');
-    });
-
-    await chapter(4, async (spec) => {
-      const proof = cockpit({ ...chaos, tick: '22', traceLayout: 'full', traceView: 'proof' });
-      await openReady(cdp, proof);
-      await expect(cdp, `document.querySelectorAll('.ws-proof-col').length === 3 &&
-        getComputedStyle(document.querySelector('.ws-proof-grid')).gridTemplateColumns.split(' ').length === 3`,
-        'three-column Target & Proof');
-      await setBroadcastLowerThird(cdp, spec, 'Immutable policy e98c034c · 14 verified files · Two build targets');
-      await addStill(cdp, process.env.AEGIS_DEMO_LIVE_URL ? 7 : 11, 'ch5-proof');
-      if (process.env.AEGIS_DEMO_LIVE_URL) {
-        const live = new URL('/?trace=0', process.env.AEGIS_DEMO_LIVE_URL).href;
-        await openReady(cdp, live);
-        await expect(cdp, `document.querySelector('.target-status-pill')?.textContent.includes('Live QNX 8.0')`,
-            'live QNX session (boot the guest before recording)', 20000);
-        await setBroadcastLowerThird(cdp, spec, 'Live QNX 8.0.0 guest · Continuous native C11 execution');
-        await recordSegment(cdp, 4, 'ch5-native');
-      }
-      await openReady(cdp, `${baseUrl}/codelab/index.html`);
-      await evaluate(cdp, `document.documentElement.style.zoom = '1.2'`);
-      for (const [step, command, name] of [
-        [2, './scripts/build-qnx.sh --check-aarch64', 'ch5-codelab-build'],
-        [3, 'secpol -Q', 'ch5-codelab-policy'],
-      ]) {
-        const hash = `#step-${step}`;
-        await click(cdp, `a.nav-step[href="${hash}"]`);
-        await expect(cdp, `(() => {
-          const code = document.querySelector('${hash} pre');
-          const box = code?.getBoundingClientRect();
-          return document.querySelectorAll('.nav-step').length === 6 &&
-            document.querySelector('.nav-step.active')?.hash === '${hash}' &&
-            code?.textContent.includes(${JSON.stringify(command)}) &&
-            box.top >= document.querySelector('header').getBoundingClientRect().bottom && box.bottom <= innerHeight;
-        })()`, `visible Codelab step ${step} command`);
-        await addStill(cdp, 5, name);
-      }
-      await evaluate(cdp, `document.documentElement.style.zoom = ''`);
-
-      await evaluate(cdp, `(() => {
-        document.body.innerHTML = \`
-          <main style="width:1280px;max-width:90vw;margin:0;text-align:center">
-            <div style="font:700 20px monospace;letter-spacing:.14em;color:#78efd9">QNX 8.0 · AUTOMOTIVE FAULT ISOLATION</div>
-            <h1 style="font:750 114px/1 system-ui;letter-spacing:-.07em;margin:23px 0 25px">AegisQNX</h1>
-            <p style="font:400 30px/1.5 system-ui;color:#c8d7e8;margin:0 0 52px">Follow a fault from the road to the packet.</p>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;text-align:left">
-              <div style="padding:22px 25px;border-radius:12px;border:1px solid #416a71;background:#102630">
-                <strong style="display:block;color:#78efd9;font-size:22px;margin-bottom:6px">OPEN THE COCKPIT</strong>pauljones0.github.io/aegis-qnx/
-              </div>
-              <div style="padding:22px 25px;border-radius:12px;border:1px solid #416a71;background:#102630">
-                <strong style="display:block;color:#78efd9;font-size:22px;margin-bottom:6px">BUILD THE QNX TARGET</strong>pauljones0.github.io/aegis-qnx/codelab/
-              </div>
-            </div>
-            <p style="font:500 19px system-ui;color:#aebdd0;margin:34px 0 0">Paul Jones · @pauljones0</p>
-          </main>\`;
-        document.body.style.cssText = 'margin:0;display:grid;place-items:center;height:100vh;background:radial-gradient(ellipse at 50% 40%,#1a3851,#080f1c 68%);color:#f2f7fc;font:400 22px system-ui';
-        window.scrollTo(0, 0);
-      })()`);
-      await delay(180);
-      await addStill(cdp, 6, 'ch5-end');
-    });
-
-    cdp.close();
-    cdp = null;
-    if (!chrome.killed) chrome.kill('SIGTERM');
-
-    // Write ffmpeg concat file + repeat last frame cleanly for exact duration
-    const concatLines = [];
-    for (const item of manifest) {
-      concatLines.push(`file '${item.file.replace(/'/g, "'\\''")}'`);
-      concatLines.push('option framerate 1000', `duration ${item.dur.toFixed(4)}`);
-    }
-    concatLines.push(`file '${manifest.at(-1).file.replace(/'/g, "'\\''")}'`);
-    concatLines.push('option framerate 1000');
-    const concatPath = path.join(FRAMES_DIR, 'frames.txt');
-    await fsp.writeFile(concatPath, concatLines.join('\n'), 'utf8');
-
-    const totalDurationSec = manifest.reduce((acc, m) => acc + m.dur, 0);
-    const mp4Path = path.join(ASSETS_DIR, 'aegis-qnx-demo.mp4');
-    const gifPath = path.join(ASSETS_DIR, 'aegis-qnx-demo.gif');
-
-    // Convert the full-range JPEGs to limited-range video and leave an AAC track for the optional voiceover.
-    execFileSync(
-      '/usr/bin/ffmpeg',
-      [
-        '-y',
-        '-loglevel', 'warning',
-        '-filter_threads', '2',
-        '-threads', '2',
-        '-f',
-        'concat',
-        '-safe',
-        '0',
-        '-i',
-        concatPath,
-        '-f',
-        'lavfi',
-        '-t',
-        totalDurationSec.toFixed(3),
-        '-i',
-        'anullsrc=channel_layout=stereo:sample_rate=48000',
-        '-i',
-        path.join(ASSETS_DIR, 'aegis-qnx-demo.vtt'),
-        '-map', '0:v:0',
-        '-map', '1:a:0',
-        '-map', '2:s:0',
-        '-c:s', 'mov_text',
-        '-metadata:s:s:0', 'language=eng',
-        '-disposition:s:0', '0',
-        '-vf',
-        'fps=30,scale=1920:1080:flags=lanczos:out_range=tv,format=yuv420p',
-        '-color_range',
-        'tv',
-        '-c:v',
-        'libx264',
-        '-threads', '4',
-        '-preset',
-        'medium',
-        '-crf',
-        '20',
-        '-r',
-        '30',
-        '-c:a',
-        'aac',
-        '-ar',
-        '48000',
-        '-b:a',
-        '128k',
-        '-t',
-        totalDurationSec.toFixed(3),
-        '-movflags',
-        '+faststart',
-        mp4Path,
-      ],
-      { stdio: 'pipe' },
-    );
-
-    const pixelFormat = execFileSync('/usr/bin/ffprobe', [
-      '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=pix_fmt', '-of', 'csv=p=0', mp4Path,
-    ], { encoding: 'utf8' }).trim();
-    if (pixelFormat !== 'yuv420p') throw new Error(`Expected yuv420p master, got ${pixelFormat}`);
-
-    // Build smooth 960px Chaos Storm highlight GIF
-    if (gifFrames.length > 0) {
-      const gifListPath = path.join(FRAMES_DIR, 'gif_frames.txt');
-      const gifLines = gifFrames.flatMap((f, idx) => [
-        `file '${f.replace(/'/g, "'\\''")}'`,
-        `duration ${idx === gifFrames.length - 1 ? '1.200' : '0.100'}`,
-      ]);
-      gifLines.push(`file '${gifFrames[gifFrames.length - 1].replace(/'/g, "'\\''")}'`);
-      await fsp.writeFile(gifListPath, gifLines.join('\n'), 'utf8');
-
-      execFileSync(
-        '/usr/bin/ffmpeg',
-        [
-          '-y',
-          '-f',
-          'concat',
-          '-safe',
-          '0',
-          '-i',
-          gifListPath,
-          '-vf',
-          'fps=12,scale=960:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3',
-          '-loop',
-          '0',
-          gifPath,
-        ],
-        { stdio: 'pipe' },
-      );
-    }
-
-    const mp4Stat = fs.statSync(mp4Path);
-    const gifStat = fs.statSync(gifPath);
-    console.log(
-      `[video] Built 1080p@30fps ${path.relative(ROOT, mp4Path)} (${(mp4Stat.size / 1024 / 1024).toFixed(2)} MB, ${totalDurationSec.toFixed(1)}s) & ${path.relative(ROOT, gifPath)} (${(gifStat.size / 1024).toFixed(0)} KB)`,
-    );
-  } finally {
-    if (cdp) cdp.close();
-    if (chrome && !chrome.killed) chrome.kill('SIGTERM');
-    await delay(400);
-    server.close();
-    await fsp.rm(FRAMES_DIR, { recursive: true, force: true });
-    await fsp.rm(profileDir, { recursive: true, force: true });
+    await cdp.waitFor(def.ready, `scene ${scene.name} ready`, 45000);
+  } catch (err) {
+    const state = await cdp.evaluate(`({ tick: document.querySelector('.timeline-tick')?.textContent, models: window.__aegisModelsLoaded, rows: document.querySelectorAll('tr.ws-pkt-row').length })`);
+    throw new Error(`${err.message}: ${JSON.stringify(state)}`);
   }
+  await delay(1500);
+  if (def.prepare) await cdp.evaluate(def.prepare);
+  await cdp.evaluate(STAGE_SRC);
+  const spec = {
+    subject: def.subject || '#root',
+    subjectStyle: def.subjectStyle,
+    camStart: def.camStart,
+    seamIn: scene.index > 0,
+    events: plan.events,
+  };
+  await cdp.evaluate(`window.__stageInstall(${JSON.stringify(spec)})`);
+  await cdp.evaluate(`window.__studio.setStepped(true)`);
+  const watch = def.watch || [];
+  const watchExpr = `[${watch.map((w) => `Boolean(${w.expr})`).join(',')}]`;
+  const fired = new Set();
+  const watchCues = [];
+  const t0 = Date.now();
+  for (let f = 0; f < scene.frames; f += 1) {
+    const t = f / FPS;
+    const res = await cdp.evaluate(`(() => {
+      ${f > 0 ? `window.__studio.advance(${1000 / FPS});` : ''}
+      const log = window.__stage.render(${t});
+      return { log, watch: ${watchExpr} };
+    })()`);
+    for (const line of res.log) console.warn(`\n[stage:${scene.name}] t=${t.toFixed(2)} ${line}`);
+    res.watch.forEach((on, i) => {
+      if (on && !fired.has(i)) {
+        fired.add(i);
+        watchCues.push({ kind: watch[i].kind, t: r3(scene.startSec + t), gainDb: watch[i].gainDb ?? 0, from: watch[i].id });
+        console.log(`\n[stage:${scene.name}] ${watch[i].id} on screen at ${(scene.startSec + t).toFixed(2)}s`);
+      }
+    });
+    if (opts.thumbAt !== undefined && f === opts.thumbAt) {
+      await cdp.evaluate(`(() => { const s = window.__stage; s.ov.style.display = 'none'; s.subject.style.transform = 'none'; s.subject.style.setProperty('border-radius', '0', 'important'); })()`);
+      await delay(60);
+      const { data } = await cdp.call('Page.captureScreenshot', { format: 'jpeg', quality: 95 });
+      await fsp.writeFile(path.join(RUN, 'thumb-src.jpg'), Buffer.from(data, 'base64'));
+      await cdp.evaluate(`(() => { const s = window.__stage; s.ov.style.display = ''; s.subject.style.removeProperty('border-radius'); s.applyCamera(); })()`);
+    }
+    await encoder.write(await captureJpeg(cdp, 90));
+    if (f % 30 === 0) process.stdout.write(`\r[film] ${scene.name} ${f}/${scene.frames} (${((Date.now() - t0) / Math.max(1, f)).toFixed(0)} ms/frame)   `);
+  }
+  process.stdout.write(`\r[film] ${scene.name} ${scene.frames} frames in ${((Date.now() - t0) / 1000).toFixed(1)}s                \n`);
+  await cdp.evaluate(`window.__studio.setStepped(false)`);
+  return watchCues;
+}
+
+// --------------------------------------------------------------------------------------------
+// Audio
+// --------------------------------------------------------------------------------------------
+function ff(list) {
+  return execFileSync(FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error', ...list], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+}
+
+function measure(file) {
+  const r = spawnSync(FFMPEG, ['-hide_banner', '-i', file, '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const blocks = `${r.stdout}${r.stderr}`.match(/\{[^{}]*"input_i"[^{}]*\}/g);
+  if (!blocks) throw new Error(`loudnorm measure failed for ${file}`);
+  const j = JSON.parse(blocks.at(-1));
+  return { I: Number(j.input_i), TP: Number(j.input_tp), LRA: Number(j.input_lra), thresh: Number(j.input_thresh), offset: Number(j.target_offset) };
+}
+
+function findPython() {
+  try {
+    execFileSync('python3', ['-c', 'import numpy'], { stdio: 'ignore' });
+    return ['python3'];
+  } catch {
+    const uv = [process.env.AEGIS_UV, path.join(process.env.HOME || '', '.local/share/mise/installs/uv/latest/.mise-bins/uv'), '/usr/bin/uv', '/usr/local/bin/uv']
+      .filter(Boolean).find((p) => fs.existsSync(p));
+    if (!uv) throw new Error('NumPy is required for the audio stems (install numpy or uv)');
+    return [uv, 'run', '--quiet', '--with', 'numpy', 'python3'];
+  }
+}
+
+function buildAudio(timeline, cues, total) {
+  const first = timeline[0];
+  const last = timeline.at(-1);
+  const cueSheet = {
+    duration: r3(total),
+    voice: timeline.map((b) => [r3(b.voiceStartSec), r3(b.voiceEndSec)]),
+    // Swell the bed on the cold open, on the hook's held payoff, and under the end card.
+    swells: [[0, first.voiceStartSec + 0.1, 3], [first.voiceEndSec + 0.1, first.endSec, 2], [last.voiceEndSec + 0.2, total, 4]],
+    tempo: 96,
+    cues: [...cues].sort((a, b) => a.t - b.t),
+  };
+  fs.writeFileSync(path.join(RUN, 'cues.json'), JSON.stringify(cueSheet, null, 1));
+  const py = findPython();
+  const out = execFileSync(py[0], [...py.slice(1), path.join(__dirname, 'demo-studio-audio.py'), path.join(RUN, 'cues.json'), RUN], { encoding: 'utf8' });
+  console.log(`[audio] stems ${out.trim()}`);
+
+  // Voice stem: every beat at its measured start, gently compressed and EQ'd, then normalized.
+  const inputs = [];
+  const filters = [];
+  timeline.forEach((b, i) => {
+    inputs.push('-i', b.voiceFile);
+    const ms = Math.round(b.voiceStartSec * 1000);
+    filters.push(`[${i}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=${ms}|${ms}[v${i}]`);
+  });
+  filters.push(`${timeline.map((_, i) => `[v${i}]`).join('')}amix=inputs=${timeline.length}:normalize=0:dropout_transition=0,apad,atrim=0:${total.toFixed(3)},highpass=f=75,equalizer=f=3200:t=q:w=1.1:g=2.2,equalizer=f=220:t=q:w=1:g=-1.5,acompressor=threshold=-21dB:ratio=2.6:attack=6:release=140:makeup=2[vo]`);
+  const voiceRaw = path.join(RUN, 'voice-raw.wav');
+  ff([...inputs, '-filter_complex', filters.join(';'), '-map', '[vo]', '-ar', '48000', '-ac', '2', voiceRaw]);
+  const vm = measure(voiceRaw);
+  const voiceWav = path.join(RUN, 'voice.wav');
+  ff(['-i', voiceRaw, '-af', `volume=${(-16 - vm.I).toFixed(2)}dB`, '-ar', '48000', voiceWav]);
+
+  // Music: the (already ducked) bed sits ~12 LU under the voice on average.
+  const mm = measure(path.join(RUN, 'music.wav'));
+  const musicGain = -28 - mm.I;
+  const mixRaw = path.join(RUN, 'mix-raw.wav');
+  ff([
+    '-i', voiceWav, '-i', path.join(RUN, 'music.wav'), '-i', path.join(RUN, 'sfx.wav'),
+    '-filter_complex',
+    `[1:a]volume=${musicGain.toFixed(2)}dB[m];[2:a]volume=-3dB[s];[0:a][m][s]amix=inputs=3:normalize=0:dropout_transition=0,atrim=0:${total.toFixed(3)}[mx]`,
+    '-map', '[mx]', '-ar', '48000', '-ac', '2', mixRaw,
+  ]);
+  const xm = measure(mixRaw);
+  const mix = path.join(RUN, 'mix.wav');
+  ff(['-i', mixRaw, '-af',
+    `loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=${xm.I}:measured_TP=${xm.TP}:measured_LRA=${xm.LRA}:measured_thresh=${xm.thresh}:offset=${xm.offset}:linear=true,aresample=48000`,
+    '-ar', '48000', '-ac', '2', mix]);
+  const fm = measure(mix);
+  console.log(`[audio] voice ${vm.I.toFixed(1)}→-16 LUFS · music gain ${musicGain.toFixed(1)} dB · final ${fm.I.toFixed(1)} LUFS / TP ${fm.TP.toFixed(1)} dBTP`);
+  return { mix, final: fm };
+}
+
+// --------------------------------------------------------------------------------------------
+// Main
+// --------------------------------------------------------------------------------------------
+async function main() {
+  if (!fs.existsSync(path.join(DOCS, 'index.html'))) throw new Error('Missing docs/index.html — run "npm run build:pages" first');
+  await fsp.mkdir(RUN, { recursive: true });
+  const cfg = JSON.parse(fs.readFileSync(BEATS_PATH, 'utf8'));
+  if (cfg.beats.length < 10 || cfg.beats.length > 16) throw new Error('demo-beats.json must hold 10 to 16 beats');
+  const voice = prepareVoice(cfg.beats, { root: ROOT, voiceCfg: cfg.voice });
+  const timeline = buildTimeline(cfg.beats, voice, FPS);
+  const total = timeline.at(-1).endSec;
+  const totalFrames = timeline.at(-1).endFrame;
+  console.log(`[timeline] ${timeline.length} beats · ${total.toFixed(2)}s · ${totalFrames} frames (${voice.source})`);
+  if (total < 85 || total > 130) throw new Error(`Runtime ${total.toFixed(1)}s is outside 85–130 s`);
+  if (total < 95 || total > 120) console.warn(`[timeline] warning: ${total.toFixed(1)}s is outside the 95–120 s target`);
+
+  const scenes = groupScenes(timeline);
+  const plans = scenes.map((s) => choreograph(s, scenes.length));
+  if (!ONLY_SCENE) writeDocs(cfg, timeline, voice);
+
+  const videoPath = path.join(RUN, ONLY_SCENE ? `scene-${ONLY_SCENE}.mp4` : 'video.mp4');
+  const capturedCuesPath = path.join(RUN, 'capture-cues.json');
+  let watchCues = [];
+  if (!SKIP_CAPTURE) {
+    const { server, port } = await startStaticServer(DOCS, {
+      '/__studio/endcard.html': { body: ENDCARD_HTML, type: 'text/html; charset=utf-8' },
+      '/__studio/thumbnail.html': { body: THUMB_HTML, type: 'text/html; charset=utf-8' },
+      '/__studio/thumb-src.jpg': { file: path.join(RUN, 'thumb-src.jpg'), type: 'image/jpeg' },
+    });
+    const profile = await fsp.mkdtemp(path.join(os.tmpdir(), 'aegis-studio-'));
+    const { chrome, cdp } = await launchChromium(profile);
+    try {
+      await installVirtualClock(cdp);
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const encoder = startEncoder(videoPath);
+      for (const [i, scene] of scenes.entries()) {
+        if (ONLY_SCENE && scene.name !== ONLY_SCENE) continue;
+        const opts = {};
+        if (scene.name === 'storm') opts.thumbAt = Math.round((plans[i].info.hook.stop + 0.35) * FPS);
+        watchCues.push(...(await filmScene(cdp, baseUrl, scene, plans[i], encoder, opts)));
+      }
+      await encoder.end();
+      if (!ONLY_SCENE) {
+        fs.writeFileSync(capturedCuesPath, JSON.stringify(watchCues, null, 1));
+        // Thumbnail (1280×720) rendered in the same browser from the clean hook still.
+        await cdp.call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
+        await navigate(cdp, `${baseUrl}/__studio/thumbnail.html`);
+        await delay(900);
+        const { data } = await cdp.call('Page.captureScreenshot', { format: 'png' });
+        await fsp.writeFile(path.join(RUN, 'thumb-raw.png'), Buffer.from(data, 'base64'));
+      }
+    } finally {
+      cdp.close();
+      if (!chrome.killed) chrome.kill('SIGTERM');
+      server.close();
+      await delay(300);
+      await fsp.rm(profile, { recursive: true, force: true });
+    }
+  } else {
+    if (!fs.existsSync(videoPath)) throw new Error('--skip-capture needs .run/studio/video.mp4');
+    watchCues = JSON.parse(fs.readFileSync(capturedCuesPath, 'utf8'));
+  }
+  if (ONLY_SCENE) {
+    console.log(`[film] preview → ${path.relative(ROOT, videoPath)}`);
+    return;
+  }
+
+  const frames = Number(execFileSync(FFPROBE, ['-v', 'error', '-count_packets', '-select_streams', 'v:0', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', videoPath], { encoding: 'utf8' }).trim().replace(/,$/, ''));
+  if (frames !== totalFrames) throw new Error(`Filmed ${frames} frames, timeline needs ${totalFrames}`);
+
+  // Audio: planned cues (clicks, whooshes, blips, chimes) + cues observed on screen (impact, safe stop, import).
+  const cues = [...plans.flatMap((p) => p.cues), ...watchCues];
+  const { final } = buildAudio(timeline, cues, total);
+
+  const mp4 = path.join(ASSETS, 'aegis-qnx-demo.mp4');
+  ff([
+    '-i', videoPath, '-i', path.join(RUN, 'mix.wav'), '-i', path.join(ASSETS, 'aegis-qnx-demo.vtt'),
+    '-map', '0:v:0', '-map', '1:a:0', '-map', '2:s:0',
+    // Delivery encode: high-profile H.264 with a VBV cap keeps the master small enough for Git/Devpost.
+    '-c:v', 'libx264', '-preset', 'slow', '-crf', '21', '-maxrate', '4M', '-bufsize', '8M', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
+    '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-r', String(FPS),
+    '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2',
+    '-c:s', 'mov_text', '-metadata:s:s:0', 'language=eng', '-metadata:s:s:0', 'title=English',
+    '-metadata:s:a:0', 'language=eng', '-metadata', 'title=AegisQNX — follow a fault from the road to the packet',
+    '-t', total.toFixed(3), '-movflags', '+faststart', mp4,
+  ]);
+
+  // GIF: crash-vs-save hook + the policy key flip (cursor press, ripple, camera push).
+  const hook = timeline[0];
+  const keyFlip = timeline.find((b) => b.shot === 'diff');
+  const gif = path.join(ASSETS, 'aegis-qnx-demo.gif');
+  const segA = [0.7, Math.min(hook.endSec - 0.5, 7.6)];
+  const segB = [keyFlip.startSec - 0.9, keyFlip.startSec + 2.1];
+  const gifFilter = (gfps, colors) => `[0:v]trim=${segA[0]}:${segA[1].toFixed(3)},setpts=PTS-STARTPTS[a];[0:v]trim=${segB[0].toFixed(3)}:${segB[1].toFixed(3)},setpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=1:a=0,fps=${gfps},scale=960:540:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=${colors}:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle`;
+  for (const [gfps, colors] of [[12, 128], [10, 96], [10, 64], [8, 48]]) {
+    ff(['-i', mp4, '-filter_complex', gifFilter(gfps, colors), '-loop', '0', gif]);
+    if (fs.statSync(gif).size < 7.6 * 1024 * 1024) break;
+  }
+
+  // Thumbnail: keep under 2 MB (palette-quantize if the raw PNG is heavy).
+  const thumbRaw = path.join(RUN, 'thumb-raw.png');
+  const thumb = path.join(ASSETS, 'youtube-thumbnail.png');
+  if (fs.existsSync(thumbRaw)) {
+    fs.copyFileSync(thumbRaw, thumb);
+    if (fs.statSync(thumb).size > 1.9 * 1024 * 1024) {
+      ff(['-i', thumbRaw, '-vf', 'split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a', thumb]);
+    }
+  }
+
+  const mb = (f) => (fs.statSync(f).size / 1024 / 1024).toFixed(2);
+  console.log(`[done] ${path.relative(ROOT, mp4)} ${mb(mp4)} MB · ${total.toFixed(2)}s · ${final.I.toFixed(1)} LUFS`);
+  console.log(`[done] ${path.relative(ROOT, gif)} ${mb(gif)} MB · ${path.relative(ROOT, thumb)} ${mb(thumb)} MB`);
 }
 
 main().catch((err) => {
