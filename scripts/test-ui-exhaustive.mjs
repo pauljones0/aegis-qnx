@@ -519,13 +519,13 @@ async function installDownloadHook(cdp) {
   );
 }
 
-async function openReady(cdp, url) {
+async function openReady(cdp, url, width = 1920, height = 1080) {
   await cdp.call('Page.bringToFront');
   await cdp.call('Page.navigate', { url: 'about:blank' });
   await delay(150);
   await cdp.call('Emulation.setDeviceMetricsOverride', {
-    width: 1920,
-    height: 1080,
+    width,
+    height,
     deviceScaleFactor: 1,
     mobile: false,
   });
@@ -642,11 +642,16 @@ async function assertForensicsSplitLayout(cdp) {
       processCount: Number(discovery.querySelector('.discovery-stats b')?.textContent),
       discoveryFits: fits(discovery) && fits(discovery.querySelector('#discovery-starvation')),
       causalSteps: [...grid.querySelectorAll('.copilot-chain-item')].filter(fits).length,
+      verdict: grid.querySelector('.compliance-text')?.textContent || '',
+      sporadic: [...grid.querySelectorAll('.copilot-chain-item')]
+        .find((step) => step.textContent.includes('SCHED_SPORADIC'))?.textContent || '',
       priorityDevice: [...discovery.querySelectorAll('.discovery-band')].some((band) => (band.title || band.textContent).includes('/dev/')),
     };
   })()`);
-  assert(layout.split && layout.discoveryFits && layout.causalSteps >= 4, `Forensics evidence above the fold in Split: ${JSON.stringify(layout)}`);
+  assert(layout.split && layout.discoveryFits && layout.causalSteps >= 6, `Forensics evidence above the fold in Split: ${JSON.stringify(layout)}`);
   assert(layout.processCount === 34 && !layout.priorityDevice, `Fused topology excludes device nodes from processes and bands: ${JSON.stringify(layout)}`);
+  assert(layout.verdict.includes(', 7 SCHED_SPORADIC demotion(s), 7 SCHED_SPORADIC replenishment(s),'), layout.verdict);
+  assert(/demoted aegis-infotainment.*#2385, T7.*replenishment restored prio 2 -> 10 at #470, T5/.test(layout.sporadic), layout.sporadic);
 }
 
 async function captureChampionshipScreens(cdp, baseUrl) {
@@ -664,14 +669,25 @@ async function captureChampionshipScreens(cdp, baseUrl) {
   await assertCockpitLayout(cdp, 'Dark capture', 13);
   await capture('01-cockpit-1080p-dark.png');
 
-  await openReady(cdp, `${scenario}&theme=light`);
-  await setViewport(cdp, 1280, 800);
+  await openReady(cdp, `${scenario}&theme=light`, 1280, 800);
   await assertCockpitLayout(cdp, 'Light capture', 3);
+  const cliWidth = await evalJs(cdp, `document.querySelector('.ws-cli-form').getBoundingClientRect().width`);
+  assert(cliWidth > 400, `Expected a >400px Light-mode CLI, got ${cliWidth}px`);
   await capture('02-cockpit-1280x800-light.png');
 
   await openReady(cdp, `${scenario}&xray=1`);
   await tab('Scheduler');
   await waitUntil(cdp, `Boolean(document.querySelector('.ws-sched-svg'))`, 'Scheduler rendered');
+  const axes = await evalJs(cdp, `[...document.querySelectorAll('.ws-chart-frame')].map((chart) => ({
+    labels: [...chart.querySelectorAll('.ws-chart-xaxis span')].map((tick) => tick.textContent),
+    size: parseFloat(getComputedStyle(chart.querySelector('.ws-chart-xaxis')).fontSize),
+    gridlines: chart.querySelectorAll('.curve-time-gridline').length,
+  }))`);
+  assert(axes.length === 2, `Expected both EV charts, got ${axes.length}`);
+  for (const axis of axes) {
+    assert(axis.labels.join(' ') === 'T1 T15 T30 T45 T60 T75', `Incorrect chart ticks: ${axis.labels}`);
+    assert(axis.size >= 11 && axis.size <= 11.5 && axis.gridlines === axis.labels.length, JSON.stringify(axis));
+  }
   await capture('03-scheduler-xray.png');
 
   await openReady(cdp, scenario);

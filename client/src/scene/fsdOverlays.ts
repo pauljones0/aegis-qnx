@@ -29,14 +29,13 @@ const BASIC_VERT = `
   }
 `;
 
-const LIGHT_LIDAR = [
-  new THREE.Color(0x086975), // Distant returns
-  new THREE.Color(0x087459), // Ground
-  new THREE.Color(0x075163), // Shoulders
-  new THREE.Color(0x9c4007), // Close obstacles
-  new THREE.Color(0x08746b), // Distant obstacles
-  new THREE.Color(0xa72c21), // Frozen fault returns
-];
+const LIGHT_LIDAR = {
+  corridor: new THREE.Color().setHex(0x0369a1, THREE.SRGBColorSpace),
+  guardrail: new THREE.Color().setHex(0x0f766e, THREE.SRGBColorSpace),
+  obstacle: new THREE.Color().setHex(0xea580c, THREE.SRGBColorSpace),
+  peripheral: new THREE.Color().setHex(0xd97706, THREE.SRGBColorSpace),
+  frozen: new THREE.Color().setHex(0xa72c21, THREE.SRGBColorSpace),
+};
 
 function buildCornerBracketGeometry(): THREE.BufferGeometry {
   const pts: number[] = [];
@@ -751,7 +750,7 @@ export class FsdOverlays {
     this.theme = theme;
     this.corridorMat.uniforms.uLight.value = theme === 'light' ? 1 : 0;
     if (this.lidarCloudMat) {
-      this.lidarCloudMat.size = theme === 'light' ? 0.29 : 0.18;
+      this.lidarCloudMat.size = theme === 'light' ? 0.38 : 0.18;
       this.lidarCloudMat.fog = theme !== 'light';
       this.lidarCloudMat.toneMapped = theme !== 'light';
       this.lidarCloudMat.needsUpdate = true;
@@ -928,7 +927,7 @@ export class FsdOverlays {
       // Freeze point positions on SIGKILL while pulsing crimson-amber alert hue
       this.lidarCloudMat.opacity = (isLight ? 0.62 : 0.45) + 0.3 * Math.abs(Math.sin(nowSec * 6.0));
       for (let i = 0; i < LIDAR_POINT_COUNT; i += 1) {
-        if (isLight) LIGHT_LIDAR[5].toArray(colArr, i * 3);
+        if (isLight) LIGHT_LIDAR.frozen.toArray(colArr, i * 3);
         else {
           colArr[i * 3] = 0.94;
           colArr[i * 3 + 1] = 0.28;
@@ -1019,8 +1018,14 @@ export class FsdOverlays {
         posArr[ptIdx * 3 + 2] = hz;
 
         if (isLight) {
-          const hue = !lidarAlive ? 5 : hitKind === 3 && bestT >= 18 ? 4 : hitKind;
-          LIGHT_LIDAR[hue].toArray(colArr, ptIdx * 3);
+          // Separate the lower rings at the shoulder from the upper guardrail returns.
+          const peripheral = Math.abs(hx) > 3.9 && (hitKind !== 2 || ring >= 3);
+          let color = LIGHT_LIDAR.corridor;
+          if (!lidarAlive) color = LIGHT_LIDAR.frozen;
+          else if (hitKind === 3) color = LIGHT_LIDAR.obstacle;
+          else if (peripheral) color = LIGHT_LIDAR.peripheral;
+          else if (hitKind === 2) color = LIGHT_LIDAR.guardrail;
+          color.toArray(colArr, ptIdx * 3);
         } else if (!lidarAlive) {
           colArr[ptIdx * 3] = 0.94;
           colArr[ptIdx * 3 + 1] = 0.28;

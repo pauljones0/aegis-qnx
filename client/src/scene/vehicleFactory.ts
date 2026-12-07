@@ -160,7 +160,10 @@ function buildWheelSpinners(group: THREE.Group, isQnx: boolean, caliperMat: THRE
   const fenderMat = new THREE.MeshPhysicalMaterial({
     color: isQnx ? 0xa9b3c0 : 0x9ba8b7, metalness: 0.47, roughness: 0.31, clearcoat: 0.6, side: THREE.DoubleSide,
   });
-  const lipMat = new THREE.MeshStandardMaterial({ color: 0x2f3a46, metalness: 0.53, roughness: 0.34, side: THREE.DoubleSide });
+  const lipMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0b1018, metalness: 0.26, roughness: 0.25,
+    clearcoat: 0.9, clearcoatRoughness: 0.18, side: THREE.DoubleSide,
+  });
 
   const rimGeo = buildAlloyFace();
   const rotorGeo = buildDrilledRotor();
@@ -186,8 +189,8 @@ function buildWheelSpinners(group: THREE.Group, isQnx: boolean, caliperMat: THRE
   const caliperGeo = new THREE.ExtrudeGeometry(caliperShape, {
     depth: 0.032, bevelSize: 0.008, bevelThickness: 0.007, bevelSegments: 2,
   });
-  const archGeo = buildFender([[0.378, 1.094], [0.391, 1.114], [0.431, 1.082], [0.477, 0.984]]);
-  const lipGeo = buildFender([[0.354, 1.065], [0.374, 1.105], [0.391, 1.114]]);
+  const archGeo = buildFender([[0.406, 1.107], [0.436, 1.073], [0.477, 0.984]]);
+  const lipGeo = buildFender([[0.354, 1.065], [0.367, 1.096], [0.386, 1.115], [0.406, 1.107]]);
   const spinners: THREE.Object3D[] = [];
 
   for (const [side, z] of EGO_WHEEL_CENTERS) {
@@ -223,6 +226,27 @@ function buildWheelSpinners(group: THREE.Group, isQnx: boolean, caliperMat: THRE
     spinners.push(pivot);
   }
   return spinners;
+}
+
+function addRockerTrim(group: THREE.Group): void {
+  const profile = new THREE.Shape();
+  profile.moveTo(-1.02, 0.245);
+  profile.lineTo(1.06, 0.245);
+  profile.lineTo(1.01, 0.272);
+  profile.lineTo(-0.94, 0.269);
+  profile.closePath();
+  const geometry = new THREE.ExtrudeGeometry(profile, {
+    depth: 0.009, bevelSize: 0.003, bevelThickness: 0.003, bevelSegments: 2,
+  });
+  const material = new THREE.MeshStandardMaterial({ color: 0x99a9bc, metalness: 0.78, roughness: 0.31 });
+  for (const side of [-1, 1]) {
+    const strip = new THREE.Mesh(geometry, material);
+    strip.rotation.y = side * Math.PI / 2;
+    strip.scale.x = -side;
+    strip.position.x = side * 1.03;
+    strip.userData.ignorePick = true;
+    group.add(strip);
+  }
 }
 
 export interface HazardVehicleRig {
@@ -308,10 +332,15 @@ export async function buildEgoGlbRig(
   const { root: modelRoot, materials: modelMaterials } = await instantiateHeroVehicleMesh('ego', {
     tintHex: isQnx ? 0xd6dde6 : 0xc4ccd8,
     clearcoat: isQnx ? 0.76 : 0.68,
-    clearcoatRoughness: 0.18,
+    clearcoatRoughness: 0.21,
     envMapIntensity: isQnx ? 0.92 : 0.88,
   });
+  for (const paint of modelMaterials) {
+    paint.roughness = 0.49;
+    paint.normalScale.setScalar(0.028);
+  }
   group.add(modelRoot);
+  addRockerTrim(group);
 
   // Subtle crimson LED brake lightbar + CHMSL flush with rear beltline & top rear glass
   const taillightMat = new THREE.MeshStandardMaterial({

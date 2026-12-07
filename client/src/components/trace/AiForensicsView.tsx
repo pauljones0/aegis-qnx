@@ -183,39 +183,41 @@ export function AiForensicsView({
             ))}
           </div>
 
-          <form
-            className="copilot-ask-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleAsk();
-            }}
-          >
-            <Search size={13} className="ws-filter-icon" />
-            <input
-              type="text"
-              className="ws-filter-input mono"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Ask about trace root cause or translate English to Wireshark filter…"
-              aria-label="Ask AI Kernel Forensics Copilot"
-            />
-            <button type="submit" className="ws-inject-btn" disabled={busy}>
-              <span>{busy ? 'Analyzing…' : 'Diagnose'}</span>
-            </button>
-          </form>
-
-          <div className="copilot-nl-preview">
-            <span className="mono muted-caption">Compiled Filter ({liveNl.matchedCount} matches):</span>
-            <code className="copilot-filter-code mono">{liveNl.filter || '(all packets)'}</code>
-            <button
-              type="button"
-              className="pill-btn subtle"
-              onClick={() => onApplyFilter(liveNl.filter)}
-              title="Apply translated Wireshark display filter & jump to Packet Dissector"
+          <div className="copilot-query-controls">
+            <form
+              className="copilot-ask-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleAsk();
+              }}
             >
-              <Filter size={11} />
-              <span>Apply to Dissector</span>
-            </button>
+              <Search size={13} className="ws-filter-icon" />
+              <input
+                type="text"
+                className="ws-filter-input mono"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                placeholder="Ask about trace root cause or translate English to Wireshark filter…"
+                aria-label="Ask AI Kernel Forensics Copilot"
+              />
+              <button type="submit" className="ws-inject-btn" disabled={busy}>
+                <span>{busy ? 'Analyzing…' : 'Diagnose'}</span>
+              </button>
+            </form>
+
+            <div className="copilot-nl-preview">
+              <span className="mono muted-caption">Compiled Filter ({liveNl.matchedCount} matches):</span>
+              <code className="copilot-filter-code mono">{liveNl.filter || '(all packets)'}</code>
+              <button
+                type="button"
+                className="pill-btn subtle"
+                onClick={() => onApplyFilter(liveNl.filter)}
+                title="Apply translated Wireshark display filter & jump to Packet Dissector"
+              >
+                <Filter size={11} />
+                <span>Apply to Dissector</span>
+              </button>
+            </div>
           </div>
 
           {nlResult && (

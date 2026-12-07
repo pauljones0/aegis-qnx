@@ -8,6 +8,8 @@ const REFLECTOR_COUNT = 18;
 const REFLECTOR_PITCH = 9;
 const GANTRY_COUNT = 4;
 const GANTRY_PITCH = 58;
+const ROAD_LENGTH = 380;
+const ROAD_CENTER_Z = 150;
 
 function createDistanceTickMesh(label: string): { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial } {
   const canvas = document.createElement('canvas');
@@ -50,6 +52,7 @@ export class HighwayWorld {
   private readonly asphalt: AsphaltTexturePair;
   private readonly roadMat: THREE.MeshStandardMaterial;
   private readonly apronMat: THREE.MeshStandardMaterial;
+  private readonly shoulderMat: THREE.MeshStandardMaterial;
   private readonly edgeLineMat: THREE.MeshBasicMaterial;
   private readonly dashMat: THREE.MeshBasicMaterial;
   private readonly skyMat: THREE.ShaderMaterial;
@@ -67,10 +70,10 @@ export class HighwayWorld {
   constructor(scene: THREE.Scene, maxAnisotropy = 4) {
     this.scene = scene;
     this.scene.background = new THREE.Color();
-    this.scene.fog = new THREE.FogExp2(0x607d8d, 0.010);
+    this.scene.fog = new THREE.Fog(0x112540, 145, 360);
 
     // Architectural studio gradient dome
-    const skyGeo = new THREE.SphereGeometry(190, 40, 24);
+    const skyGeo = new THREE.SphereGeometry(365, 40, 24);
     this.skyMat = new THREE.ShaderMaterial({
       uniforms: {
         uHorizon: { value: new THREE.Color() },
@@ -92,10 +95,8 @@ export class HighwayWorld {
         void main() {
           vec3 dir = normalize(vWorldDir);
           float h = max(0.0, dir.y);
-          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.15, h));
-          col = mix(col, uZenith, smoothstep(0.08, 0.37, h));
-          float mist = exp(-abs(dir.y) * 15.0) * (0.7 + dir.z * 0.3);
-          col = mix(col, uHorizon * 1.16, mist * 0.36);
+          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.075, h));
+          col = mix(col, uZenith, smoothstep(0.05, 0.25, h));
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
         }
@@ -107,6 +108,9 @@ export class HighwayWorld {
 
     // Fine asphalt texture over a broad, softly reflective road surface.
     this.asphalt = createAsphaltTextures(maxAnisotropy);
+    for (const texture of [this.asphalt.map, this.asphalt.lightMap, this.asphalt.roughnessMap]) {
+      texture.repeat.y = 67;
+    }
     this.roadMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.asphalt.map,
@@ -115,21 +119,30 @@ export class HighwayWorld {
       metalness: 0.08,
       envMapIntensity: 0.55,
     });
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(12.6, 218), this.roadMat);
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(11.7, ROAD_LENGTH), this.roadMat);
     road.rotation.x = -Math.PI / 2;
-    road.position.set(0, 0, 72);
+    road.position.set(0, 0, ROAD_CENTER_Z);
     this.scene.add(road);
 
-    // Seamless broad neutral studio floor plane
+    // Paved shoulders transition from the road edge to the architectural apron.
+    this.shoulderMat = new THREE.MeshStandardMaterial({ roughness: 0.88, envMapIntensity: 0.32 });
+    const shoulderGeo = new THREE.PlaneGeometry(1.4, ROAD_LENGTH);
+    for (const side of [-1, 1]) {
+      const shoulder = new THREE.Mesh(shoulderGeo, this.shoulderMat);
+      shoulder.rotation.x = -Math.PI / 2;
+      shoulder.position.set(side * 6.55, -0.005, ROAD_CENTER_Z);
+      this.scene.add(shoulder);
+    }
+
     this.apronMat = new THREE.MeshStandardMaterial({
       color: 0x101319,
       roughness: 0.96,
       metalness: 0.02,
       envMapIntensity: 0.4,
     });
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(240, 245), this.apronMat);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(720, 720), this.apronMat);
     ground.rotation.x = -Math.PI / 2;
-    ground.position.set(0, -0.02, 72);
+    ground.position.set(0, -0.02, ROAD_CENTER_Z);
     this.scene.add(ground);
 
     // Crisp restrained outer boundary lines
@@ -139,9 +152,9 @@ export class HighwayWorld {
       opacity: 0.82,
     });
     for (const lx of [-5.85, 5.85]) {
-      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.13, 190), this.edgeLineMat);
+      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.13, ROAD_LENGTH), this.edgeLineMat);
       line.rotation.x = -Math.PI / 2;
-      line.position.set(lx, 0.008, 70);
+      line.position.set(lx, 0.008, ROAD_CENTER_Z);
       this.scene.add(line);
     }
 
@@ -184,11 +197,11 @@ export class HighwayWorld {
 
     const gridVertices: number[] = [];
     for (const side of [-1, 1]) {
-      for (const x of [9, 15, 24, 36, 54]) {
-        gridVertices.push(side * x, -0.01, 30, side * x, -0.01, 166);
+      for (const x of [7.25, 11, 17, 25, 37, 53, 75, 100]) {
+        gridVertices.push(side * x, -0.01, -20, side * x, -0.01, 230);
       }
-      for (let z = 34; z < 168; z += 10) {
-        gridVertices.push(side * 8, -0.01, z, side * 60, -0.01, z);
+      for (let z = -20; z <= 230; z += z < 100 ? 10 : 25) {
+        gridVertices.push(side * 7.25, -0.01, z, side * 100, -0.01, z);
       }
     }
     const grid = new THREE.BufferGeometry();
@@ -200,25 +213,26 @@ export class HighwayWorld {
 
   setTheme(theme: StudioTheme): void {
     const light = theme === 'light';
-    const horizon = light ? 0xdbe8ef : 0x6d8b9d;
+    const horizon = light ? 0xdbe8ef : 0x1d4b82;
     this.skyMat.uniforms.uHorizon.value.setHex(horizon);
-    this.skyMat.uniforms.uMid.value.setHex(light ? 0xa9c6dd : 0x2b4167);
-    this.skyMat.uniforms.uZenith.value.setHex(light ? 0x739cc5 : 0x21294e);
+    this.skyMat.uniforms.uMid.value.setHex(light ? 0xa9c6dd : 0x12335c);
+    this.skyMat.uniforms.uZenith.value.setHex(light ? 0x739cc5 : 0x071730);
     (this.scene.background as THREE.Color).setHex(horizon);
-    const fog = this.scene.fog as THREE.FogExp2;
-    fog.color.setHex(horizon);
-    fog.density = light ? 0.0085 : 0.010;
+    const fog = this.scene.fog as THREE.Fog;
+    fog.color.setHex(light ? horizon : 0x112540);
+    fog.near = light ? 135 : 145;
     this.roadMat.map = light ? this.asphalt.lightMap : this.asphalt.map;
     this.roadMat.color.setHex(light ? 0xb7c5d2 : 0xc2cbd5);
-    this.apronMat.color.setHex(light ? 0xb6c8d8 : 0x3d4d62);
+    this.apronMat.color.setHex(light ? 0xb6c8d8 : 0x1c2d45);
+    this.shoulderMat.color.setHex(light ? 0x8294a7 : 0x243652);
     this.edgeLineMat.color.setHex(light ? 0xffffff : 0x9eaebc);
     this.edgeLineMat.opacity = light ? 0.98 : 0.82;
     this.dashMat.color.setHex(light ? 0xffffff : 0xc5cdd7);
     this.dashMat.opacity = light ? 0.98 : 0.8;
-    this.structureMat.color.setHex(light ? 0x8a9bab : 0x50677c);
+    this.structureMat.color.setHex(light ? 0x586e82 : 0x6d89a5);
     this.reflectorMat.color.setHex(light ? 0x24566a : 0x9ac6ca);
-    this.gridMat.color.setHex(light ? 0x627e97 : 0x839fb9);
-    this.gridMat.opacity = light ? 0.29 : 0.36;
+    this.gridMat.color.setHex(light ? 0x627e97 : 0x6384a8);
+    this.gridMat.opacity = light ? 0.25 : 0.28;
     for (const tm of this.tickMats) tm.opacity = light ? 0.96 : 0.58;
   }
 

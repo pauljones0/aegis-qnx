@@ -3258,9 +3258,10 @@ body,
 .stage-narrative-strip.tone-crit .sns-dot { background: var(--accent-coral); }
 
 .ws-chart-frame {
-  display: flex;
-  align-items: stretch;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 1px 6px;
 }
 
 .ws-chart-yaxis {
@@ -3289,12 +3290,32 @@ body,
   border-top: 1px solid var(--ink-secondary);
 }
 
+.ws-chart-xaxis {
+  grid-column: 2;
+  position: relative;
+  min-height: 14px;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  line-height: 14px;
+}
+
+.ws-chart-xaxis > span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.ws-chart-xaxis > span:first-child { transform: none; }
+.ws-chart-xaxis > span:last-child:not(:first-child) { transform: translateX(-100%); }
+
 .curve-gridline {
   stroke: var(--ink-secondary);
   stroke-opacity: 0.38;
 }
 
+.curve-time-gridline { stroke-opacity: 0.22; }
+
 [data-theme='dark'] .ws-chart-yaxis,
+[data-theme='dark'] .ws-chart-xaxis,
 [data-theme='dark'] .ws-charts-pair .chart-legend-row {
   color: #cbd5e1;
 }
@@ -4311,6 +4332,13 @@ body,
   font-size: 12px;
   gap: 7px 17px;
 }
+
+.ws-sched-shell .card-head-row .muted-caption {
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+}
+
+[data-theme='dark'] .ws-sched-shell .card-head-row .muted-caption { color: #94a3b8; }
 
 @media (max-width: 1120px) {
   .ws-sched-shell .ws-charts-pair { grid-template-columns: 1fr; }
@@ -5442,7 +5470,7 @@ body,
 
 @media (min-width: 1500px) {
   .layout-split .ws-copilot-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
     gap: 12px;
     padding: 8px 12px 12px;
   }
@@ -5451,11 +5479,23 @@ body,
 
   .layout-split .ws-copilot-col > .evidence-card { padding: 9px 11px; }
 
-  .layout-split .copilot-nl-preview {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) max-content;
-    gap: 4px 8px;
+  .layout-split .ws-copilot-col .copilot-prompt-row {
+    margin-top: 5px;
   }
+
+  .layout-split .ws-copilot-grid .copilot-prompt-row .ws-qchip { min-height: 24px; }
+
+  .layout-split .copilot-query-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 4px 9px;
+    margin-top: 5px;
+  }
+
+  .layout-split .copilot-query-controls .copilot-ask-form { margin-top: 0; }
+
+  .layout-split .copilot-nl-preview { display: contents; }
 
   .layout-split .copilot-filter-code {
     grid-column: 1 / -1;
@@ -5463,21 +5503,21 @@ body,
     overflow-wrap: anywhere;
   }
 
-  .layout-split .copilot-timeline-card .card-head-row { margin-bottom: 4px; }
+  .layout-split .copilot-timeline-card .card-head-row { margin-bottom: 3px; }
 
   .layout-split .copilot-chain-list {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 5px;
-    margin-top: 4px;
+    margin-top: 3px;
   }
 
-  .layout-split .copilot-chain-item { padding: 5px 8px; }
+  .layout-split .copilot-chain-item { padding: 3px 7px; }
 
   .layout-split .copilot-chain-top {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr);
-    column-gap: 8px;
+    gap: 0 8px;
   }
 
   .layout-split .copilot-chain-top .ws-pkt-cite { justify-self: start; }
@@ -5485,18 +5525,19 @@ body,
   .layout-split .copilot-chain-title {
     grid-column: 2;
     grid-row: 1 / span 2;
-    line-height: 1.24;
+    line-height: 1.2;
   }
 
   .layout-split .copilot-chain-top .muted-caption {
     grid-column: 1;
     grid-row: 2;
+    line-height: 1.15;
   }
 
   .layout-split .copilot-chain-detail {
-    margin-top: 3px;
+    margin-top: 2px;
     font-size: 12px;
-    line-height: 1.36;
+    line-height: 1.25;
   }
 
   .layout-split .discovery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -5505,6 +5546,8 @@ body,
     white-space: normal;
     overflow-wrap: anywhere;
   }
+
+  .layout-split .discovery-line .muted-caption { white-space: nowrap; }
 
   .layout-split .discovery-edge { grid-template-columns: minmax(0, 2.4fr) minmax(28px, 1fr) 6ch; }
 

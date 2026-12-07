@@ -56,7 +56,7 @@ export const CAMERA_PRESETS: Record<
 
 export class FsdLaneWorld {
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(42, 1, 0.2, 220);
+  readonly camera = new THREE.PerspectiveCamera(42, 1, 0.2, 430);
   readonly readyPromise: Promise<void>;
 
   private readonly isQnx: boolean;
