@@ -539,14 +539,14 @@ export function CryptographicProofView({
                         title={bwNote ?? undefined}
                       >
                         {row.brakeWrite}
-                        {bwNote && <Info size={10} className="ability-info-icon" />}
+                        {bwNote && <Info size={12} className="ability-info-icon" />}
                       </td>
                       <td
                         className={`mono ${row.motorWrite.includes('N') ? 'ok-text' : 'err-text'} ${mwNote ? 'ability-annotated' : ''}`}
                         title={mwNote ?? undefined}
                       >
                         {row.motorWrite}
-                        {mwNote && <Info size={10} className="ability-info-icon" />}
+                        {mwNote && <Info size={12} className="ability-info-icon" />}
                         {row.name === 'aegis-brake' && mwNote && <span className="ability-interlock-tag mono">TORQUE_CUT</span>}
                       </td>
                       <td className={`mono ${row.lidarRead.includes('N') ? 'ok-text' : 'muted-caption'}`}>
@@ -581,10 +581,12 @@ export function CryptographicProofView({
             </details>
           </div>
         )}
+      </div>
 
+      <div className="ws-proof-col ws-proof-audit">
         <div className="evidence-card">
           <div className="card-head-row">
-            <div className="card-kicker">System Logger Audit Tail (slog2info)</div>
+            <div className="card-kicker">System Logger Audit Tail · SLOG2INFO</div>
             <span className="mono muted-caption">{slogLines.length} lines · wrapped</span>
           </div>
           {slogLines.length === 0 ? (

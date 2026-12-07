@@ -32,6 +32,7 @@ export interface TraceForensicsReport {
   schemaVersion: string;
   confidence: string;
   isGenericTrace?: boolean;
+  quickPrompts?: Array<{ label: string; filter: string; packetNo: number; detail: string }>;
   sourceLabel: string;
   verdict: string;
   counts: {
@@ -76,6 +77,7 @@ export function analyzeQnxTrace(
 export function compileNaturalLanguageToFilter(
   query: string,
   packets?: Array<Record<string, unknown>>,
+  report?: TraceForensicsReport,
 ): NlFilterTranslation;
 
 export function answerDeterministicQuestion(
@@ -127,6 +129,8 @@ export interface DiscoveredSignalBurst {
 export interface DiscoveredStarvation {
   name: string;
   samples: number;
+  readyPacketNo: number;
+  runningPacketNo: number;
   maxReadyWaitUs: number;
   p95ReadyWaitUs: number;
   avgReadyWaitUs: number;
@@ -143,6 +147,8 @@ export interface TraceTopologyDiscovery {
   edgeCount: number;
   hotEdges: DiscoveredEdge[];
   priorityBands: Array<{ prio: number; processes: string[]; events: number }>;
+  unrecordedPriorityCount: number;
+  fastModePriorityCount: number;
   signalBursts: DiscoveredSignalBurst[];
   faultCounts: Record<string, number>;
   starvation: DiscoveredStarvation[];

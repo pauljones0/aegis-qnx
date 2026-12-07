@@ -86,7 +86,7 @@ export function SchedulerTimelineView({
 
   // Plot-only SVG (labels are crisp HTML in a fixed gutter) stretched with preserveAspectRatio="none"
   const schedW = 1000;
-  const rowStep = 24;
+  const rowStep = 27;
   const barH = 16;
   const schedH = TRACKS.length * rowStep;
   const plotLeft = 0;

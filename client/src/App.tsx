@@ -797,7 +797,16 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Docked Split Cockpit Body */}
+      {tourStep !== null && (
+        <JudgeTour
+          step={tourStep}
+          onPrev={() => applyTourStep(Math.max(0, tourStep - 1))}
+          onNext={() => applyTourStep(Math.min(JUDGE_TOUR_STEPS.length - 1, tourStep + 1))}
+          onJump={applyTourStep}
+          onExit={exitTour}
+        />
+      )}
+
       <div className="cockpit-body" ref={cockpitRef}>
         <main className="split-stage" style={stageStyle}>
           <SplitFsdCanvas
@@ -938,16 +947,6 @@ export function App() {
           }}
         />
       </div>
-
-      {tourStep !== null && (
-        <JudgeTour
-          step={tourStep}
-          onPrev={() => applyTourStep(Math.max(0, tourStep - 1))}
-          onNext={() => applyTourStep(Math.min(JUDGE_TOUR_STEPS.length - 1, tourStep + 1))}
-          onJump={applyTourStep}
-          onExit={exitTour}
-        />
-      )}
     </div>
   );
 }

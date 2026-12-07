@@ -8,6 +8,7 @@ export interface EgoVehicleRig {
   modelMaterials: THREE.MeshPhysicalMaterial[];
   taillightMat: THREE.MeshStandardMaterial;
   chmslMat: THREE.MeshStandardMaterial;
+  caliperMat: THREE.MeshStandardMaterial;
   brakePoolMat: THREE.MeshBasicMaterial;
   motorGlowMat: THREE.MeshBasicMaterial;
   headlightBeamMat: THREE.ShaderMaterial | null;
@@ -65,7 +66,7 @@ function createRimTexture(accent: string): THREE.CanvasTexture {
     ctx.beginPath();
     ctx.arc(c, c, 92, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#1b1f26';
+    ctx.globalCompositeOperation = 'destination-out';
     for (let i = 0; i < 5; i += 1) {
       const a0 = (i / 5) * Math.PI * 2 + 0.28;
       const a1 = a0 + 0.62;
@@ -76,6 +77,7 @@ function createRimTexture(accent: string): THREE.CanvasTexture {
       ctx.arc(c, c, 34, a1, a0, true);
       ctx.fill();
     }
+    ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = accent;
     ctx.beginPath();
     ctx.arc(c, c, 16, 0, Math.PI * 2);
@@ -133,7 +135,7 @@ function createFlareTexture(r: number, g: number, b: number): THREE.CanvasTextur
   return tex;
 }
 
-function buildWheelSpinners(group: THREE.Group, accent: string): THREE.Object3D[] {
+function buildWheelSpinners(group: THREE.Group, accent: string, caliperMat: THREE.MeshStandardMaterial): THREE.Object3D[] {
   const rimTex = createRimTexture(accent);
   const treadTex = createTreadTexture();
   const rimMat = new THREE.MeshStandardMaterial({
@@ -150,6 +152,15 @@ function buildWheelSpinners(group: THREE.Group, accent: string): THREE.Object3D[
   const rimGeo = new THREE.CircleGeometry(EGO_WHEEL_RADIUS_M, 40);
   const treadGeo = new THREE.CylinderGeometry(EGO_WHEEL_RADIUS_M + 0.004, EGO_WHEEL_RADIUS_M + 0.004, 0.27, 40, 1, true);
   treadGeo.rotateZ(Math.PI / 2); // axle along X
+  const rotorGeo = new THREE.CircleGeometry(0.238, 36);
+  const rotorMat = new THREE.MeshStandardMaterial({ color: 0x535a62, metalness: 0.65, roughness: 0.46 });
+  const caliperGeo = new THREE.BoxGeometry(0.026, 0.119, 0.092);
+  const archMat = new THREE.MeshStandardMaterial({ color: 0x343e4c, metalness: 0.44, roughness: 0.38 });
+  const archPath = new THREE.CatmullRomCurve3(Array.from({ length: 15 }, (_, i) => {
+    const angle = 0.23 + (Math.PI - 0.46) * i / 14;
+    return new THREE.Vector3(0.985 - Math.sin(angle) * 0.044, 0.372 * Math.sin(angle), 0.377 * Math.cos(angle));
+  }));
+  const archGeo = new THREE.TubeGeometry(archPath, 22, 0.014, 6, false);
   const spinners: THREE.Object3D[] = [];
   for (const [sx, zc] of EGO_WHEEL_CENTERS) {
     // Outer rim disc faces outward (+/-X); spins about the X axle via the parent pivot
@@ -162,8 +173,22 @@ function buildWheelSpinners(group: THREE.Group, accent: string): THREE.Object3D[
     const tread = new THREE.Mesh(treadGeo, treadMat);
     tread.position.x = sx * 0.855;
     tread.userData.ignorePick = true;
-    pivot.add(rim, tread);
-    group.add(pivot);
+    const rotor = new THREE.Mesh(rotorGeo, rotorMat);
+    rotor.rotation.y = rim.rotation.y;
+    rotor.position.x = sx * 1.004;
+    rotor.userData.ignorePick = true;
+    pivot.add(tread, rotor, rim);
+
+    const caliper = new THREE.Mesh(caliperGeo, caliperMat);
+    caliper.rotation.x = -0.42;
+    caliper.position.set(sx * 1.005, EGO_WHEEL_RADIUS_M + 0.104, zc + 0.157);
+    caliper.scale.x = 0.55;
+    caliper.userData.ignorePick = true;
+    const arch = new THREE.Mesh(archGeo, archMat);
+    arch.position.set(0, EGO_WHEEL_RADIUS_M, zc);
+    arch.scale.x = sx;
+    arch.userData.ignorePick = true;
+    group.add(pivot, caliper, arch);
     spinners.push(pivot);
   }
   return spinners;
@@ -251,8 +276,8 @@ export async function buildEgoGlbRig(
 
   const { root: modelRoot, materials: modelMaterials } = await instantiateHeroVehicleMesh('ego', {
     tintHex: isQnx ? 0xd6dde6 : 0xc4ccd8,
-    clearcoat: isQnx ? 0.55 : 0.50,
-    clearcoatRoughness: 0.24,
+    clearcoat: isQnx ? 0.76 : 0.68,
+    clearcoatRoughness: 0.18,
     envMapIntensity: isQnx ? 0.92 : 0.88,
   });
   group.add(modelRoot);
@@ -324,7 +349,10 @@ export async function buildEgoGlbRig(
   beamMesh.userData.ignorePick = true;
   group.add(beamMesh);
 
-  const wheelSpinners = buildWheelSpinners(group, isQnx ? '#14b8a6' : '#60a5fa');
+  const caliperMat = new THREE.MeshStandardMaterial({
+    color: 0xae3a23, emissive: 0xff4c18, emissiveIntensity: 0.08, metalness: 0.28, roughness: 0.34,
+  });
+  const wheelSpinners = buildWheelSpinners(group, isQnx ? '#14b8a6' : '#60a5fa', caliperMat);
 
   // Emissive AEB flare sprites: two corner lamps + CHMSL (scaled & strobed at 100% AEB)
   const brakeFlareMat = new THREE.SpriteMaterial({
@@ -408,6 +436,7 @@ export async function buildEgoGlbRig(
     modelMaterials,
     taillightMat,
     chmslMat,
+    caliperMat,
     brakePoolMat,
     motorGlowMat,
     headlightBeamMat,

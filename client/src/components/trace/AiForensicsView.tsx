@@ -72,7 +72,7 @@ export function AiForensicsView({
   onImportTraceFile,
   onOpenPolicySandbox,
 }: AiForensicsViewProps) {
-  const [question, setQuestion] = useState('Why did QNX stop safely?');
+  const [query, setQuery] = useState<{ text: string; traceEpoch: number }>();
   const [nlResult, setNlResult] = useState<CopilotAnswerResult | null>(null);
   const [busy, setBusy] = useState(false);
   const reqSeqRef = useRef(0);
@@ -111,21 +111,25 @@ export function AiForensicsView({
     }
   };
   const maxEdge = discovery.hotEdges[0]?.count ?? 1;
+  const quickPrompts = report.isGenericTrace ? report.quickPrompts?.map((prompt) => prompt.label) ?? [] : SAMPLE_PROMPTS;
+  const defaultQuestion = quickPrompts[0] ?? '';
+  const question = query?.traceEpoch === traceEpoch ? query.text : defaultQuestion;
+  const setQuestion = (text: string) => setQuery({ text, traceEpoch });
 
   const liveNl = useMemo(
-    () => compileNaturalLanguageToFilter(question, pktList),
-    [question, pktList],
+    () => compileNaturalLanguageToFilter(question, pktList, report),
+    [question, pktList, report],
   );
 
   const handleAsk = async (qOverride?: string) => {
     const seq = ++reqSeqRef.current;
-    const activeQ = (qOverride ?? question).trim() || 'Why did QNX stop safely?';
+    const activeQ = (qOverride ?? question).trim() || defaultQuestion;
     if (qOverride) setQuestion(activeQ);
     setBusy(true);
     try {
       const res = await askByokCopilot({
         endpoint: byokEndpoint,
-        apiKey: byokKey,
+        apiKey: report.isGenericTrace && qOverride ? undefined : byokKey,
         model: byokModel,
         question: activeQ,
         packets: pktList,
@@ -167,7 +171,7 @@ export function AiForensicsView({
           </p>
 
           <div className="copilot-prompt-row">
-            {SAMPLE_PROMPTS.map((sp) => (
+            {quickPrompts.map((sp) => (
               <button
                 key={sp}
                 type="button"
@@ -349,8 +353,16 @@ export function AiForensicsView({
               <Network size={12} style={{ verticalAlign: 'middle', marginRight: 5 }} />
               Zero-Config Trace Auto-Discovery
             </div>
-            <span className="mono verified-badge">GENERIC · NO HARDCODED NAMES</span>
+            {onImportTraceFile && !report.isGenericTrace && (
+              <button type="button" className="pill-btn subtle discovery-generic-btn" onClick={() => void loadGenericTrace()}
+                title="Try trace-derived prompts on sensor_hub, nav_daemon and rogue_app">
+                <Upload size={12} />
+                <span>Try generic .kev</span>
+              </button>
+            )}
+            {report.isGenericTrace && <span className="mono verified-badge">IMPORTED TRACE</span>}
           </div>
+          {genericMsg && !report.isGenericTrace && <p className="mono muted-caption" role="status">{genericMsg}</p>}
           <div className="discovery-stats mono">
             <span><b>{discovery.processCount}</b> processes</span>
             <span><b>{discovery.edgeCount}</b> IPC channels</span>
@@ -374,13 +386,24 @@ export function AiForensicsView({
               {discovery.hotEdges.length === 0 && <div className="muted-caption">No IPC edges in this trace.</div>}
             </div>
             <div className="discovery-block">
-              <div className="discovery-sub mono">Priority bands</div>
+              <div className="discovery-sub mono">Kernel-recorded priority bands</div>
               <div className="discovery-bands">
-                {discovery.priorityBands.slice(0, 6).map((b) => (
+                {discovery.priorityBands.length === 0 && <span className="muted-caption">No recorded values</span>}
+                {discovery.priorityBands.map((b) => (
                   <span key={b.prio} className="discovery-band mono" title={b.processes.join(', ')}>
                     p{b.prio} <b>×{b.processes.length}</b>
                   </span>
                 ))}
+                {discovery.fastModePriorityCount > 0 && (
+                  <span className="discovery-band unrecorded mono">
+                    unrecorded (fast-mode) <b>×{discovery.fastModePriorityCount}</b>
+                  </span>
+                )}
+                {discovery.unrecordedPriorityCount > discovery.fastModePriorityCount && (
+                  <span className="discovery-band unrecorded mono">
+                    unrecorded (other events) <b>×{discovery.unrecordedPriorityCount - discovery.fastModePriorityCount}</b>
+                  </span>
+                )}
               </div>
               <div className="discovery-sub mono">Signal / fault bursts</div>
               {discovery.signalBursts.slice(0, 2).map((b) => (
@@ -399,15 +422,6 @@ export function AiForensicsView({
               {discovery.starvation.length === 0 && <div className="muted-caption">No THREADY→THRUNNING samples.</div>}
             </div>
           </div>
-          {onImportTraceFile && (
-            <div className="discovery-foot">
-              <button type="button" className="pill-btn subtle discovery-generic-btn" onClick={() => void loadGenericTrace()}>
-                <Upload size={11} />
-                <span>Load generic non-Aegis .kev (sensor_hub · nav_daemon · rogue_app)</span>
-              </button>
-              {genericMsg && <span className="mono muted-caption discovery-msg">{genericMsg}</span>}
-            </div>
-          )}
         </div>
 
         <div className="evidence-card">

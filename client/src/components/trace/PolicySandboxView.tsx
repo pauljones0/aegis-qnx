@@ -7,6 +7,7 @@ import {
   type PolicyDiffRow,
   type PolicyEvaluation,
   type PolicyRuleId,
+  type PolicyLaneTelemetry,
 } from '../../../../shared/policySandbox';
 
 interface PolicySandboxViewProps {
@@ -65,20 +66,25 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
     }
   };
 
+  const { simulation } = evaluation;
+  const mph = (mps: number) => `${(mps * 2.23694).toFixed(0)} mph`;
+  const outcome = (lane: PolicyLaneTelemetry) =>
+    `${lane.collided ? 'COLLISION' : lane.stopSpeedMps <= 0.05 ? 'SAFE STOP' : 'STILL MOVING'} · ${lane.stopMarginM.toFixed(2)} m`;
+  const speeds = (lane: PolicyLaneTelemetry) =>
+    `${mph(lane.peakSpeedMps)} peak · ${mph(lane.collided ? lane.impactSpeedMps : lane.stopSpeedMps)} ${lane.collided ? 'impact' : 'final'}`;
+
   const comparisonRows = [
     {
       metric: 'Stopping Outcome',
-      mono: 'COLLISION @ 57 mph · 0.00 m',
-      qnx: evaluation.vehicleOutcome.label,
+      mono: outcome(simulation.mono),
+      qnx: outcome(simulation),
       qnxTone: evaluation.vehicleOutcome.tone,
     },
     {
       metric: 'Peak / Impact Speed',
-      mono: `${(evaluation.simulation.startSpeedMps * 2.23694).toFixed(0)} mph (unbraked impact)`,
-      qnx: evaluation.simulation.collided
-        ? `Impact @ ${(evaluation.simulation.impactSpeedMps * 2.23694).toFixed(0)} mph (peak ${(evaluation.simulation.peakSpeedMps * 2.23694).toFixed(0)} mph)`
-        : `0 mph stop · ${evaluation.simulation.stopMarginM.toFixed(2)} m margin`,
-      qnxTone: evaluation.simulation.collided ? 'crit' : evaluation.verdict.tone,
+      mono: speeds(simulation.mono),
+      qnx: speeds(simulation),
+      qnxTone: evaluation.vehicleOutcome.tone,
     },
     {
       metric: 'Motor Traction Gate',
@@ -268,7 +274,7 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
             {evaluation.outcomes.map((o) => (
               <div key={o.id} className={`policy-outcome sev-${o.severity}`}>
                 <div className="policy-outcome-top mono">
-                  <span className="policy-attack">{o.attack}</span>
+                  <span className="policy-attack" title={o.attack}>{o.label}</span>
                   <span className="policy-flip">
                     <b className="was">{o.secureResult}</b>
                     {o.result !== o.secureResult && (
