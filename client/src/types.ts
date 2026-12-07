@@ -115,6 +115,8 @@ export interface WireTapRecord {
   err: number;
   corr_id?: number;
   hex: string;
+  simulated?: boolean;
+  source_role?: 'infotainment' | 'planner' | 'guardian' | 'motor' | 'brake';
 }
 
 export interface TelemetryFrame {

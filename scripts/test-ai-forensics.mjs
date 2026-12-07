@@ -10,7 +10,10 @@ import {
   answerDeterministicQuestion,
   askByokCopilot,
   compileNaturalLanguageToFilter,
+  discoverTraceTopology,
 } from '../shared/aiForensics.mjs';
+import { buildGenericKev } from '../shared/kevSynth.mjs';
+import { POLICY_RULES, defaultPolicyState, evaluatePolicy, simulatePolicyOutcome } from '../shared/policySandbox.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -44,7 +47,10 @@ async function main() {
   }
   assert.ok(!chaosReport.verdict.includes('0 SCHED_SPORADIC'), `Verdict must not emit '0 SCHED_SPORADIC': ${chaosReport.verdict}`);
   assert.ok(chaosReport.remediationPatches.length >= 3);
-  console.log(`[PASS] chaos_storm analysis: ${chaosReport.causalChain.length} causal steps sorted, all packet citations valid`);
+  const secpolPatch = chaosReport.remediationPatches.find((p) => p.id === 'secpol-ivi');
+  assert.ok(secpolPatch && secpolPatch.snippet.includes('allow aegis_ivi_t self:ability'), 'secpol-ivi must use valid QNX allow-list syntax');
+  assert.ok(!secpolPatch.snippet.includes('deny aegis_ivi_t'), 'secpol-ivi must not contain invalid deny syntax');
+  console.log(`[PASS] chaos_storm analysis: ${chaosReport.causalChain.length} causal steps sorted, all packet citations valid, valid allow-list secpol`);
 
   for (const sc of ['rogue_motor', 'cpu_flood', 'baseline_cruise']) {
     const pkts = loadKev(sc);
@@ -110,6 +116,184 @@ async function main() {
 
   const direct = answerDeterministicQuestion('Show SCHED_SPORADIC', chaosPkts);
   assert.ok(direct.answer.includes('SCHED_SPORADIC'));
+
+  // SCHED_SPORADIC attribution: supervisor-reported transitions must name the throttled workload
+  const guardianReported = [
+    { no: 7, tick: 5, tSec: 0.25, src: 'aegis-guardian', srcPid: 528386, srcUid: 0, srcPrio: 20, dst: '/proc/950295/as', dstPid: 950295, proto: 'SCHED', op: 'SCHED_SPORADIC (10->2s)', errCode: 'EOK', severity: 'allow', info: 'aegis-infotainment (u200) budget exhausted -> SCHED_SPORADIC prio 10 -> 2 (aegis_ivi_t)' },
+    { no: 8, tick: 22, tSec: 1.1, src: 'aegis-infotainment', srcPid: 950295, srcUid: 200, srcPrio: 10, dst: '/dev/aegis/motor', proto: 'ABILITY', op: 'AEGIS_TRACE_EV_EPERM', errCode: 'EPERM', severity: 'crit', abilityName: 'aegis/motor_write', info: 'denied uid=200' },
+  ];
+  const kevArmed = [
+    { no: 1, tick: 16, tSec: 0.01, src: 'aegis-infotainment', srcPid: 950295, srcUid: 200, srcPrio: 10, dst: 'procnto-8.0', proto: 'SCHED', op: 'THREAD:THRUNNING', errCode: 'EOK', severity: 'nominal', info: 'aegis-infotainment (pid=950295, tid=1) -> THRUNNING' },
+    { no: 2, tick: 16, tSec: 0.02, src: 'aegis-guardian', srcPid: 528386, srcUid: 0, srcPrio: 20, dst: 'procnto-8.0', proto: 'SCHED', op: 'AEGIS_SCHED_SPORADIC_ARMED', errCode: 'EOK', severity: 'allow', info: 'SCHED_SPORADIC armed on pid=950295 (budget=8ms/50ms, hi=10 -> lo=2)' },
+    { no: 3, tick: 22, tSec: 1.1, src: 'aegis-lidar', srcPid: 950293, srcUid: 101, srcPrio: 16, dst: 'aegis-lidar', proto: 'SIGNAL', op: 'SignalKill', errCode: 'SIGKILL', sigNum: 9, severity: 'crit', info: 'SIGKILL' },
+  ];
+  for (const [label, pkts] of [['DCMD_PROC_TIDSTATUS audit', guardianReported], ['.kev TraceEvent(16)', kevArmed]]) {
+    const rep = analyzeQnxTrace(pkts, { scenario: 'chaos_storm' });
+    const step = rep.causalChain.find((s) => s.axis === 'Temporal');
+    assert.ok(step, `${label}: expected Temporal SCHED_SPORADIC causal step`);
+    assert.ok(step.title.includes('aegis-infotainment'), `${label}: title must attribute aegis-infotainment, got ${step.title}`);
+    assert.ok(step.detail.includes('aegis-infotainment (UID 200, prio 10 -> 2, 8ms/50ms budget)'), `${label}: detail must name throttled workload: ${step.detail}`);
+    assert.ok(!/(enforced|armed)[^.]*on aegis-guardian/.test(step.detail) && !step.title.includes('guardian'), `${label}: must never attribute SCHED_SPORADIC enforcement to aegis-guardian`);
+    assert.ok(!rep.verdict.includes('on aegis-guardian'), `${label}: verdict must not attribute to guardian: ${rep.verdict}`);
+  }
+  console.log('[PASS] SCHED_SPORADIC attribution: aegis-infotainment (UID 200, prio 10 -> 2, 8ms/50ms) — guardian only reports');
+
+  // Zero-config generic QNX .kev auto-discovery (no Aegis names anywhere in the trace)
+  const genericKev = buildGenericKev({ seed: 0x5eed });
+  const genericKev2 = buildGenericKev({ seed: 0x5eed });
+  assert.deepEqual(Buffer.from(genericKev), Buffer.from(genericKev2), 'Synthetic generic .kev must be byte-deterministic');
+  const genericParsed = parseKev(genericKev, { sourceFile: 'generic_sensor_hub.kev', maxEvents: 500000 });
+  assert.equal((genericKev.length - genericParsed.header.eventsOffset) % 16, 0, 'generic .kev must be 16-byte record aligned');
+  const disc = discoverTraceTopology(genericParsed.packets);
+  const discNames = disc.processes.map((p) => p.name);
+  for (const required of ['sensor_hub', 'nav_daemon', 'rogue_app', 'log_sink', 'watchdogd']) {
+    assert.ok(discNames.includes(required), `Auto-discovery missed process ${required}: ${discNames.join(',')}`);
+  }
+  assert.ok(!JSON.stringify(disc).toLowerCase().includes('aegis'), 'Generic discovery output must contain zero Aegis names');
+  assert.equal(disc.hotEdges[0].src, 'sensor_hub', `Top hot edge client: ${JSON.stringify(disc.hotEdges[0])}`);
+  assert.equal(disc.hotEdges[0].dst, 'nav_daemon', `Top hot edge server: ${JSON.stringify(disc.hotEdges[0])}`);
+  assert.ok(disc.hotEdges[0].count >= 100 && disc.hotEdges[0].kinds.send > 0 && disc.hotEdges[0].kinds.reply > 0, 'Hot edge must aggregate send+reply');
+  assert.ok(disc.signalBursts.length >= 1, 'Expected a signal burst');
+  const burst = disc.signalBursts[0];
+  assert.ok(burst.targets.includes('rogue_app') && burst.count === 3 && burst.signals.SIGKILL === 2, `Signal burst on rogue_app: ${JSON.stringify(burst)}`);
+  assert.ok((disc.faultCounts.EPERM ?? 0) >= 10, `Expected MsgError EPERM faults: ${JSON.stringify(disc.faultCounts)}`);
+  assert.equal(disc.starvation[0]?.name, 'log_sink', `Starvation leader: ${JSON.stringify(disc.starvation)}`);
+  assert.equal(disc.starvation[0].risk, 'HIGH');
+  assert.ok(disc.starvation[0].maxReadyWaitUs >= 20000, 'log_sink READY wait >= 20ms');
+  // Wide-mode THREAD records must produce multiple distinct priority bands (not a flat p10 fallback)
+  assert.ok(disc.priorityBands.length >= 5, `Expected >=5 distinct priority bands from wide-mode .kev, got ${JSON.stringify(disc.priorityBands)}`);
+  const bandPrios = disc.priorityBands.map((b) => b.prio);
+  for (const expectedPrio of [24, 20, 18, 12, 8]) {
+    assert.ok(bandPrios.includes(expectedPrio), `Missing recorded priority band p${expectedPrio}: ${JSON.stringify(bandPrios)}`);
+  }
+  assert.ok(
+    genericParsed.packets.some((p) => p.proto === 'SCHED' && p.recordedPriority === 20 && p.threadId === 1),
+    'Wide-mode THREAD packets must expose recordedPriority and threadId',
+  );
+  // Generic USER_EVENT_1/10 must NOT be misclassified as Aegis ABILITY/EPERM
+  const genericUser1 = genericParsed.packets.find((p) => p.op === 'USER_EVENT_1');
+  const genericUser10 = genericParsed.packets.find((p) => p.op === 'USER_EVENT_10');
+  assert.ok(genericUser1 && genericUser1.proto === 'USER' && genericUser1.errCode === 'EOK', `Generic USER_EVENT_1 misclassified: ${JSON.stringify(genericUser1)}`);
+  assert.ok(genericUser10 && genericUser10.proto === 'USER' && genericUser10.errCode === 'EOK', `Generic USER_EVENT_10 misclassified: ${JSON.stringify(genericUser10)}`);
+  assert.ok(!genericParsed.packets.some((p) => String(p.op).startsWith('AEGIS_')), 'Generic .kev must never emit AEGIS_* ops');
+  assert.deepEqual(discoverTraceTopology(genericParsed.packets), disc, 'Discovery must be deterministic');
+  assert.equal(disc.isGenericTrace, true, 'Generic trace must set isGenericTrace=true');
+
+  // Generic non-Aegis analyzeQnxTrace() branch: zero leaked Aegis strings, dynamic allow-list secpol + SCHED_SPORADIC
+  const genericReport = analyzeQnxTrace(genericParsed.packets, { sourceLabel: 'generic_sensor_hub.kev', scenario: 'chaos_storm' });
+  assert.equal(genericReport.isGenericTrace, true, 'Generic trace report must branch cleanly');
+  assert.ok(!JSON.stringify(genericReport).toLowerCase().includes('aegis'), `Generic analyzeQnxTrace leaked 'aegis': ${JSON.stringify(genericReport)}`);
+  assert.ok(genericReport.causalChain.length >= 3, 'Generic trace must emit multi-step causal chain');
+  const genericNoSet = new Set(genericParsed.packets.map((p) => p.no));
+  for (const s of genericReport.causalChain) assert.ok(genericNoSet.has(s.packetNo), `Generic citation #${s.packetNo} missing`);
+  assert.ok(
+    genericReport.remediationPatches.some((p) => /allow [a-z0-9_]+_t self:ability \{/.test(p.snippet)),
+    'Generic trace must emit valid dynamic allow <type>_t self:ability secpol patch',
+  );
+  assert.ok(
+    genericReport.remediationPatches.some((p) => p.snippet.includes('SCHED_SPORADIC')),
+    'Generic trace must emit dynamic SCHED_SPORADIC patch',
+  );
+  console.log(`[PASS] Generic .kev auto-discovery + analyzeQnxTrace: ${disc.processCount} procs, ${disc.priorityBands.length} prio bands (${bandPrios.join(',')}), hot edge ${disc.hotEdges[0].src}->${disc.hotEdges[0].dst} x${disc.hotEdges[0].count}, burst x${burst.count}, starvation ${disc.starvation[0].name} ${(disc.starvation[0].maxReadyWaitUs / 1000).toFixed(1)}ms, zero leaked aegis strings`);
+
+  // Two-pass PROCCREATE_NAME resolution: events emitted BEFORE a late PROCCREATE_NAME still resolve by name
+  const lateKevHead = new TextEncoder().encode(
+    'TRACE_HEADER_BEGIN::TRACE_FILE_NAME::late.kevTRACE_VER_MAJOR::2TRACE_VER_MINOR::1TRACE_LITTLE_ENDIAN::TRUETRACE_ENCODING::16 byte eventsTRACE_CYCLES_PER_SEC::1000000000TRACE_CPU_NUM::1TRACE_SYSNAME::QNXTRACE_NODENAME::late-nodeTRACE_SYS_RELEASE::8.0.0TRACE_MACHINE::x86pcTRACE_SYSPAGE_LEN::0TRACE_HEADER_END::',
+  );
+  const lateRecs = [];
+  const pushLate = (st, cls, ev, t, d1, d2) => lateRecs.push([(((st & 3) << 30) | ((cls & 0x1f) << 10) | (ev & 0x3ff)) >>> 0, t >>> 0, d1 >>> 0, d2 >>> 0]);
+  pushLate(0, 1, 1, 1000, 0, 1000);
+  // Wide THRUNNING for pid 7777 BEFORE PROCCREATE_NAME arrives
+  pushLate(1, 4, 1, 2000, 7777, 2);
+  pushLate(3, 4, 1, 2000, 19, 1);
+  // Late PROCCREATE_NAME for pid 7777 -> "/usr/bin/telemetry_srv"
+  const lpBytes = new TextEncoder().encode('/usr/bin/telemetry_srv\u0000');
+  const lpPad = new Uint8Array(Math.ceil(lpBytes.length / 8) * 8);
+  lpPad.set(lpBytes);
+  const lpDv = new DataView(lpPad.buffer);
+  pushLate(1, 4, 192, 5000, 1, 7777);
+  for (let off = 0; off < lpPad.length; off += 8) {
+    pushLate(off + 8 >= lpPad.length ? 3 : 2, 4, 192, 5000, lpDv.getUint32(off, true), lpDv.getUint32(off + 4, true));
+  }
+  const lateBuf = new Uint8Array(lateKevHead.length + lateRecs.length * 16);
+  lateBuf.set(lateKevHead, 0);
+  const lateDv = new DataView(lateBuf.buffer);
+  let loff = lateKevHead.length;
+  for (const [h, d0, d1, d2] of lateRecs) {
+    lateDv.setUint32(loff, h, true);
+    lateDv.setUint32(loff + 4, d0, true);
+    lateDv.setUint32(loff + 8, d1, true);
+    lateDv.setUint32(loff + 12, d2, true);
+    loff += 16;
+  }
+  const lateParsed = parseKev(lateBuf, { sourceFile: 'late.kev' });
+  const earlySched = lateParsed.packets.find((p) => p.op === 'THREAD:THRUNNING');
+  assert.equal(earlySched?.src, 'telemetry_srv', `Two-pass PROCCREATE_NAME failed: ${JSON.stringify(earlySched)}`);
+  assert.equal(earlySched?.recordedPriority, 19);
+  assert.equal(earlySched?.threadId, 2);
+  console.log('[PASS] Two-pass PROCCREATE_NAME + wide-mode priority/tid extraction verified');
+
+  // Starvation regression: chaos_storm must report ZERO HIGH/MEDIUM starvation alerts on priority-18f aegis-brake
+  const chaosDisc = discoverTraceTopology(chaosPkts);
+  assert.equal(chaosDisc.isGenericTrace, false);
+  assert.ok(chaosDisc.processCount >= 10 && chaosDisc.hotEdges.length >= 5, 'chaos_storm discovery yields topology');
+  assert.ok(chaosDisc.processes.some((p) => p.name === 'aegis-infotainment'), 'chaos_storm discovery finds infotainment dynamically');
+  assert.ok(chaosDisc.signalBursts.length >= 1 && chaosDisc.priorityBands.length >= 3, 'chaos_storm bursts & priority bands');
+  const brakeStarvAlert = chaosDisc.starvation.find((s) => s.name === 'aegis-brake' && s.risk !== 'LOW');
+  assert.equal(brakeStarvAlert, undefined, `False starvation alert on priority-18f aegis-brake: ${JSON.stringify(brakeStarvAlert)}`);
+
+  // Multi-CPU & intermediate-sleep starvation unit test: THREADY -> THRECEIVE -> (80ms sleep) -> THRUNNING must NOT count as READY wait,
+  // while a genuine runnable THREADY -> (30ms wait) -> THRUNNING on a low-priority sink IS flagged HIGH!
+  const multiCpuSynth = [
+    { no: 1, tick: 1, tUs: 1000, cpu: 0, proto: 'SCHED', op: 'THREAD:THREADY', src: 'rt_actuator', srcPid: 500, threadId: 1, srcPrio: 18, errCode: 'EOK' },
+    { no: 2, tick: 1, tUs: 1050, cpu: 0, proto: 'SCHED', op: 'THREAD:THRECEIVE', src: 'rt_actuator', srcPid: 500, threadId: 1, srcPrio: 18, errCode: 'EOK' },
+    { no: 3, tick: 2, tUs: 81050, cpu: 1, proto: 'SCHED', op: 'THREAD:THRUNNING', src: 'rt_actuator', srcPid: 500, threadId: 1, srcPrio: 18, errCode: 'EOK' },
+    // Out-of-order CPU timestamps for starved low-priority sink (true 30ms READY wait)
+    { no: 4, tick: 2, tUs: 50000, cpu: 1, proto: 'SCHED', op: 'THREAD:THRUNNING', src: 'low_sink', srcPid: 501, threadId: 1, srcPrio: 6, errCode: 'EOK' },
+    { no: 5, tick: 1, tUs: 20000, cpu: 0, proto: 'SCHED', op: 'THREAD:THREADY', src: 'low_sink', srcPid: 501, threadId: 1, srcPrio: 6, errCode: 'EOK' },
+  ];
+  const synthDisc = discoverTraceTopology(multiCpuSynth);
+  assert.equal(synthDisc.starvation.find((s) => s.name === 'rt_actuator'), undefined, 'Sleep cycle after THRECEIVE must not produce READY wait');
+  const lowSinkStarv = synthDisc.starvation.find((s) => s.name === 'low_sink');
+  assert.ok(lowSinkStarv && lowSinkStarv.risk === 'HIGH' && lowSinkStarv.maxReadyWaitUs === 30000, `Expected 30ms HIGH starvation on low_sink: ${JSON.stringify(lowSinkStarv)}`);
+  console.log(`[PASS] chaos_storm.kev auto-discovery: ${chaosDisc.processCount} procs, ${chaosDisc.edgeCount} IPC channels, ${chaosDisc.signalBursts.length} signal bursts, ZERO false starvation on aegis-brake`);
+
+  // Interactive .secpol Policy Sandbox (what-if) evaluator
+  const securePolicy = evaluatePolicy(defaultPolicyState());
+  assert.equal(securePolicy.verdict.tone, 'ok');
+  assert.ok(securePolicy.verdict.label.includes('4/4'));
+  assert.ok(securePolicy.secpolDiff.every((r) => r.kind === 'ctx'), 'Secure policy has no secpol diff');
+  assert.ok(securePolicy.vehicleOutcome.label.startsWith('SAFE STOP') && securePolicy.vehicleOutcome.detail.includes('12.76'), securePolicy.vehicleOutcome.label);
+  assert.equal(securePolicy.experimentFaults.length, 5, 'Secure policy test replays the full chaos storm');
+  const motorGrant = evaluatePolicy({ ...defaultPolicyState(), deny_ivi_motor_write: false });
+  assert.ok(motorGrant.secpolDiff.some((r) => r.kind === 'add' && r.text.trim() === 'aegis/motor_write'), 'Grant adds aegis/motor_write to aegis_ivi_t');
+  const motorOutcome = motorGrant.outcomes.find((o) => o.id === 'deny_ivi_motor_write');
+  assert.equal(motorOutcome.secureResult, 'EPERM');
+  assert.equal(motorOutcome.result, 'EOK');
+  assert.ok(motorOutcome.vehicle.includes('+350'));
+  assert.equal(motorGrant.verdict.tone, 'crit');
+  assert.ok(motorGrant.vehicleOutcome.label.startsWith('COLLISION @'), motorGrant.vehicleOutcome.label);
+  assert.equal(motorGrant.ffiAxes.find((a) => a.axis.startsWith('Privilege')).status, 'VIOLATED');
+  assert.deepEqual(motorGrant.experimentFaults, ['rogue_motor']);
+  assert.equal(motorGrant.overrides.iviMotorWrite, true);
+  const wdOff = evaluatePolicy({ ...defaultPolicyState(), watchdog_35ms: false, sched_sporadic_budget: false });
+  assert.equal(wdOff.verdict.tone, 'warn');
+  assert.ok(wdOff.c11Diff.some((r) => r.kind === 'add' && r.text.includes('SCHED_FIFO')));
+  assert.ok(wdOff.c11Diff.some((r) => r.kind === 'del' && r.text.includes('arm_watchdog_timer_ms(35)')));
+  assert.equal(wdOff.simulation.collided, false, 'Watchdog-off + sporadic-off still stops (fixed priorities intact)');
+  const wdOnly = evaluatePolicy({ ...defaultPolicyState(), watchdog_35ms: false });
+  const wdOnSameFault = simulatePolicyOutcome(securePolicy.overrides, ['kill_lidar']);
+  assert.ok(wdOnly.simulation.stopMarginM < wdOnSameFault.stopMarginM - 1, `Disarmed 35ms watchdog must erode stop margin (${wdOnly.simulation.stopMarginM} vs ${wdOnSameFault.stopMarginM})`);
+  assert.ok(/^SAFE STOP · \d+\.\d\d m$/.test(wdOff.vehicleOutcome.label), wdOff.vehicleOutcome.label);
+  assert.equal(securePolicy.simulation.collided, false, 'Secure policy simulated safe stop');
+  for (const id of ['deny_ivi_brake_write', 'shm_handle_pid_scope']) {
+    const ev = evaluatePolicy({ ...defaultPolicyState(), [id]: false });
+    assert.equal(ev.simulation.collided, true, `${id} weakened must collide in shared EV physics`);
+  }
+  assert.equal(motorGrant.simulation.collided, true, '+350 N·m surge vs 96% AEB must collide in shared EV physics');
+  assert.equal(POLICY_RULES.length, 5);
+  console.log(`[PASS] .secpol Policy Sandbox: secure=${securePolicy.verdict.label} | motor grant=${motorGrant.verdict.label} (${motorOutcome.secureResult}->${motorOutcome.result}) | watchdog+sporadic off=${wdOff.vehicleOutcome.label}`);
+
   console.log('ALL AI FORENSICS COPILOT TESTS PASSED!');
 }
 

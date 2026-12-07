@@ -3,7 +3,51 @@ import * as THREE from 'three';
 const CORRIDOR_SEGMENTS = 38;
 const CUTIN_SEGMENTS = 24;
 const LIDAR_RAYS = 180;
-const LIDAR_RINGS = 3;
+const LIDAR_RINGS = 5;
+const SCENE_M_PER_M = 0.72;
+
+export interface PerceptionTarget {
+  visible: boolean;
+  x: number;
+  z: number;
+  hw: number;
+  hl: number;
+  h: number;
+  distM: number;
+  closingMps: number;
+  ttcSec: number | null;
+  mode: 'track' | 'lost' | 'impact' | 'stopped';
+}
+
+export type GroundHaloMode = 'off' | 'respawn' | 'torquecut' | 'fault' | 'surge';
+
+const BASIC_VERT = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+function buildCornerBracketGeometry(): THREE.BufferGeometry {
+  const pts: number[] = [];
+  const L = 0.24;
+  for (const sx of [-0.5, 0.5]) {
+    for (const sy of [0, 1]) {
+      for (const sz of [-0.5, 0.5]) {
+        const dx = sx > 0 ? -L : L;
+        const dy = sy > 0 ? -L : L;
+        const dz = sz > 0 ? -L : L;
+        pts.push(sx, sy, sz, sx + dx, sy, sz);
+        pts.push(sx, sy, sz, sx, sy + dy, sz);
+        pts.push(sx, sy, sz, sx, sy, sz + dz);
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  return g;
+}
 const LIDAR_POINT_COUNT = LIDAR_RAYS * LIDAR_RINGS;
 
 export interface LidarObstacleBox {
@@ -50,6 +94,28 @@ export class FsdOverlays {
   private readonly lidarCloudPoints: THREE.Points | null = null;
   private readonly lidarDotTex: THREE.Texture | null = null;
   private hasInitializedLidarCloud = false;
+
+  // Perception range rings (QNX), tracked-target bracket box + TTC callout (both lanes)
+  private readonly rangeRingMesh: THREE.Mesh | null = null;
+  private readonly rangeRingMat: THREE.ShaderMaterial | null = null;
+  private readonly targetBox: THREE.LineSegments;
+  private readonly targetBoxMat: THREE.LineBasicMaterial;
+  private readonly ttcSprite: THREE.Sprite;
+  private readonly ttcMat: THREE.SpriteMaterial;
+  private readonly ttcCanvas: HTMLCanvasElement | null = null;
+  private readonly ttcTex: THREE.CanvasTexture | null = null;
+  private lastTtcKey = '';
+
+  // QNX emerald containment corridor walls, Monolithic crash shockwave + fault light, ground halo
+  private readonly containWalls: THREE.Mesh[] = [];
+  private readonly containMat: THREE.ShaderMaterial;
+  private readonly shockMesh: THREE.Mesh;
+  private readonly shockMat: THREE.ShaderMaterial;
+  private readonly faultLight: THREE.PointLight;
+  private readonly haloMesh: THREE.Mesh;
+  private readonly haloMat: THREE.ShaderMaterial;
+  private haloStart = -10;
+  private lastHaloMode: GroundHaloMode = 'off';
 
   private static createRoundDotTexture(): THREE.CanvasTexture | null {
     if (typeof document === 'undefined') return null;
@@ -350,7 +416,7 @@ export class FsdOverlays {
       this.lidarCloudGeo.setAttribute('color', new THREE.BufferAttribute(cloudCol, 3));
       this.lidarDotTex = FsdOverlays.createRoundDotTexture();
       this.lidarCloudMat = new THREE.PointsMaterial({
-        size: 0.20,
+        size: 0.17,
         map: this.lidarDotTex ?? undefined,
         alphaTest: 0.14,
         vertexColors: true,
@@ -362,11 +428,320 @@ export class FsdOverlays {
       this.lidarCloudPoints = new THREE.Points(this.lidarCloudGeo, this.lidarCloudMat);
       this.lidarCloudPoints.frustumCulled = false;
       scene.add(this.lidarCloudPoints);
+
+      // 7. Subtle perception range rings every 10 m (forward hemisphere, fades with range)
+      this.rangeRingMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(0x2dd4bf) },
+          uOpacity: { value: 0.32 },
+        },
+        vertexShader: `
+          varying vec2 vPos;
+          void main() {
+            vPos = position.xy;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          varying vec2 vPos;
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          void main() {
+            float r = length(vPos);
+            float dM = (r - 2.06) / ${SCENE_M_PER_M.toFixed(2)};
+            float m = mod(dM, 10.0);
+            float near = min(m, 10.0 - m);
+            float ring = 1.0 - smoothstep(0.10, 0.34, near);
+            float inRange = smoothstep(4.0, 8.0, dM) * (1.0 - smoothstep(38.0, 46.0, dM));
+            float forward = smoothstep(-1.5, 3.0, -vPos.y);
+            float a = ring * inRange * forward * uOpacity;
+            gl_FragColor = vec4(uColor, a);
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      this.rangeRingMesh = new THREE.Mesh(new THREE.PlaneGeometry(70, 70), this.rangeRingMat);
+      this.rangeRingMesh.rotation.x = -Math.PI / 2;
+      this.rangeRingMesh.position.set(0, 0.012, 0.32);
+      scene.add(this.rangeRingMesh);
     }
+
+    // 8. Tracked-target corner-bracket bounding box + TTC callout sprite
+    this.targetBoxMat = new THREE.LineBasicMaterial({ color: 0x2dd4bf, transparent: true, opacity: 0.95, depthTest: false, toneMapped: false, fog: false });
+    this.targetBox = new THREE.LineSegments(buildCornerBracketGeometry(), this.targetBoxMat);
+    this.targetBox.renderOrder = 6;
+    this.targetBox.visible = false;
+    scene.add(this.targetBox);
+    if (typeof document !== 'undefined') {
+      this.ttcCanvas = document.createElement('canvas');
+      this.ttcCanvas.width = 512;
+      this.ttcCanvas.height = 132;
+      this.ttcTex = new THREE.CanvasTexture(this.ttcCanvas);
+      this.ttcTex.colorSpace = THREE.SRGBColorSpace;
+      this.ttcTex.anisotropy = 4;
+    }
+    // Constant screen-size callout (readable at any range)
+    this.ttcMat = new THREE.SpriteMaterial({
+      map: this.ttcTex ?? undefined,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      sizeAttenuation: false,
+      toneMapped: false,
+      fog: false,
+    });
+    this.ttcSprite = new THREE.Sprite(this.ttcMat);
+    this.ttcSprite.scale.set(0.3, 0.0775, 1);
+    this.ttcSprite.center.set(0.5, 0.0);
+    this.ttcSprite.renderOrder = 7;
+    this.ttcSprite.visible = false;
+    scene.add(this.ttcSprite);
+
+    // 9. Emerald-cyan containment corridor walls (QNX safe stop envelope)
+    this.containMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0x10b981) },
+        uEdge: { value: new THREE.Color(0x67e8f9) },
+        uOpacity: { value: 0.0 },
+        uTime: { value: 0.0 },
+      },
+      vertexShader: BASIC_VERT,
+      fragmentShader: `
+        varying vec2 vUv;
+        uniform vec3 uColor;
+        uniform vec3 uEdge;
+        uniform float uOpacity;
+        uniform float uTime;
+        void main() {
+          float up = pow(1.0 - vUv.y, 1.8);
+          float base = smoothstep(0.12, 0.0, vUv.y);
+          float ends = smoothstep(0.0, 0.08, vUv.x) * (1.0 - smoothstep(0.9, 1.0, vUv.x));
+          float scan = 0.75 + 0.25 * sin(vUv.x * 40.0 - uTime * 5.0);
+          vec3 col = mix(uColor, uEdge, base);
+          float a = (up * 0.32 * scan + base * 0.75) * ends * uOpacity;
+          gl_FragColor = vec4(col, a);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    for (let i = 0; i < 2; i += 1) {
+      const wall = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.62), this.containMat);
+      wall.rotation.y = Math.PI / 2;
+      wall.visible = false;
+      scene.add(wall);
+      this.containWalls.push(wall);
+    }
+
+    // 10. Monolithic crash shockwave (expanding crimson cylinder) + red fault light
+    this.shockMat = new THREE.ShaderMaterial({
+      uniforms: { uOpacity: { value: 0.0 }, uLife: { value: 0.0 } },
+      vertexShader: BASIC_VERT,
+      fragmentShader: `
+        varying vec2 vUv;
+        uniform float uOpacity;
+        uniform float uLife;
+        void main() {
+          float fadeUp = pow(1.0 - vUv.y, 2.2);
+          float band = 0.65 + 0.35 * sin(vUv.x * 62.83);
+          float a = fadeUp * band * (1.0 - uLife) * uOpacity;
+          gl_FragColor = vec4(1.0, 0.22 + 0.25 * (1.0 - vUv.y), 0.18, a);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    this.shockMesh = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1.5, 48, 1, true), this.shockMat);
+    this.shockMesh.position.set(0, 0.75, 2.6);
+    this.shockMesh.visible = false;
+    scene.add(this.shockMesh);
+    this.faultLight = new THREE.PointLight(0xff2a2a, 0, 14, 1.6);
+    this.faultLight.position.set(0, 1.6, 3.2);
+    scene.add(this.faultLight);
+
+    // 11. Ground halo under ego: respawn (cyan pulse), torque-cut (amber dashes), fault (red), surge (red dashes)
+    this.haloMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0x22d3ee) },
+        uOpacity: { value: 0.0 },
+        uTime: { value: 0.0 },
+        uExpand: { value: 0.0 },
+        uDash: { value: 0.0 },
+      },
+      vertexShader: BASIC_VERT,
+      fragmentShader: `
+        varying vec2 vUv;
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        uniform float uTime;
+        uniform float uExpand;
+        uniform float uDash;
+        void main() {
+          vec2 p = (vUv - 0.5) * 2.0;
+          float r = length(p);
+          float radius = mix(0.66, 0.97, uExpand);
+          float ring = smoothstep(0.035, 0.0, abs(r - radius));
+          float glow = exp(-abs(r - radius) * 18.0) * 0.35;
+          float ang = atan(p.y, p.x);
+          float dash = mix(1.0, step(0.45, fract(ang * 3.183 + uTime * 0.8)), uDash);
+          float a = (ring * dash + glow) * uOpacity * (1.0 - uExpand * 0.85);
+          gl_FragColor = vec4(uColor, a);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.haloMesh = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 8.4), this.haloMat);
+    this.haloMesh.rotation.x = -Math.PI / 2;
+    this.haloMesh.position.set(0, 0.03, 0.0);
+    this.haloMesh.visible = false;
+    scene.add(this.haloMesh);
+  }
+
+  /** Draw the TTC callout once per distinct (rounded) value — never per frame. */
+  private drawTtcLabel(t: PerceptionTarget): void {
+    if (!this.ttcCanvas || !this.ttcTex) return;
+    const isLight = this.theme === 'light';
+    const ttcTxt = t.mode === 'lost' ? 'NO PERCEPTION' : t.mode === 'impact' ? 'IMPACT' : t.mode === 'stopped' ? 'HELD · 0 m/s' : t.ttcSec === null ? 'TTC ∞' : `TTC ${t.ttcSec.toFixed(1)} s`;
+    const key = `${this.theme}|${t.mode}|${t.distM.toFixed(1)}|${ttcTxt}|${t.closingMps.toFixed(1)}`;
+    if (key === this.lastTtcKey) return;
+    this.lastTtcKey = key;
+    const ctx = this.ttcCanvas.getContext('2d');
+    if (!ctx) return;
+    const sev =
+      t.mode === 'lost' || t.mode === 'impact' ? 'crit' : t.mode === 'stopped' ? 'ok' : t.ttcSec !== null && t.ttcSec < 2.0 ? 'crit' : t.ttcSec !== null && t.ttcSec < 4.0 ? 'warn' : 'ok';
+    const accent = sev === 'crit' ? '#f87171' : sev === 'warn' ? '#fbbf24' : '#2dd4bf';
+    const accentLightBorder = sev === 'crit' ? '#ef4444' : sev === 'warn' ? '#f59e0b' : '#14b8a6';
+    const accentLightText = sev === 'crit' ? '#fca5a5' : sev === 'warn' ? '#fde047' : '#5eead4';
+    const boxLightHex = sev === 'crit' ? '#b91c1c' : sev === 'warn' ? '#b45309' : '#0f766e';
+    ctx.clearRect(0, 0, 512, 132);
+    const r = 22;
+    ctx.beginPath();
+    ctx.moveTo(r, 5);
+    ctx.arcTo(507, 5, 507, 118, r);
+    ctx.arcTo(507, 118, 5, 118, r);
+    ctx.arcTo(5, 118, 5, 5, r);
+    ctx.arcTo(5, 5, 507, 5, r);
+    ctx.closePath();
+    // High-contrast dark-slate pill in Light mode (>= 9:1 contrast against bright studio sky)
+    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.96)' : 'rgba(10, 14, 20, 0.86)';
+    ctx.fill();
+    ctx.lineWidth = isLight ? 5 : 4;
+    ctx.strokeStyle = isLight ? accentLightBorder : accent;
+    ctx.stroke();
+    ctx.fillStyle = isLight ? accentLightText : accent;
+    ctx.font = '700 44px "JetBrains Mono", ui-monospace, Menlo, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(ttcTxt, 24, 42);
+    ctx.fillStyle = isLight ? '#f1f5f9' : '#cbd5e1';
+    ctx.font = '600 30px "JetBrains Mono", ui-monospace, Menlo, monospace';
+    const closing = t.closingMps > 0.05 ? `closing ${t.closingMps.toFixed(1)} m/s` : 'opening';
+    ctx.fillText(`${t.distM.toFixed(1)} m · ${closing}`, 24, 88);
+    this.ttcTex.needsUpdate = true;
+    this.targetBoxMat.color.set(isLight ? boxLightHex : accent);
+  }
+
+  updatePerceptionTarget(t: PerceptionTarget): void {
+    this.targetBox.visible = t.visible;
+    this.ttcSprite.visible = t.visible;
+    if (!t.visible) return;
+    this.targetBox.position.set(t.x, 0.02, t.z);
+    this.targetBox.scale.set(t.hw * 2 + 0.24, t.h + 0.12, t.hl * 2 + 0.24);
+    this.targetBoxMat.opacity = t.mode === 'lost' ? 0.55 : 0.95;
+    this.ttcSprite.position.set(t.x, t.h + 0.35, t.z - t.hl * 0.6);
+    this.drawTtcLabel(t);
+  }
+
+  updateContainment(active: boolean, egoX: number, lengthZ: number, nowSec: number, watchdog: boolean): void {
+    const isLight = this.theme === 'light';
+    const show = this.isQnx && active;
+    for (let i = 0; i < this.containWalls.length; i += 1) {
+      const w = this.containWalls[i];
+      w.visible = show;
+      if (!show) continue;
+      const len = Math.max(0.6, lengthZ);
+      w.scale.set(len, 1, 1);
+      w.position.set(egoX + (i === 0 ? -1.06 : 1.06), 0.31, 2.38 + len / 2);
+    }
+    if (!show) {
+      this.containMat.uniforms.uOpacity.value = 0;
+      return;
+    }
+    this.containMat.uniforms.uColor.value.setHex(watchdog ? (isLight ? 0xb45309 : 0xf59e0b) : isLight ? 0x047857 : 0x10b981);
+    this.containMat.uniforms.uEdge.value.setHex(watchdog ? (isLight ? 0xd97706 : 0xfde68a) : isLight ? 0x0e7490 : 0x67e8f9);
+    this.containMat.uniforms.uOpacity.value = isLight ? 0.85 : 0.75;
+    this.containMat.uniforms.uTime.value = nowSec;
+  }
+
+  updateShockwave(collided: boolean, faulted: boolean, nowSec: number): void {
+    const isLight = this.theme === 'light';
+    if (collided && !this.isQnx) {
+      const life = (nowSec * 0.8) % 1;
+      const rad = 0.8 + life * 6.2;
+      this.shockMesh.visible = true;
+      this.shockMesh.scale.set(rad, 1, rad * 0.8);
+      this.shockMat.uniforms.uLife.value = life;
+      this.shockMat.uniforms.uOpacity.value = isLight ? 0.75 : 0.95;
+      this.faultLight.intensity = (isLight ? 2.5 : 5.5) * (0.6 + 0.4 * Math.abs(Math.sin(nowSec * 7)));
+    } else {
+      this.shockMesh.visible = false;
+      this.shockMat.uniforms.uOpacity.value = 0;
+      this.faultLight.intensity = faulted && !this.isQnx ? (isLight ? 1.2 : 2.6) * (0.55 + 0.45 * Math.abs(Math.sin(nowSec * 5))) : 0;
+    }
+  }
+
+  updateGroundHalo(mode: GroundHaloMode, egoX: number, nowSec: number): void {
+    const isLight = this.theme === 'light';
+    if (mode !== this.lastHaloMode) {
+      if (mode === 'respawn') this.haloStart = nowSec;
+      this.lastHaloMode = mode;
+    }
+    this.haloMesh.visible = mode !== 'off';
+    if (mode === 'off') return;
+    this.haloMesh.position.x = egoX;
+    const u = this.haloMat.uniforms;
+    u.uTime.value = nowSec;
+    if (mode === 'respawn') {
+      u.uColor.value.setHex(isLight ? 0x0e7490 : 0x22d3ee);
+      u.uExpand.value = ((nowSec - this.haloStart) * 0.9) % 1;
+      u.uDash.value = 0;
+      u.uOpacity.value = isLight ? 1.0 : 0.95;
+    } else if (mode === 'torquecut') {
+      u.uColor.value.setHex(isLight ? 0xb45309 : 0xfbbf24);
+      u.uExpand.value = 0.0;
+      u.uDash.value = 1;
+      u.uOpacity.value = isLight ? 0.95 : 0.85;
+    } else {
+      u.uColor.value.setHex(isLight ? 0xb91c1c : 0xef4444);
+      u.uExpand.value = mode === 'fault' ? 0.12 * (0.5 + 0.5 * Math.sin(nowSec * 6)) : 0;
+      u.uDash.value = mode === 'surge' ? 1 : 0;
+      u.uOpacity.value = isLight ? 0.95 : 0.9;
+    }
+  }
+
+  updateRangeRings(visible: boolean, egoX: number): void {
+    if (!this.rangeRingMesh || !this.rangeRingMat) return;
+    this.rangeRingMesh.visible = visible;
+    if (!visible) return;
+    this.rangeRingMesh.position.x = egoX;
+    const isLight = this.theme === 'light';
+    this.rangeRingMat.uniforms.uColor.value.setHex(isLight ? 0x0b5d56 : 0x2dd4bf);
+    this.rangeRingMat.uniforms.uOpacity.value = isLight ? 0.68 : 0.24;
   }
 
   setTheme(theme: 'dark' | 'light'): void {
     this.theme = theme;
+    if (this.lidarCloudMat) {
+      this.lidarCloudMat.size = theme === 'light' ? 0.22 : 0.17;
+      this.lidarCloudMat.needsUpdate = true;
+    }
     const blend = theme === 'light' ? THREE.NormalBlending : THREE.AdditiveBlending;
     for (const m of [
       this.corridorMat,
@@ -375,6 +750,10 @@ export class FsdOverlays {
       this.crashRippleMat,
       this.scanPlaneMat,
       this.targetArcMat,
+      this.rangeRingMat,
+      this.containMat,
+      this.shockMat,
+      this.haloMat,
     ]) {
       if (m && m.blending !== blend) {
         m.blending = blend;
@@ -416,22 +795,22 @@ export class FsdOverlays {
     posAttr.needsUpdate = true;
 
     const isLight = this.theme === 'light';
-    let mainHex = this.isQnx ? (isLight ? 0x0f766e : 0x14b8a6) : (isLight ? 0x2563eb : 0x60a5fa);
-    let edgeHex = this.isQnx ? (isLight ? 0x0d9488 : 0x5eead4) : (isLight ? 0x3b82f6 : 0x93c5fd);
-    let opacity = isLight ? 0.78 : 0.68;
+    let mainHex = this.isQnx ? (isLight ? 0x0d7a70 : 0x14b8a6) : (isLight ? 0x1d4ed8 : 0x60a5fa);
+    let edgeHex = this.isQnx ? (isLight ? 0x0f9f92 : 0x5eead4) : (isLight ? 0x2563eb : 0x93c5fd);
+    let opacity = isLight ? 0.92 : 0.68;
 
     if (collided || !alive || (!this.isQnx && brakePct === 0 && distM < 32)) {
-      mainHex = isLight ? 0xdc2626 : 0xef4444;
-      edgeHex = isLight ? 0xb91c1c : 0xfca5a5;
-      opacity = collided ? (isLight ? 0.52 : 0.36) : 0.78;
+      mainHex = isLight ? 0xb91c1c : 0xef4444;
+      edgeHex = isLight ? 0x991b1b : 0xfca5a5;
+      opacity = collided ? (isLight ? 0.68 : 0.36) : isLight ? 0.92 : 0.78;
     } else if (watchdogTripped) {
-      mainHex = isLight ? 0xd97706 : 0xf59e0b;
-      edgeHex = isLight ? 0xb45309 : 0xfde68a;
-      opacity = 0.88;
+      mainHex = isLight ? 0xb45309 : 0xf59e0b;
+      edgeHex = isLight ? 0x92400e : 0xfde68a;
+      opacity = isLight ? 0.94 : 0.88;
     } else if (brakePct >= 80) {
-      mainHex = isLight ? 0x0f766e : 0x14b8a6;
-      edgeHex = isLight ? 0x0d9488 : 0x99f6e4;
-      opacity = isLight ? 0.88 : 0.84;
+      mainHex = isLight ? 0x0d7a70 : 0x14b8a6;
+      edgeHex = isLight ? 0x0f9f92 : 0x99f6e4;
+      opacity = isLight ? 0.95 : 0.84;
     }
 
     this.corridorMat.uniforms.uColor.value.setHex(mainHex);
@@ -506,15 +885,15 @@ export class FsdOverlays {
 
     const flash = respawnFlash > 0.05;
     const isLight = this.theme === 'light';
-    const baseTeal = isLight ? 0x0f766e : 0x14b8a6;
-    const brightTeal = isLight ? 0x0d9488 : 0x2dd4bf;
+    const baseTeal = isLight ? 0x0b5d56 : 0x14b8a6;
+    const brightTeal = isLight ? 0x0d7a70 : 0x2dd4bf;
     this.scanPlaneMat.uniforms.uPhase.value = nowSec * 0.48;
-    this.scanPlaneMat.uniforms.uOpacity.value = flash ? 0.72 : (isLight ? 0.62 : 0.46);
-    this.scanPlaneMat.uniforms.uColor.value.setHex(flash ? 0xd97706 : baseTeal);
+    this.scanPlaneMat.uniforms.uOpacity.value = flash ? 0.82 : (isLight ? 0.80 : 0.46);
+    this.scanPlaneMat.uniforms.uColor.value.setHex(flash ? 0xb45309 : baseTeal);
 
     this.targetArcMesh.position.set(hazardX, 0.82, hazardZ - 2.45);
-    this.targetArcMat.uniforms.uColor.value.setHex(flash ? 0xd97706 : brightTeal);
-    this.targetArcMat.uniforms.uOpacity.value = flash ? 0.85 : (isLight ? 0.68 : 0.45);
+    this.targetArcMat.uniforms.uColor.value.setHex(flash ? 0xb45309 : brightTeal);
+    this.targetArcMat.uniforms.uOpacity.value = flash ? 0.90 : (isLight ? 0.84 : 0.45);
   }
 
   updateLidarPointCloud(
@@ -546,7 +925,7 @@ export class FsdOverlays {
     this.lidarCloudMat.opacity = !lidarAlive
       ? 0.45 + 0.35 * Math.abs(Math.sin(nowSec * 6.0))
       : this.theme === 'light'
-        ? 0.92
+        ? 0.98
         : 0.86;
     const posAttr = this.lidarCloudGeo.getAttribute('position') as THREE.BufferAttribute;
     const posArr = posAttr.array as Float32Array;
@@ -554,7 +933,7 @@ export class FsdOverlays {
     const oy = 1.56;
     const oz = 0.32;
     const maxRange = 64.0;
-    const ringSlopes = [-0.025, -0.055, -0.095];
+    const ringSlopes = [-0.018, -0.03, -0.046, -0.068, -0.1];
     const sweepSpin = nowSec * 1.4;
 
     let ptIdx = 0;
@@ -623,27 +1002,29 @@ export class FsdOverlays {
 
         const isLight = this.theme === 'light';
         if (!lidarAlive) {
-          colArr[ptIdx * 3 + 0] = isLight ? 0.78 : 0.94;
-          colArr[ptIdx * 3 + 1] = isLight ? 0.15 : 0.28;
-          colArr[ptIdx * 3 + 2] = isLight ? 0.15 : 0.24;
+          colArr[ptIdx * 3 + 0] = isLight ? 0.72 : 0.94;
+          colArr[ptIdx * 3 + 1] = isLight ? 0.10 : 0.28;
+          colArr[ptIdx * 3 + 2] = isLight ? 0.10 : 0.24;
         } else if (hitKind === 3) {
           if (bestT < 18) {
-            colArr[ptIdx * 3 + 0] = isLight ? 0.82 : 0.98;
-            colArr[ptIdx * 3 + 1] = isLight ? 0.30 : 0.42;
-            colArr[ptIdx * 3 + 2] = isLight ? 0.05 : 0.16;
+            colArr[ptIdx * 3 + 0] = isLight ? 0.78 : 0.98;
+            colArr[ptIdx * 3 + 1] = isLight ? 0.24 : 0.42;
+            colArr[ptIdx * 3 + 2] = isLight ? 0.03 : 0.16;
           } else {
-            colArr[ptIdx * 3 + 0] = isLight ? 0.04 : 0.22;
-            colArr[ptIdx * 3 + 1] = isLight ? 0.56 : 0.95;
-            colArr[ptIdx * 3 + 2] = isLight ? 0.50 : 0.85;
+            colArr[ptIdx * 3 + 0] = isLight ? 0.02 : 0.22;
+            colArr[ptIdx * 3 + 1] = isLight ? 0.44 : 0.95;
+            colArr[ptIdx * 3 + 2] = isLight ? 0.40 : 0.85;
           }
         } else if (hitKind === 2) {
           colArr[ptIdx * 3 + 0] = isLight ? 0.04 : 0.28;
-          colArr[ptIdx * 3 + 1] = isLight ? 0.42 : 0.65;
-          colArr[ptIdx * 3 + 2] = isLight ? 0.74 : 0.94;
+          colArr[ptIdx * 3 + 1] = isLight ? 0.30 : 0.65;
+          colArr[ptIdx * 3 + 2] = isLight ? 0.68 : 0.94;
         } else {
-          colArr[ptIdx * 3 + 0] = isLight ? 0.06 : 0.08;
-          colArr[ptIdx * 3 + 1] = isLight ? 0.44 : 0.62;
-          colArr[ptIdx * 3 + 2] = isLight ? 0.40 : 0.56;
+          // Ground returns: deep saturated teal in light mode, luminous cyan-teal in dark mode
+          const k = Math.max(0, Math.min(1, 1 - bestT / maxRange));
+          colArr[ptIdx * 3 + 0] = isLight ? 0.02 + 0.02 * k : 0.05 + 0.10 * k;
+          colArr[ptIdx * 3 + 1] = isLight ? 0.28 + 0.14 * k : 0.42 + 0.40 * k;
+          colArr[ptIdx * 3 + 2] = isLight ? 0.28 + 0.12 * k : 0.44 + 0.34 * k;
         }
         ptIdx += 1;
       }
@@ -664,5 +1045,13 @@ export class FsdOverlays {
     this.lidarCloudGeo?.dispose();
     this.lidarCloudMat?.dispose();
     this.lidarDotTex?.dispose();
+    this.rangeRingMat?.dispose();
+    this.targetBox.geometry.dispose();
+    this.targetBoxMat.dispose();
+    this.ttcMat.dispose();
+    this.ttcTex?.dispose();
+    this.containMat.dispose();
+    this.shockMat.dispose();
+    this.haloMat.dispose();
   }
 }

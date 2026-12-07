@@ -167,6 +167,13 @@ const THREAD_STATE_NAMES = {
   320: 'PROCTHREAD_NAME',
 };
 
+const SCHED_POLICY_NAMES = {
+  1: 'FIFO',
+  2: 'RR',
+  3: 'OTHER',
+  4: 'SPORADIC',
+};
+
 const SYSTEM_NAMES = {
   2: 'PATHMGR_OPEN',
   6: 'MMAP',
@@ -365,7 +372,7 @@ function inferPrioForName(procName) {
  * Parse a QNX 8.0 `.kev` binary buffer into kernel events + Wireshark-compatible QnxTracePacket list.
  *
  * @param {Uint8Array | ArrayBuffer} input
- * @param {{ maxEvents?: number; sourceFile?: string }} [options]
+ * @param {{ maxEvents?: number; sourceFile?: string; aegisUserEvents?: boolean }} [options]
  */
 export function parseKev(input, options = {}) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -376,6 +383,8 @@ export function parseKev(input, options = {}) {
 
   const pidNames = new Map([[1, 'procnto-smp-instr']]);
   const abilityNames = new Map(Object.entries(STD_ABILITY_NAMES).map(([k, v]) => [Number(k), v]));
+  const threadPrios = new Map(); // "pid:tid" -> real recorded priority from wide-mode THREAD records
+  const pidPrios = new Map(); // pid -> real recorded priority from wide-mode THREAD records
 
   // Per-CPU cycle clock state matching QNX traceprinter
   let baseCycles = null;
@@ -477,7 +486,48 @@ export function parseKev(input, options = {}) {
     if (decodedRecords.length >= maxEvents) break;
   }
 
-  // Convert raw trace records into rich Wireshark-compatible QnxTracePackets
+  // Pass 1: Two-pass PROCCREATE_NAME, SEC:ABLE_LOOKUP, and wide-mode THREAD priority pre-resolution
+  // so events emitted before a late PROCCREATE_NAME resolve cleanly and generic traces never misclassify USER events.
+  for (let i = 0; i < decodedRecords.length; i += 1) {
+    const r = decodedRecords[i];
+    if (r.cls === 4 && (r.ev === 192 || r.ev === 256)) {
+      const pid = r.words[1] | 0;
+      const procPath = bytesToAsciiZ(r.payloadBytes.subarray(8));
+      const procName = baseName(procPath);
+      if (pid > 0 && procName && (r.ev === 192 || !pidNames.has(pid))) {
+        pidNames.set(pid, procName);
+      }
+    } else if (r.cls === 4 && r.ev < 64 && r.words.length >= 3) {
+      const pid = r.words[0] | 0;
+      const tid = r.words[1] | 0;
+      const prio = r.words[2] >>> 0;
+      if (pid > 0 && prio <= 255) {
+        const tk = `${pid}:${tid}`;
+        if (!threadPrios.has(tk)) threadPrios.set(tk, prio);
+        if (!pidPrios.has(pid)) pidPrios.set(pid, prio);
+      }
+    } else if (r.cls === 9 && r.ev === 1) {
+      const ableId = r.words[0] >>> 0;
+      const ableName = bytesToAsciiZ(r.payloadBytes.subarray(4));
+      if (ableName) abilityNames.set(ableId, ableName);
+    }
+  }
+
+  const aegisUserEvents =
+    typeof options.aegisUserEvents === 'boolean'
+      ? options.aegisUserEvents
+      : Array.from(pidNames.values()).some((n) => /^aegis-/i.test(n)) ||
+        Array.from(abilityNames.values()).some((n) => /^aegis\//i.test(n)) ||
+        /aegis/i.test(`${header.nodename} ${header.fileName} ${options.sourceFile ?? ''}`);
+
+  const resolvePrio = (pid, tid, name) => {
+    const tKey = `${pid}:${tid}`;
+    if (threadPrios.has(tKey)) return { prio: threadPrios.get(tKey), recorded: true };
+    if (pidPrios.has(pid)) return { prio: pidPrios.get(pid), recorded: true };
+    return { prio: inferPrioForName(name), recorded: false };
+  };
+
+  // Pass 2: Convert raw trace records into rich Wireshark-compatible QnxTracePackets
   const packets = [];
   const classCounts = {};
   let prevUs = 0;
@@ -519,8 +569,11 @@ export function parseKev(input, options = {}) {
     let severity = 'nominal';
     let src = curName;
     let srcPid = curRun.pid;
+    let threadId = curRun.tid || 1;
     let srcUid = inferUidForName(src);
-    let srcPrio = inferPrioForName(src);
+    const initPrio = resolvePrio(srcPid, threadId, src);
+    let srcPrio = initPrio.prio;
+    let recordedPriority = initPrio.recorded ? initPrio.prio : undefined;
     let dst = 'procnto-8.0';
     let dstPid = 1;
     let op = `${clsName}:${r.ev}`;
@@ -625,7 +678,11 @@ export function parseKev(input, options = {}) {
         const tid = r.words[1] | 0;
         const tname = bytesToAsciiZ(r.payloadBytes.subarray(8));
         srcPid = pid;
+        threadId = tid;
         src = pidNames.get(pid) ?? `pid:${pid}`;
+        const pRes = resolvePrio(pid, tid, src);
+        srcPrio = pRes.prio;
+        recordedPriority = pRes.recorded ? pRes.prio : undefined;
         op = `THREAD_NAME (${tname || `tid ${tid}`})`;
         info = `pid=${pid} (${src}) tid=${tid} name=${tname}`;
       } else {
@@ -633,11 +690,46 @@ export function parseKev(input, options = {}) {
         const pid = r.d1 | 0;
         const tid = r.d2 | 0;
         srcPid = pid;
+        threadId = tid;
         src = pidNames.get(pid) ?? `pid:${pid}`;
         srcUid = inferUidForName(src);
-        srcPrio = inferPrioForName(src);
+        let policyLabel = '';
+        if (r.words.length >= 3) {
+          const widePrio = r.words[2] >>> 0;
+          const widePolicy = r.words.length >= 4 ? (r.words[3] >>> 0) : 0;
+          if (widePrio <= 255) {
+            srcPrio = widePrio;
+            recordedPriority = widePrio;
+            if (pid > 0) {
+              threadPrios.set(`${pid}:${tid}`, widePrio);
+              pidPrios.set(pid, widePrio);
+            }
+          } else {
+            const pRes = resolvePrio(pid, tid, src);
+            srcPrio = pRes.prio;
+            recordedPriority = pRes.recorded ? pRes.prio : undefined;
+          }
+          if (widePolicy > 0) {
+            policyLabel = SCHED_POLICY_NAMES[widePolicy] ?? `POL_${widePolicy}`;
+          }
+          extraFields.push(
+            { name: 'pid', cType: 'pid_t', value: String(pid), offset: 8, length: 4 },
+            { name: 'tid', cType: 'pthread_t', value: String(tid), offset: 12, length: 4 },
+            { name: 'priority', cType: 'uint32_t', value: String(srcPrio), offset: 24, length: 4 },
+            ...(widePolicy > 0
+              ? [{ name: 'policy', cType: 'uint32_t', value: `${policyLabel} (${widePolicy})`, offset: 28, length: 4 }]
+              : []),
+          );
+        } else {
+          const pRes = resolvePrio(pid, tid, src);
+          srcPrio = pRes.prio;
+          recordedPriority = pRes.recorded ? pRes.prio : undefined;
+        }
         op = `THREAD:${sub}`;
-        info = `${src} (pid=${pid}, tid=${tid}) -> ${sub}`;
+        info =
+          recordedPriority !== undefined
+            ? `${src} (pid=${pid}, tid=${tid}, prio=${srcPrio}${policyLabel ? `, policy=${policyLabel}` : ''}) -> ${sub}`
+            : `${src} (pid=${pid}, tid=${tid}) -> ${sub}`;
       }
     } else if (r.cls === 5) {
       proto = 'SYSTEM';
@@ -660,50 +752,50 @@ export function parseKev(input, options = {}) {
       const userId = r.ev;
       op = `USER_EVENT_${userId}`;
       const ascii = r.payloadBytes.length > 8 ? isStrictPrintableCStr(r.payloadBytes.subarray(8)) : '';
-      if (userId === 1 || userId === 10) {
+      if (aegisUserEvents && (userId === 1 || userId === 10)) {
         proto = 'ABILITY';
         severity = 'crit';
         errCode = 'EPERM';
         op = 'AEGIS_TRACE_EV_EPERM';
         info = `trace_logi(EPERM): denied uid=${r.d1 >>> 0} pid=${r.d2 | 0}`;
-      } else if (userId === 2 || userId === 11) {
+      } else if (aegisUserEvents && (userId === 2 || userId === 11)) {
         proto = 'PULSE';
         severity = 'warn';
         op = 'AEGIS_TRACE_EV_WATCHDOG';
         info = `trace_logi(WATCHDOG): 35ms timer expired tick=${r.d1 >>> 0}`;
-      } else if (userId === 3) {
+      } else if (aegisUserEvents && userId === 3) {
         proto = 'PROCMGR';
         severity = 'warn';
         op = 'AEGIS_TRACE_EV_RESPAWN';
         info = `trace_logi(RESPAWN): idx=${r.d1 >>> 0} new_pid=${r.d2 | 0}`;
-      } else if (userId === 4 || userId === 12) {
+      } else if (aegisUserEvents && (userId === 4 || userId === 12)) {
         proto = 'RESMGR';
         severity = 'allow';
         op = 'AEGIS_TRACE_EV_TORQUE_CUT';
         info = `trace_logi(TORQUE_CUT): tick=${r.d1 >>> 0} caller_pid=${r.d2 | 0}`;
-      } else if (userId === 13) {
+      } else if (aegisUserEvents && userId === 13) {
         proto = 'RESMGR';
         severity = 'allow';
         op = 'AEGIS_TRACE_EV_CMD_OK';
         info = `trace_logi(CMD_OK): authorized command tick=${r.d1 >>> 0}`;
-      } else if (userId === 14) {
+      } else if (aegisUserEvents && userId === 14) {
         proto = 'SEC';
         severity = 'allow';
         op = 'AEGIS_SHM_HANDLE_GRANT';
         info = `shm_create_handle scoped 180-ray point cloud to pid=${r.d1 >>> 0} tick=${r.d2 >>> 0}`;
-      } else if (userId === 15) {
+      } else if (aegisUserEvents && userId === 15) {
         const d2 = r.d2 >>> 0;
         proto = 'SEC';
         severity = 'crit';
         errCode = d2 === 1 ? 'EPERM' : d2 === 3 ? 'ESRCH' : `ERR_${d2}`;
         op = 'AEGIS_SHM_HIJACK_DENIED';
         info = `Kernel rejected unauthorized shm_open_handle() from ${d2 === 1 ? 'pid' : 'uid'}=${r.d1 >>> 0} errno=${d2} (${errCode})`;
-      } else if (userId === 16) {
+      } else if (aegisUserEvents && userId === 16) {
         proto = 'SCHED';
         severity = 'allow';
         op = 'AEGIS_SCHED_SPORADIC_ARMED';
         info = `SCHED_SPORADIC armed on pid=${r.d1 >>> 0} (budget=${r.d2 >>> 0}ms/50ms, hi=10 -> lo=2)`;
-      } else if (userId === 17) {
+      } else if (aegisUserEvents && userId === 17) {
         proto = 'USER';
         severity = 'nominal';
         op = 'AEGIS_WIRE_TAP_CORR';
@@ -811,6 +903,8 @@ export function parseKev(input, options = {}) {
       srcPid,
       srcUid,
       srcPrio,
+      threadId,
+      ...(recordedPriority !== undefined ? { recordedPriority } : {}),
       dst,
       dstPid,
       op,

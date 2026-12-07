@@ -123,23 +123,24 @@ export class HighwayWorld {
 
     // Crisp restrained outer boundary lines
     this.edgeLineMat = new THREE.MeshBasicMaterial({
-      color: 0x3b4252,
+      color: 0x8a94a6,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.82,
     });
     for (const lx of [-5.85, 5.85]) {
-      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 190), this.edgeLineMat);
+      const line = new THREE.Mesh(new THREE.PlaneGeometry(0.13, 190), this.edgeLineMat);
       line.rotation.x = -Math.PI / 2;
       line.position.set(lx, 0.008, 70);
       this.scene.add(line);
     }
 
     // Minimalist dashed lane markings
-    const dashGeo = new THREE.PlaneGeometry(0.095, 2.5);
+    // Crisp retro-reflective dashed lane markings (3 m dash / 6.5 m pitch)
+    const dashGeo = new THREE.PlaneGeometry(0.12, 3.0);
     this.dashMat = new THREE.MeshBasicMaterial({
-      color: 0x4b5563,
+      color: 0xa3acba,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.8,
     });
     for (let i = 0; i < DASH_COUNT; i += 1) {
       const dl = new THREE.Mesh(dashGeo, this.dashMat);
@@ -173,12 +174,14 @@ export class HighwayWorld {
       this.skyMat.uniforms.uMid.value.setHex(0xd4dce6);
       this.skyMat.uniforms.uZenith.value.setHex(0xc4cfdc);
       this.roadMat.map = this.asphalt.map;
-      this.roadMat.color.setHex(0x94a3b8);
+      this.roadMat.color.setHex(0x76859b);
       this.roadMat.needsUpdate = true;
       this.apronMat.color.setHex(0xcbd5e1);
-      this.edgeLineMat.color.setHex(0x64748b);
-      this.dashMat.color.setHex(0x64748b);
-      for (const tm of this.tickMats) tm.opacity = 0.86;
+      this.edgeLineMat.color.setHex(0xffffff);
+      this.edgeLineMat.opacity = 0.98;
+      this.dashMat.color.setHex(0xffffff);
+      this.dashMat.opacity = 0.98;
+      for (const tm of this.tickMats) tm.opacity = 0.96;
     } else {
       this.scene.background = new THREE.Color(0x12151c);
       this.scene.fog = new THREE.FogExp2(0x12151c, 0.0135);
@@ -189,8 +192,10 @@ export class HighwayWorld {
       this.roadMat.color.setHex(0xffffff);
       this.roadMat.needsUpdate = true;
       this.apronMat.color.setHex(0x101319);
-      this.edgeLineMat.color.setHex(0x3b4252);
-      this.dashMat.color.setHex(0x4b5563);
+      this.edgeLineMat.color.setHex(0x8a94a6);
+      this.edgeLineMat.opacity = 0.82;
+      this.dashMat.color.setHex(0xa3acba);
+      this.dashMat.opacity = 0.8;
       for (const tm of this.tickMats) tm.opacity = 0.58;
     }
   }

@@ -2,17 +2,22 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  FlaskConical,
   Filter,
   KeyRound,
+  Network,
   Search,
   Sparkles,
+  Upload,
 } from 'lucide-react';
 import {
   analyzeQnxTrace,
   askByokCopilot,
   compileNaturalLanguageToFilter,
+  discoverTraceTopology,
   type CopilotAnswerResult,
 } from '../../../../shared/aiForensics';
+import { buildGenericKev } from '../../../../shared/kevSynth';
 import type { QnxTracePacket } from '../../data/qnxDissector';
 import { copyTextSafe } from '../../utils/clipboard';
 import type { ScenarioId } from '../../types';
@@ -24,6 +29,14 @@ interface AiForensicsViewProps {
   traceEpoch?: number;
   onJumpToPacketNo: (packetNo: number) => void;
   onApplyFilter: (expr: string) => void;
+  onImportTraceFile?: (file: File) => Promise<string>;
+  onOpenPolicySandbox?: () => void;
+}
+
+function fmtUs(us: number): string {
+  if (us >= 1_000_000) return `${(us / 1_000_000).toFixed(2)} s`;
+  if (us >= 1000) return `${(us / 1000).toFixed(1)} ms`;
+  return `${us.toFixed(0)} µs`;
 }
 
 const SAMPLE_PROMPTS = [
@@ -56,6 +69,8 @@ export function AiForensicsView({
   traceEpoch = 0,
   onJumpToPacketNo,
   onApplyFilter,
+  onImportTraceFile,
+  onOpenPolicySandbox,
 }: AiForensicsViewProps) {
   const [question, setQuestion] = useState('Why did QNX stop safely?');
   const [nlResult, setNlResult] = useState<CopilotAnswerResult | null>(null);
@@ -81,6 +96,21 @@ export function AiForensicsView({
     () => analyzeQnxTrace(pktList, { sourceLabel: traceSourceLabel, scenario }),
     [pktList, traceSourceLabel, scenario],
   );
+
+  const discovery = useMemo(() => discoverTraceTopology(pktList), [pktList]);
+  const [genericMsg, setGenericMsg] = useState('');
+  const loadGenericTrace = async () => {
+    if (!onImportTraceFile) return;
+    setGenericMsg('Generating generic sensor_hub / nav_daemon / rogue_app .kev…');
+    try {
+      const bytes = buildGenericKev({ seed: 0x5eed });
+      const file = new File([new Uint8Array(bytes)], 'generic_sensor_hub.kev', { type: 'application/octet-stream' });
+      setGenericMsg(await onImportTraceFile(file));
+    } catch (err) {
+      setGenericMsg(err instanceof Error ? err.message : 'Generic trace import failed');
+    }
+  };
+  const maxEdge = discovery.hotEdges[0]?.count ?? 1;
 
   const liveNl = useMemo(
     () => compileNaturalLanguageToFilter(question, pktList),
@@ -305,6 +335,79 @@ export function AiForensicsView({
               </div>
             ))}
           </div>
+          {onOpenPolicySandbox && (
+            <button type="button" className="pill-btn subtle copilot-policy-link" onClick={onOpenPolicySandbox}>
+              <FlaskConical size={11} />
+              <span>What-if: weaken a protection in the Policy Sandbox</span>
+            </button>
+          )}
+        </div>
+
+        <div className="evidence-card discovery-card">
+          <div className="card-head-row">
+            <div className="card-kicker">
+              <Network size={12} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+              Zero-Config Trace Auto-Discovery
+            </div>
+            <span className="mono verified-badge">GENERIC · NO HARDCODED NAMES</span>
+          </div>
+          <div className="discovery-stats mono">
+            <span><b>{discovery.processCount}</b> processes</span>
+            <span><b>{discovery.edgeCount}</b> IPC channels</span>
+            <span><b>{discovery.signalBursts.length}</b> signal bursts</span>
+            <span><b>{fmtUs(discovery.durationUs)}</b> span</span>
+          </div>
+          <div className="discovery-grid">
+            <div className="discovery-block">
+              <div className="discovery-sub mono">Top IPC hot edges</div>
+              {discovery.hotEdges.slice(0, 5).map((e) => (
+                <div key={`${e.src}-${e.dst}`} className="discovery-edge" title={`${e.src} -> ${e.dst}: ${JSON.stringify(e.kinds)}`}>
+                  <span className="discovery-edge-lbl mono">
+                    {e.src} <i>→</i> {e.dst}
+                  </span>
+                  <span className="discovery-bar">
+                    <span style={{ width: `${Math.max(4, (e.count / maxEdge) * 100)}%` }} className={e.errors > 0 ? 'err' : ''} />
+                  </span>
+                  <span className="discovery-edge-n mono">{e.count.toLocaleString()}</span>
+                </div>
+              ))}
+              {discovery.hotEdges.length === 0 && <div className="muted-caption">No IPC edges in this trace.</div>}
+            </div>
+            <div className="discovery-block">
+              <div className="discovery-sub mono">Priority bands</div>
+              <div className="discovery-bands">
+                {discovery.priorityBands.slice(0, 6).map((b) => (
+                  <span key={b.prio} className="discovery-band mono" title={b.processes.join(', ')}>
+                    p{b.prio} <b>×{b.processes.length}</b>
+                  </span>
+                ))}
+              </div>
+              <div className="discovery-sub mono">Signal / fault bursts</div>
+              {discovery.signalBursts.slice(0, 2).map((b) => (
+                <div key={b.startUs} className="discovery-line mono">
+                  <b className="err-text">{b.count}×</b> {Object.keys(b.signals).join('/')} → {b.targets.slice(0, 2).join(', ')}
+                  <span className="muted-caption"> @{fmtUs(b.startUs)}</span>
+                </div>
+              ))}
+              <div className="discovery-sub mono">Run-queue starvation risk</div>
+              {discovery.starvation.slice(0, 2).map((st) => (
+                <div key={st.name} className="discovery-line mono">
+                  <span className={`discovery-risk r-${st.risk.toLowerCase()}`}>{st.risk}</span> {st.name}
+                  <span className="muted-caption"> max {fmtUs(st.maxReadyWaitUs)} READY</span>
+                </div>
+              ))}
+              {discovery.starvation.length === 0 && <div className="muted-caption">No THREADY→THRUNNING samples.</div>}
+            </div>
+          </div>
+          {onImportTraceFile && (
+            <div className="discovery-foot">
+              <button type="button" className="pill-btn subtle discovery-generic-btn" onClick={() => void loadGenericTrace()}>
+                <Upload size={11} />
+                <span>Load generic non-Aegis .kev (sensor_hub · nav_daemon · rogue_app)</span>
+              </button>
+              {genericMsg && <span className="mono muted-caption discovery-msg">{genericMsg}</span>}
+            </div>
+          )}
         </div>
 
         <div className="evidence-card">

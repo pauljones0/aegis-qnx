@@ -37,6 +37,8 @@ export interface KevParsedResult {
     srcPid: number;
     srcUid: number;
     srcPrio: number;
+    threadId?: number;
+    recordedPriority?: number;
     dst: string;
     dstPid?: number;
     op: string;
@@ -81,7 +83,7 @@ export interface KevParsedResult {
 
 export function parseKev(
   input: Uint8Array | ArrayBuffer,
-  options?: { maxEvents?: number; sourceFile?: string },
+  options?: { maxEvents?: number; sourceFile?: string; aegisUserEvents?: boolean },
 ): KevParsedResult;
 
 export function parseTraceprinterOutput(text: string): {

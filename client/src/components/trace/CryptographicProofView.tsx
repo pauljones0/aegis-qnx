@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FileCode2,
+  Info,
   PlugZap,
   RefreshCw,
   Upload,
@@ -155,6 +156,48 @@ function parseAbilityRows(raw: string): ParsedAbilityRow[] {
   return rows;
 }
 
+interface SlogLine {
+  time: string;
+  buffer: string;
+  level: string;
+  message: string;
+  raw: string;
+}
+
+function parseSlogLines(raw: string, limit = 14): SlogLine[] {
+  return raw
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0)
+    .slice(-limit)
+    .map((line) => {
+      const m = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\.\d{3})\s+(\S+)\s+(\S+)\s+(\d+)\s+(.*)$/);
+      if (!m) return { time: '', buffer: '', level: '', message: line.replace(/\s{3,}/g, '  '), raw: line };
+      return { time: m[1], buffer: m[2], level: m[4], message: m[5].replace(/\s{2,}/g, ' '), raw: line };
+    });
+}
+
+function slogTone(msg: string): string {
+  if (/EPERM|denied|DENY|ESRCH|SIG(KILL|SEGV)|blocked/i.test(msg)) return 'crit';
+  if (/SPORADIC|WATCHDOG|TORQUE_CUT|respawn|PROCESS_DEATH/i.test(msg)) return 'warn';
+  return '';
+}
+
+/** Least-privilege rationale for cells that look surprising in `pidin abilities`. */
+function abilityNote(proc: string, ability: 'brake_write' | 'motor_write', mask: string): string | null {
+  const granted = mask.includes('N') || mask.includes('R');
+  if (proc === 'aegis-brake' && ability === 'motor_write' && granted) {
+    return 'Least privilege: aegis-brake legitimately holds aegis/motor_write (RNLI) solely for the AEB -> Motor DCMD_AEGIS_TORQUE_CUT interlock — granted in qnx/aegis.secpol `allow aegis_brake_t self:ability { ... aegis/motor_write }`.';
+  }
+  if (proc === 'aegis-infotainment' && !granted) {
+    return `Untrusted UID 200 (aegis_ivi_t): ${mask} = no root/non-root grant, locked & inherited. Zero actuator write abilities — every devctl spoof returns EPERM.`;
+  }
+  if (proc === 'aegis-planner' && granted) {
+    return 'aegis-planner is the commanding ECU: it is the only non-actuator process allowed to write brake & torque setpoints.';
+  }
+  return null;
+}
+
 export function CryptographicProofView({
   evidence,
   targetStatus,
@@ -195,6 +238,7 @@ export function CryptographicProofView({
   const pidinRows = useMemo(() => parsePidinRows(evidence?.pidin ?? ''), [evidence?.pidin]);
   const secpolTypeMap = useMemo(() => parseSecpolTypeMap(evidence?.secpolTypes ?? ''), [evidence?.secpolTypes]);
   const abilityRows = useMemo(() => parseAbilityRows(evidence?.abilities ?? ''), [evidence?.abilities]);
+  const slogLines = useMemo(() => parseSlogLines(evidence?.slog2info ?? ''), [evidence?.slog2info]);
 
   const handleModePick = (m: TargetConnectionMode) => {
     setAttachMode(m);
@@ -464,8 +508,11 @@ export function CryptographicProofView({
 
         {abilityRows.length > 0 && (
           <div className="evidence-card">
-            <div className="card-kicker">Kernel Ability Locks (pidin abilities · 6 Custom Abilities)</div>
-            <table className="proc-table">
+            <div className="card-head-row">
+              <div className="card-kicker">Kernel Ability Locks (pidin abilities · 6 Custom Abilities)</div>
+              <span className="mono verified-badge">LEAST PRIVILEGE</span>
+            </div>
+            <table className="proc-table ability-lock-table">
               <thead>
                 <tr>
                   <th>Process</th>
@@ -476,23 +523,58 @@ export function CryptographicProofView({
                 </tr>
               </thead>
               <tbody>
-                {abilityRows.map((row) => (
-                  <tr key={row.name}>
-                    <td className="mono">{row.name}</td>
-                    <td className="mono">{row.prioCap}</td>
-                    <td className={`mono ${row.brakeWrite.includes('N') ? 'ok-text' : 'err-text'}`}>
-                      {row.brakeWrite}
-                    </td>
-                    <td className={`mono ${row.motorWrite.includes('N') ? 'ok-text' : 'err-text'}`}>
-                      {row.motorWrite}
-                    </td>
-                    <td className={`mono ${row.lidarRead.includes('N') ? 'ok-text' : 'muted-caption'}`}>
-                      {row.lidarRead}
-                    </td>
-                  </tr>
-                ))}
+                {abilityRows.map((row) => {
+                  const bwNote = abilityNote(row.name, 'brake_write', row.brakeWrite);
+                  const mwNote = abilityNote(row.name, 'motor_write', row.motorWrite);
+                  const isIvi = row.name === 'aegis-infotainment';
+                  return (
+                    <tr key={row.name} className={isIvi ? 'ability-row-untrusted' : ''}>
+                      <td className="mono">
+                        {row.name}
+                        {isIvi && <span className="ability-deny-badge mono">UID 200 · DENY</span>}
+                      </td>
+                      <td className="mono">{row.prioCap}</td>
+                      <td
+                        className={`mono ${row.brakeWrite.includes('N') ? 'ok-text' : 'err-text'} ${bwNote ? 'ability-annotated' : ''}`}
+                        title={bwNote ?? undefined}
+                      >
+                        {row.brakeWrite}
+                        {bwNote && <Info size={10} className="ability-info-icon" />}
+                      </td>
+                      <td
+                        className={`mono ${row.motorWrite.includes('N') ? 'ok-text' : 'err-text'} ${mwNote ? 'ability-annotated' : ''}`}
+                        title={mwNote ?? undefined}
+                      >
+                        {row.motorWrite}
+                        {mwNote && <Info size={10} className="ability-info-icon" />}
+                        {row.name === 'aegis-brake' && mwNote && <span className="ability-interlock-tag mono">TORQUE_CUT</span>}
+                      </td>
+                      <td className={`mono ${row.lidarRead.includes('N') ? 'ok-text' : 'muted-caption'}`}>
+                        {row.lidarRead}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
+            <div className="ability-legend">
+              <div className="ability-note ok">
+                <Info size={11} />
+                <span>
+                  <b className="mono">aegis-brake · motor_write RNLI</b> is intentional least privilege: the AEB actuator
+                  must assert <code>DCMD_AEGIS_TORQUE_CUT</code> on the motor ECU (brake → motor interlock) — granted only in
+                  the <code>allow aegis_brake_t</code> block of <code>qnx/aegis.secpol</code>.
+                </span>
+              </div>
+              <div className="ability-note crit">
+                <Info size={11} />
+                <span>
+                  <b className="mono">aegis-infotainment (UID 200) · --LI</b> on every actuator write = <b>DENY</b>: no root
+                  or non-root grant, locked &amp; inherited, so all UID-200 devctl spoofs return <code>EPERM</code>.
+                </span>
+              </div>
+              <div className="ability-mask-key mono">R root · N non-root · L locked · I inherited</div>
+            </div>
             <details className="raw-dump-toggle">
               <summary>Raw pidin -p &lt;pid&gt; abilities dump</summary>
               <pre className="evidence-pre">{evidence?.abilities}</pre>
@@ -501,14 +583,29 @@ export function CryptographicProofView({
         )}
 
         <div className="evidence-card">
-          <div className="card-kicker">System Logger Audit Tail (slog2info)</div>
-          <pre className="evidence-pre">
-            {(evidence?.slog2info || 'Loading slog2info tail...')
-              .split('\n')
-              .slice(-14)
-              .map((line) => line.replace(/\s{3,}/g, '  '))
-              .join('\n')}
-          </pre>
+          <div className="card-head-row">
+            <div className="card-kicker">System Logger Audit Tail (slog2info)</div>
+            <span className="mono muted-caption">{slogLines.length} lines · wrapped</span>
+          </div>
+          {slogLines.length === 0 ? (
+            <pre className="evidence-pre">Loading slog2info tail...</pre>
+          ) : (
+            <div className="slog-audit mono" role="log" aria-label="QNX slog2info audit tail">
+              {slogLines.map((ln, i) => (
+                <div key={`${i}-${ln.time}`} className={`slog-line ${slogTone(ln.message)}`} title={ln.raw}>
+                  {ln.time ? (
+                    <>
+                      <span className="slog-time">{ln.time.replace(/^\w{3}\s+\d{1,2}\s+/, '')}</span>
+                      <span className="slog-buf">{ln.buffer.replace(/\.\d+$/, '')}</span>
+                      <span className="slog-msg">{ln.message}</span>
+                    </>
+                  ) : (
+                    <span className="slog-msg full">{ln.message}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="evidence-card">

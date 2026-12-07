@@ -718,6 +718,23 @@ export function PacketDissectorView({
           </span>
         </div>
 
+        {/* Quick Filter Chips (inline with the display filter — one compact toolbar) */}
+        <div className="ws-quick-chips" role="toolbar" aria-label="Quick capture filters">
+          {QUICK_FILTERS.map((qf) => {
+            const active = filterExpr.trim() === qf.expr;
+            return (
+              <button
+                key={qf.id}
+                type="button"
+                className={`ws-qchip ${qf.tone ?? 'neutral'} ${active ? 'active' : ''}`}
+                onClick={() => onFilterChange(qf.expr)}
+              >
+                {qf.label}
+              </button>
+            );
+          })}
+        </div>
+
         <button
           type="button"
           className={`pill-btn subtle ${followPlayhead ? 'active-pill' : ''}`}
@@ -788,23 +805,6 @@ export function PacketDissectorView({
         <span className="ws-match-count mono">
           {filteredPackets.length.toLocaleString()} / {packets.length.toLocaleString()} frames
         </span>
-      </div>
-
-      {/* Quick Filter Chips */}
-      <div className="ws-quick-chips" role="toolbar" aria-label="Quick capture filters">
-        {QUICK_FILTERS.map((qf) => {
-          const active = filterExpr.trim() === qf.expr;
-          return (
-            <button
-              key={qf.id}
-              type="button"
-              className={`ws-qchip ${qf.tone ?? 'neutral'} ${active ? 'active' : ''}`}
-              onClick={() => onFilterChange(qf.expr)}
-            >
-              {qf.label}
-            </button>
-          );
-        })}
       </div>
 
       {/* 3-Pane Debugger Layout */}
