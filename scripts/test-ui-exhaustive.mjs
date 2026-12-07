@@ -663,6 +663,25 @@ async function captureChampionshipScreens(cdp, baseUrl) {
     console.log(`[capture] ${name}`);
   };
   const tab = (label) => evalJs(cdp, `Array.from(document.querySelectorAll('.wb-tab')).find((b) => b.textContent.includes(${JSON.stringify(label)}))?.click()`);
+  const assertXraySkyDock = async () => {
+    const dock = await evalJs(cdp, `(() => {
+      const stage = document.querySelector('.split-stage').getBoundingClientRect();
+      const mono = document.querySelector('.xray-monolith-box').getBoundingClientRect();
+      const qnx = document.querySelector('.xray-qnx-wrap').getBoundingClientRect();
+      const cards = [...document.querySelectorAll('.xray-sandbox-card')];
+      const rows = new Set(cards.map((card) => card.getBoundingClientRect().top));
+      return {
+        top: mono.top - stage.top,
+        height: Math.max(mono.height, qnx.height),
+        bottom: Math.max(mono.bottom, qnx.bottom),
+        dividerClear: mono.right < stage.width / 2 && qnx.left > stage.width / 2,
+        chips: cards.length,
+        rows: rows.size,
+      };
+    })()`);
+    assert(dock.top === 26 && dock.height <= 62 && dock.bottom < 205 && dock.dividerClear &&
+      dock.chips === 5 && dock.rows === 1, `X-Ray dock extends outside the sky strip: ${JSON.stringify(dock)}`);
+  };
   const scenario = `${baseUrl}/?scenario=chaos_storm&tick=24&paused=1`;
   await openReady(cdp, scenario);
   await waitUntil(cdp, `(document.querySelector('.target-status-pill')?.textContent || '').includes('SHA-256')`, 'Verified chaos_storm preset');
@@ -688,12 +707,14 @@ async function captureChampionshipScreens(cdp, baseUrl) {
     assert(axis.labels.join(' ') === 'T1 T15 T30 T45 T60 T75', `Incorrect chart ticks: ${axis.labels}`);
     assert(axis.size >= 11 && axis.size <= 11.5 && axis.gridlines === axis.labels.length, JSON.stringify(axis));
   }
+  await assertXraySkyDock();
   await capture('03-scheduler-xray.png');
 
   await openReady(cdp, scenario);
   await evalJs(cdp, `document.querySelector('.judge-tour-trigger')?.click()`);
   await waitUntil(cdp, `Boolean(document.querySelector('.judge-tour-spotlight')) && document.querySelector('.judge-tour-step')?.textContent.trim() === '1/5'`, 'Judge Tour dock rendered');
   await assertTourDock(cdp);
+  await assertXraySkyDock();
   await capture('04-judge-tour.png');
   await openReady(cdp, scenario);
   await tab('Policy Sandbox');
@@ -718,6 +739,13 @@ async function captureChampionshipScreens(cdp, baseUrl) {
     [...document.querySelectorAll('.slog-process')].some((name) =>
       name.textContent === 'aegis_infotainment' && name.clientWidth >= 140 && name.scrollWidth <= name.clientWidth)`);
   assert(proofAtTop, 'Target & Proof starts at the top with full infotainment process name');
+  const proofColumns = await evalJs(cdp, `[...document.querySelectorAll('.ws-proof-col')].map((column) => {
+    const card = column.lastElementChild;
+    const bottom = card.getBoundingClientRect().bottom;
+    return { bottom, voidPx: bottom - card.lastElementChild.getBoundingClientRect().bottom };
+  })`);
+  assert(proofColumns.length === 3 && proofColumns.every(({ bottom, voidPx }) =>
+    bottom >= 1060 && bottom <= 1070 && voidPx <= 40), `Target & Proof columns do not fit: ${JSON.stringify(proofColumns)}`);
   await capture('07-target-proof.png');
 
   await openReady(cdp, scenario.replace('tick=24', 'tick=22'));

@@ -689,41 +689,36 @@ body,
 .xray-overlay {
   position: absolute;
   top: 26px;
-  left: 0;
-  right: 0;
-  bottom: 58px;
+  left: 10px;
+  right: 10px;
   z-index: 20;
   pointer-events: none;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  align-items: start;
-  gap: 18px;
-  padding: 0 14px;
-  overflow-y: auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
 }
 
 .xray-pane {
-  display: flex;
-  flex-direction: column;
-}
-
-.xray-pane.left,
-.xray-pane.right {
-  align-items: flex-start;
+  min-width: 0;
 }
 
 .xray-monolith-box,
 .xray-qnx-wrap {
-  pointer-events: auto;
-  width: 100%;
-  max-width: 520px;
-  border-radius: 14px;
-  padding: 12px 14px;
+  min-height: 58px;
+  border-radius: 10px;
+  padding: 5px 8px;
   background: var(--glass-bg);
   backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-float);
+}
+
+.xray-monolith-box {
+  max-width: 510px;
+}
+
+.xray-qnx-wrap {
+  position: relative;
+  pointer-events: auto;
 }
 
 .xray-monolith-box.failed {
@@ -736,21 +731,24 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
 }
 
 .xray-box-title {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12px;
+  gap: 5px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--ink-primary);
+  white-space: nowrap;
 }
 
 .xray-state-note {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .xray-monolith-box.failed .xray-state-note {
@@ -759,16 +757,15 @@ body,
 }
 
 .xray-mono-modules {
-  margin-top: 10px;
+  margin-top: 4px;
+  min-height: 26px;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 9px 10px;
-  border-radius: 9px;
+  gap: 9px;
+  border-radius: 6px;
   border: 1px dashed var(--border-strong);
-  font-size: 11.5px;
+  font-size: 10.5px;
   color: var(--ink-secondary);
 }
 
@@ -781,21 +778,23 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 10px;
+  margin-bottom: 4px;
 }
 
 .xray-shield-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--accent-teal);
+  white-space: nowrap;
 }
 
 .xray-hint {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--ink-muted);
+  white-space: nowrap;
 }
 
 .xray-sandbox-row {
@@ -805,12 +804,14 @@ body,
 }
 
 .xray-sandbox-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 8px 9px;
-  border-radius: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'title title' 'meta status';
+  align-items: center;
+  gap: 1px 5px;
+  min-width: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
   border: 1px solid var(--border-hair);
   background: rgba(128, 138, 152, 0.08);
   color: var(--ink-primary);
@@ -841,7 +842,8 @@ body,
 }
 
 .sb-top {
-  width: 100%;
+  grid-area: title;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -849,8 +851,11 @@ body,
 }
 
 .sb-title {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .respawn-spin {
@@ -858,24 +863,59 @@ body,
 }
 
 .sb-meta {
+  grid-area: meta;
   display: flex;
-  gap: 7px;
-  font-size: 10.5px;
+  gap: 5px;
+  font-size: 9.5px;
   color: var(--ink-muted);
 }
 
 .sb-status {
-  font-size: 10.5px;
+  grid-area: status;
+  justify-self: end;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: var(--accent-teal);
+  background: var(--accent-teal-soft);
+  font-size: 9.5px;
   font-weight: 500;
-  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.xray-sandbox-card.active-shield .sb-status {
+  color: var(--accent-amber);
+  background: var(--accent-amber-soft);
+}
+
+.xray-sandbox-card.down .sb-status {
+  color: var(--accent-coral);
+  background: var(--accent-coral-soft);
 }
 
 .xray-popover {
-  margin-top: 10px;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(100%, 360px);
   padding: 10px 12px;
   border-radius: 11px;
   background: var(--glass-strong);
   border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-float);
+}
+
+@media (max-width: 1500px) {
+  .xray-qnx-header .xray-state-note { display: none; }
+
+  .xray-sandbox-card {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'title' 'meta' 'status';
+    gap: 0;
+    line-height: 1.1;
+  }
+
+  .xray-sandbox-card .sb-status { padding-block: 0; }
+  .xray-sandbox-card .sb-status { justify-self: start; }
 }
 
 .popover-head {
@@ -2455,23 +2495,58 @@ body,
 .ws-proof-grid {
   flex: 1;
   overflow-y: auto;
-  padding: 14px 18px 24px;
+  padding: 14px 18px;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-  gap: 14px;
-  align-items: start;
+  gap: 12px;
+  align-items: stretch;
 }
 
 .ws-proof-col {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
+}
+
+.proof-provenance h2 {
+  margin-top: 0;
+}
+
+.proof-provenance-steps {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.proof-provenance-steps dt {
+  color: var(--accent-teal);
+  font-weight: 600;
+}
+
+.proof-provenance-steps dd {
+  margin: 0;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.proof-provenance-steps code {
+  color: var(--ink-primary);
 }
 
 @media (min-width: 1600px) {
   .ws-proof-grid {
     grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.13fr) minmax(0, 0.95fr);
   }
+
+  .ws-proof-col > .evidence-card { padding: 12px 14px; }
+  .ws-proof-col > .evidence-card:last-child { flex-grow: 1; }
+  .ws-proof-audit .slog-audit { max-height: 302px; }
+  .ws-proof-audit .api-map-list { gap: 5px; }
+  .ws-proof-audit .api-map-item { padding: 5px 9px; }
 }
 
 @media (min-width: 900px) and (max-width: 1599px) {
@@ -4344,117 +4419,6 @@ body,
   .ws-sched-shell .ws-charts-pair { grid-template-columns: 1fr; }
 }
 
-/* ---- Kernel X-Ray: frame the scene from the corners, never cover the ego EVs ---- */
-.xray-overlay {
-  top: 24px;
-  bottom: 60px;
-  gap: 0;
-  padding: 0 12px;
-  overflow: visible;
-}
-
-.xray-pane.right {
-  align-items: flex-end;
-}
-
-.xray-monolith-box {
-  max-width: 330px;
-  padding: 9px 11px;
-  border-radius: 12px;
-}
-
-.xray-mono-modules {
-  margin-top: 7px;
-  padding: 5px 8px;
-  gap: 6px;
-  font-size: 10.5px;
-}
-
-.xray-qnx-wrap {
-  position: relative;
-  width: 232px;
-  max-width: 232px;
-  padding: 8px 9px;
-  border-radius: 12px;
-}
-
-.xray-qnx-header {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  margin-bottom: 6px;
-}
-
-.xray-shield-badge {
-  font-size: 10.5px;
-}
-
-.xray-hint {
-  font-size: 9.5px;
-}
-
-.xray-sandbox-row {
-  grid-template-columns: 1fr;
-  gap: 4px;
-}
-
-.xray-sandbox-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    'title status'
-    'meta status';
-  align-items: center;
-  column-gap: 6px;
-  row-gap: 0;
-  padding: 4px 8px;
-  border-radius: 8px;
-}
-
-.xray-sandbox-card .sb-top { grid-area: title; }
-.xray-sandbox-card .sb-meta { grid-area: meta; font-size: 9.5px; }
-
-.xray-sandbox-card .sb-title {
-  font-size: 10.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.xray-sandbox-card .sb-status {
-  grid-area: status;
-  justify-self: end;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(128, 138, 152, 0.12);
-  font-size: 9.5px;
-  white-space: nowrap;
-}
-
-.xray-sandbox-card.active-shield .sb-status {
-  background: var(--accent-amber-soft);
-  color: var(--accent-amber);
-}
-
-.xray-sandbox-card.down .sb-status {
-  background: var(--accent-coral-soft);
-  color: var(--accent-coral);
-}
-
-.xray-sandbox-card:not(.active-shield):not(.down) .sb-status {
-  color: var(--accent-teal);
-  background: var(--accent-teal-soft);
-}
-
-.xray-popover {
-  position: absolute;
-  top: 0;
-  right: calc(100% + 8px);
-  width: 330px;
-  margin-top: 0;
-  box-shadow: var(--shadow-float);
-}
-
 /* ---- Policy Sandbox (What-If) ---- */
 .secpol-sandbox {
   flex: 1;
@@ -5449,7 +5413,7 @@ body,
 
 .ws-proof-grid .proc-table th,
 .ws-proof-grid .proc-table td {
-  padding-block: 6px;
+  padding-block: 4.5px;
 }
 
 .ws-proof-grid .evidence-pre,

@@ -158,7 +158,8 @@ function buildWheelSpinners(group: THREE.Group, isQnx: boolean, caliperMat: THRE
   const rotorMat = new THREE.MeshStandardMaterial({ color: 0x929ca7, metalness: 0.65, roughness: 0.39 });
   const hubMat = new THREE.MeshStandardMaterial({ color: isQnx ? 0x176d71 : 0x334c69, metalness: 0.45, roughness: 0.38 });
   const fenderMat = new THREE.MeshPhysicalMaterial({
-    color: isQnx ? 0xa9b3c0 : 0x9ba8b7, metalness: 0.47, roughness: 0.31, clearcoat: 0.6, side: THREE.DoubleSide,
+    color: 0x0d1422, metalness: 0.38, roughness: 0.21,
+    clearcoat: 0.95, clearcoatRoughness: 0.12, side: THREE.DoubleSide,
   });
   const lipMat = new THREE.MeshPhysicalMaterial({
     color: 0x0b1018, metalness: 0.26, roughness: 0.25,
@@ -228,7 +229,7 @@ function buildWheelSpinners(group: THREE.Group, isQnx: boolean, caliperMat: THRE
   return spinners;
 }
 
-function addRockerTrim(group: THREE.Group): void {
+function addRockerTrim(group: THREE.Group, isQnx: boolean): void {
   const profile = new THREE.Shape();
   profile.moveTo(-1.02, 0.245);
   profile.lineTo(1.06, 0.245);
@@ -238,7 +239,9 @@ function addRockerTrim(group: THREE.Group): void {
   const geometry = new THREE.ExtrudeGeometry(profile, {
     depth: 0.009, bevelSize: 0.003, bevelThickness: 0.003, bevelSegments: 2,
   });
-  const material = new THREE.MeshStandardMaterial({ color: 0x99a9bc, metalness: 0.78, roughness: 0.31 });
+  const material = new THREE.MeshStandardMaterial({
+    color: isQnx ? 0x2dd4bf : 0x3b82f6, metalness: 0.72, roughness: 0.24,
+  });
   for (const side of [-1, 1]) {
     const strip = new THREE.Mesh(geometry, material);
     strip.rotation.y = side * Math.PI / 2;
@@ -340,7 +343,7 @@ export async function buildEgoGlbRig(
     paint.normalScale.setScalar(0.028);
   }
   group.add(modelRoot);
-  addRockerTrim(group);
+  addRockerTrim(group, isQnx);
 
   // Subtle crimson LED brake lightbar + CHMSL flush with rear beltline & top rear glass
   const taillightMat = new THREE.MeshStandardMaterial({

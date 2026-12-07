@@ -51,7 +51,7 @@ export const CAMERA_PRESETS: Record<
   topdown: { pos: [0, 31.0, 7.6], target: [0, 0.0, 8.2], fov: 44, label: 'Top-Down' },
   side: { pos: [34.5, 4.6, 6.8], target: [0, 0.75, 6.8], fov: 44, label: 'Side Profile' },
   studio: { pos: [4.8, 1.85, -5.8], target: [0, 0.70, 3.4], fov: 40, label: 'Studio 3/4' },
-  wheel: { pos: [5.1, 1.45, 3.65], target: [0.59, 0.62, 1.53], fov: 31, label: 'Wheel & Brake Detail' },
+  wheel: { pos: [4.43, 1.26, 3.33], target: [0.59, 0.62, 1.53], fov: 31, label: 'Wheel & Brake Detail' },
 };
 
 export class FsdLaneWorld {

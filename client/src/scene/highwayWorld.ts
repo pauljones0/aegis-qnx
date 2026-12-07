@@ -213,10 +213,10 @@ export class HighwayWorld {
 
   setTheme(theme: StudioTheme): void {
     const light = theme === 'light';
-    const horizon = light ? 0xdbe8ef : 0x1d4b82;
+    const horizon = light ? 0xdbe8ef : 0x1c4a80;
     this.skyMat.uniforms.uHorizon.value.setHex(horizon);
-    this.skyMat.uniforms.uMid.value.setHex(light ? 0xa9c6dd : 0x12335c);
-    this.skyMat.uniforms.uZenith.value.setHex(light ? 0x739cc5 : 0x071730);
+    this.skyMat.uniforms.uMid.value.setHex(light ? 0xa9c6dd : 0x0e2b54);
+    this.skyMat.uniforms.uZenith.value.setHex(light ? 0x739cc5 : 0x040e21);
     (this.scene.background as THREE.Color).setHex(horizon);
     const fog = this.scene.fog as THREE.Fog;
     fog.color.setHex(light ? horizon : 0x112540);
