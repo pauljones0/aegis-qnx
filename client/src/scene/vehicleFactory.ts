@@ -13,6 +13,160 @@ export interface EgoVehicleRig {
   headlightBeamMat: THREE.ShaderMaterial | null;
   sensorBeaconMat: THREE.MeshStandardMaterial | null;
   shadowMesh: THREE.Mesh;
+  /** Spinning rim + tread assemblies (rotation.x driven by v / r each frame) */
+  wheelSpinners: THREE.Object3D[];
+  wheelRadiusM: number;
+  /** Emissive AEB flare sprites (taillights + CHMSL) */
+  brakeFlares: THREE.Sprite[];
+  brakeFlareMat: THREE.SpriteMaterial;
+  headlightGlowMat: THREE.SpriteMaterial;
+}
+
+const EGO_WHEEL_RADIUS_M = 0.355;
+const EGO_WHEEL_CENTERS: Array<[number, number]> = [
+  [-1, -1.42],
+  [1, -1.42],
+  [-1, 1.49],
+  [1, 1.49],
+];
+
+function makeCanvas(w: number, h: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D | null } {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  return { canvas, ctx: canvas.getContext('2d') };
+}
+
+/** Procedural 5-spoke aero rim + tyre sidewall (spin is visible in studio / side cameras). */
+function createRimTexture(accent: string): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(256, 256);
+  if (ctx) {
+    const c = 128;
+    ctx.clearRect(0, 0, 256, 256);
+    ctx.fillStyle = '#121418';
+    ctx.beginPath();
+    ctx.arc(c, c, 127, 0, Math.PI * 2);
+    ctx.fill();
+    // Sidewall ribs make rotation readable
+    ctx.strokeStyle = 'rgba(120, 128, 140, 0.55)';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 24; i += 1) {
+      const a = (i / 24) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(c + Math.cos(a) * 104, c + Math.sin(a) * 104);
+      ctx.lineTo(c + Math.cos(a) * 118, c + Math.sin(a) * 118);
+      ctx.stroke();
+    }
+    const rimGrad = ctx.createRadialGradient(c, c, 20, c, c, 92);
+    rimGrad.addColorStop(0, '#d8dee6');
+    rimGrad.addColorStop(0.7, '#9aa4b2');
+    rimGrad.addColorStop(1, '#5d6673');
+    ctx.fillStyle = rimGrad;
+    ctx.beginPath();
+    ctx.arc(c, c, 92, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#1b1f26';
+    for (let i = 0; i < 5; i += 1) {
+      const a0 = (i / 5) * Math.PI * 2 + 0.28;
+      const a1 = a0 + 0.62;
+      ctx.beginPath();
+      ctx.moveTo(c + Math.cos(a0) * 34, c + Math.sin(a0) * 34);
+      ctx.arc(c, c, 84, a0, a1);
+      ctx.lineTo(c + Math.cos(a1) * 34, c + Math.sin(a1) * 34);
+      ctx.arc(c, c, 34, a1, a0, true);
+      ctx.fill();
+    }
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.arc(c, c, 16, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Tread band texture wrapped around the tyre (visible from the chase camera). */
+function createTreadTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(64, 256);
+  if (ctx) {
+    ctx.fillStyle = '#16181d';
+    ctx.fillRect(0, 0, 64, 256);
+    ctx.fillStyle = '#2a2e36';
+    for (let y = 0; y < 256; y += 16) {
+      ctx.fillRect(6, y, 22, 7);
+      ctx.fillRect(36, y + 8, 22, 7);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 3);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Radial glow sprite texture for emissive lamp flares. */
+function createFlareTexture(r: number, g: number, b: number): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(128, 128);
+  if (ctx) {
+    const grad = ctx.createRadialGradient(64, 64, 2, 64, 64, 63);
+    grad.addColorStop(0, `rgba(255, 255, 255, 1)`);
+    grad.addColorStop(0.12, `rgba(${r}, ${g}, ${b}, 0.95)`);
+    grad.addColorStop(0.4, `rgba(${r}, ${g}, ${b}, 0.32)`);
+    grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+    // Horizontal anamorphic streak
+    const streak = ctx.createLinearGradient(0, 64, 128, 64);
+    streak.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0)`);
+    streak.addColorStop(0.5, `rgba(${r}, ${g}, ${b}, 0.55)`);
+    streak.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    ctx.fillStyle = streak;
+    ctx.fillRect(0, 61, 128, 6);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildWheelSpinners(group: THREE.Group, accent: string): THREE.Object3D[] {
+  const rimTex = createRimTexture(accent);
+  const treadTex = createTreadTexture();
+  const rimMat = new THREE.MeshStandardMaterial({
+    map: rimTex,
+    metalness: 0.55,
+    roughness: 0.38,
+    transparent: true,
+    alphaTest: 0.05,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const treadMat = new THREE.MeshStandardMaterial({ map: treadTex, metalness: 0.05, roughness: 0.92 });
+  const rimGeo = new THREE.CircleGeometry(EGO_WHEEL_RADIUS_M, 40);
+  const treadGeo = new THREE.CylinderGeometry(EGO_WHEEL_RADIUS_M + 0.004, EGO_WHEEL_RADIUS_M + 0.004, 0.27, 40, 1, true);
+  treadGeo.rotateZ(Math.PI / 2); // axle along X
+  const spinners: THREE.Object3D[] = [];
+  for (const [sx, zc] of EGO_WHEEL_CENTERS) {
+    // Outer rim disc faces outward (+/-X); spins about the X axle via the parent pivot
+    const pivot = new THREE.Group();
+    pivot.position.set(0, EGO_WHEEL_RADIUS_M, zc);
+    const rim = new THREE.Mesh(rimGeo, rimMat);
+    rim.rotation.y = sx * (Math.PI / 2);
+    rim.position.x = sx * 1.016;
+    rim.userData.ignorePick = true;
+    const tread = new THREE.Mesh(treadGeo, treadMat);
+    tread.position.x = sx * 0.855;
+    tread.userData.ignorePick = true;
+    pivot.add(rim, tread);
+    group.add(pivot);
+    spinners.push(pivot);
+  }
+  return spinners;
 }
 
 export interface HazardVehicleRig {
@@ -66,13 +220,16 @@ function createHeadlightBeamMesh(): { mesh: THREE.Mesh; mat: THREE.ShaderMateria
       varying vec2 vUv;
       uniform float uIntensity;
       void main() {
-        float longFade = smoothstep(0.0, 0.08, vUv.y) * pow(1.0 - smoothstep(0.08, 1.0, vUv.y), 1.65);
-        float spread = mix(0.18, 0.42, vUv.y);
-        float leftBeam = exp(-pow((vUv.x - (0.5 - mix(0.12, 0.16, vUv.y))) / spread, 2.0) * 3.8);
-        float rightBeam = exp(-pow((vUv.x - (0.5 + mix(0.12, 0.16, vUv.y))) / spread, 2.0) * 3.8);
-        float beam = clamp(leftBeam + rightBeam, 0.0, 1.0) * longFade;
-        vec3 col = mix(vec3(0.78, 0.90, 1.0), vec3(0.97, 0.98, 1.0), beam);
-        gl_FragColor = vec4(col, beam * 0.18 * uIntensity);
+        float longFade = smoothstep(0.0, 0.06, vUv.y) * pow(1.0 - smoothstep(0.06, 1.0, vUv.y), 1.45);
+        float spread = mix(0.14, 0.36, vUv.y);
+        float leftBeam = exp(-pow((vUv.x - (0.5 - mix(0.12, 0.17, vUv.y))) / spread, 2.0) * 4.6);
+        float rightBeam = exp(-pow((vUv.x - (0.5 + mix(0.12, 0.17, vUv.y))) / spread, 2.0) * 4.6);
+        // Crisp low-beam cut-off edge + hot spot near the bumper
+        float cutoff = smoothstep(0.86, 0.80, vUv.y);
+        float hot = exp(-pow((vUv.y - 0.18) / 0.12, 2.0)) * 0.35;
+        float beam = clamp(leftBeam + rightBeam, 0.0, 1.0) * longFade * cutoff;
+        vec3 col = mix(vec3(0.74, 0.88, 1.0), vec3(0.98, 0.99, 1.0), beam);
+        gl_FragColor = vec4(col, (beam * 0.24 + beam * hot) * uIntensity);
       }
     `,
     transparent: true,
@@ -167,6 +324,48 @@ export async function buildEgoGlbRig(
   beamMesh.userData.ignorePick = true;
   group.add(beamMesh);
 
+  const wheelSpinners = buildWheelSpinners(group, isQnx ? '#14b8a6' : '#60a5fa');
+
+  // Emissive AEB flare sprites: two corner lamps + CHMSL (scaled & strobed at 100% AEB)
+  const brakeFlareMat = new THREE.SpriteMaterial({
+    map: createFlareTexture(255, 40, 60),
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const brakeFlares: THREE.Sprite[] = [];
+  for (const [x, y, z, base] of [
+    [-0.8, 0.915, -2.14, 0.62],
+    [0.8, 0.915, -2.14, 0.62],
+    [0, 1.228, -1.7, 0.42],
+  ] as Array<[number, number, number, number]>) {
+    const sp = new THREE.Sprite(brakeFlareMat);
+    sp.position.set(x, y, z);
+    sp.scale.set(base, base * 0.55, 1);
+    sp.userData.baseScale = base;
+    sp.userData.ignorePick = true;
+    sp.renderOrder = 4;
+    group.add(sp);
+    brakeFlares.push(sp);
+  }
+
+  const headlightGlowMat = new THREE.SpriteMaterial({
+    map: createFlareTexture(196, 228, 255),
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  for (const x of [-0.74, 0.74]) {
+    const hg = new THREE.Sprite(headlightGlowMat);
+    hg.position.set(x, 0.74, 2.3);
+    hg.scale.set(0.5, 0.26, 1);
+    hg.userData.ignorePick = true;
+    group.add(hg);
+  }
+
   let sensorBeaconMat: THREE.MeshStandardMaterial | null = null;
   if (isQnx) {
     // Minimal low-profile windshield-header optical slit highlight (zero bulky cylinder puck)
@@ -214,6 +413,11 @@ export async function buildEgoGlbRig(
     headlightBeamMat,
     sensorBeaconMat,
     shadowMesh,
+    wheelSpinners,
+    wheelRadiusM: EGO_WHEEL_RADIUS_M,
+    brakeFlares,
+    brakeFlareMat,
+    headlightGlowMat,
   };
 }
 

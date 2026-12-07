@@ -6,6 +6,46 @@
  */
 import { compileDisplayFilter } from './qnxFilterCore.mjs';
 
+const IVI_SPORADIC_LABEL = 'aegis-infotainment (UID 200, prio 10 -> 2, 8ms/50ms budget)';
+
+/**
+ * Resolve which workload a SCHED_SPORADIC event actually throttled.
+ * Supervisors (e.g. a guardian sampling DCMD_PROC_TIDSTATUS, or a TraceEvent emitted on behalf of
+ * another PID) report the transition but are never the throttled thread.
+ * @param {Array<Record<string, any>>} sporadicPkts
+ * @param {Array<Record<string, any>>} list
+ */
+function resolveSporadicTarget(sporadicPkts, list) {
+  const pidNames = new Map();
+  for (let i = 0; i < list.length; i += 1) {
+    const p = list[i];
+    const pid = Number(p.srcPid ?? 0);
+    if (pid > 1 && p.src && !String(p.src).startsWith('pid:') && !pidNames.has(pid)) pidNames.set(pid, String(p.src));
+  }
+  const nameFor = (p) => {
+    const info = String(p.info ?? '');
+    const src = String(p.src ?? '');
+    if (/infotainment/i.test(src)) return src;
+    const named = info.match(/\b(aegis-[a-z]+)\b/i);
+    if (named && !/guardian/i.test(named[1])) return named[1].toLowerCase();
+    const pidMatch = info.match(/\bpid=(\d+)/);
+    if (pidMatch && pidNames.has(Number(pidMatch[1]))) return pidNames.get(Number(pidMatch[1]));
+    const dstPid = Number(p.dstPid ?? 0);
+    if (dstPid > 1 && pidNames.has(dstPid) && dstPid !== Number(p.srcPid ?? 0)) return pidNames.get(dstPid);
+    return null;
+  };
+  const scored = sporadicPkts.map((p) => ({ p, name: nameFor(p) }));
+  const pick =
+    scored.find((s) => s.name && /infotainment/i.test(s.name)) ??
+    scored.find((s) => s.name && !/guardian/i.test(s.name)) ??
+    scored[0];
+  const name = pick.name && !/guardian/i.test(pick.name) ? pick.name : 'aegis-infotainment';
+  const label = /infotainment/i.test(name)
+    ? IVI_SPORADIC_LABEL
+    : `${name} (prio 10 -> 2, 8ms/50ms budget)`;
+  return { packet: pick.p, name, label, reporter: String(pick.p.src ?? '') };
+}
+
 function makeSnippet(pkt) {
   return {
     packetNo: pkt.no,
@@ -151,13 +191,22 @@ export function analyzeQnxTrace(packets, meta = {}) {
     (isCpuFloodScenario && iviSchedPkts.length >= 10) ||
     (list.length < 200000 && hasActiveContainment && iviSchedPkts.length >= 500);
 
+  const sporadicTarget = sporadicPkts.length > 0 ? resolveSporadicTarget(sporadicPkts, list) : null;
   if (sporadicPkts.length > 0 && (hasActiveContainment || isCpuFloodScenario)) {
-    const p0 = sporadicPkts[0];
+    const target = sporadicTarget ?? resolveSporadicTarget(sporadicPkts, list);
+    const p0 = target.packet;
+    const armedBySupervisor = target.reporter && target.reporter !== target.name;
     causalChain.push({
       ...makeSnippet(p0),
       axis: 'Temporal',
-      title: 'SCHED_SPORADIC Contained Infotainment CPU Flood',
-      detail: `QNX 8.0 scheduler replenishment armed/enforced on ${p0.src} (10 -> 2 budget 8ms/50ms, #${p0.no}) while fixed-priority ECUs (18f/17f/16f/14f) held deterministic execution.`,
+      title: `SCHED_SPORADIC Throttled ${target.name} CPU Flood (prio 10 -> 2)`,
+      detail:
+        `Throttled workload: ${target.label}. QNX 8.0 sporadic-server replenishment demoted the untrusted ` +
+        `workload to its low priority once the 8ms/50ms budget was exhausted (#${p0.no}, T${p0.tick}) while fixed-priority ` +
+        `ECUs (18f/17f/16f/14f) held deterministic execution.` +
+        (armedBySupervisor
+          ? ` ${target.reporter} only reported/supervised the transition (DCMD_PROC_TIDSTATUS audit); it is not the throttled thread.`
+          : ''),
     });
   } else if (hasTemporalBurst && iviSchedPkts.length > 0) {
     const p0 = iviSchedPkts[0];
@@ -296,7 +345,7 @@ export function analyzeQnxTrace(packets, meta = {}) {
   if (shmDenyPkts.length > 0) verdictParts.push(`rejected ${shmDenyPkts.length} SHM hijack(s) (ESRCH)`);
   if (signalPkts.length > 0) verdictParts.push(`isolated ${signalPkts.length} critical signal(s)`);
   if (sporadicPkts.length > 0) {
-    verdictParts.push(`enforced ${sporadicPkts.length} SCHED_SPORADIC replenishment event(s)`);
+    verdictParts.push(`enforced ${sporadicPkts.length} SCHED_SPORADIC replenishment event(s) on ${sporadicTarget?.name ?? 'the untrusted workload'}`);
   } else if (hasTemporalBurst) {
     verdictParts.push(`preempted ${iviSchedPkts.length.toLocaleString()} infotainment burst event(s) via 18f>17f>16f>14f + SCHED_SPORADIC`);
   }
@@ -594,4 +643,238 @@ export async function askByokCopilot({ endpoint, apiKey, model, question, packet
       byokError: err instanceof Error ? err.message : 'BYOK request failed',
     };
   }
+}
+
+const PSEUDO_NODES = new Set(['', 'kernel', 'irq', 'procnto-8.0']);
+const IPC_PROTOS = new Set(['COMM', 'RESMGR', 'PULSE', 'SIGNAL', 'ABILITY', 'SEC']);
+
+function percentile(sortedVals, q) {
+  if (sortedVals.length === 0) return 0;
+  const idx = Math.min(sortedVals.length - 1, Math.max(0, Math.round((sortedVals.length - 1) * q)));
+  return sortedVals[idx];
+}
+
+/**
+ * Zero-config topology discovery for ANY QNX `.kev` / `.pcapng` / C11 wire trace.
+ * Uses only generic packet fields (src/dst/pid/prio/proto/op/errCode/sigNum/tUs) — no hardcoded
+ * process names — to surface: process topology, top IPC hot edges, priority bands, signal & errno
+ * fault bursts, and run-queue starvation risk (THREADY -> THRUNNING wait per thread).
+ * @param {Array<Record<string, any>>} packets
+ * @param {{ burstGapUs?: number; maxEdges?: number; maxProcesses?: number }} [opts]
+ */
+export function discoverTraceTopology(packets, opts = {}) {
+  const list = Array.isArray(packets) ? packets : [];
+  const burstGapUs = opts.burstGapUs ?? 50000;
+  const maxEdges = opts.maxEdges ?? 8;
+  const maxProcesses = opts.maxProcesses ?? 12;
+
+  const procs = new Map();
+  const edges = new Map();
+  const faultCounts = {};
+  const signalEvents = [];
+  const readySince = new Map();
+  const waits = new Map();
+  let firstUs = Number.POSITIVE_INFINITY;
+  let lastUs = 0;
+
+  const procFor = (name) => {
+    let rec = procs.get(name);
+    if (!rec) {
+      rec = { name, pids: new Set(), events: 0, ipcOut: 0, ipcIn: 0, prioMin: Infinity, prioMax: -Infinity, uids: new Set(), peers: new Set() };
+      procs.set(name, rec);
+    }
+    return rec;
+  };
+
+  for (let i = 0; i < list.length; i += 1) {
+    const p = list[i];
+    const src = String(p.src ?? '');
+    const dst = String(p.dst ?? '');
+    const proto = String(p.proto ?? '');
+    const op = String(p.op ?? '');
+    const err = String(p.errCode ?? 'EOK').toUpperCase();
+    const tUs = Number(p.tUs ?? Number(p.tSec ?? 0) * 1e6) || 0;
+    if (tUs < firstUs) firstUs = tUs;
+    if (tUs > lastUs) lastUs = tUs;
+
+    if (!PSEUDO_NODES.has(src) && op !== 'CONTROL:TIME') {
+      const rec = procFor(src);
+      rec.events += 1;
+      const pid = Number(p.srcPid ?? 0);
+      if (pid > 0) rec.pids.add(pid);
+      const prio = Number(p.srcPrio);
+      if (Number.isFinite(prio) && prio > 0) {
+        rec.prioMin = Math.min(rec.prioMin, prio);
+        rec.prioMax = Math.max(rec.prioMax, prio);
+      }
+      if (p.srcUid !== undefined && p.srcUid !== null) rec.uids.add(Number(p.srcUid));
+    }
+
+    const isIpc =
+      IPC_PROTOS.has(proto) || /MSG|SND_|REC_|REPLY|PULSE|DEVCTL|DCMD_/i.test(op);
+    if (isIpc && !PSEUDO_NODES.has(src) && !PSEUDO_NODES.has(dst) && dst !== src && !op.startsWith('KER_EXIT')) {
+      const key = src < dst ? `${src}\u0000${dst}` : `${dst}\u0000${src}`;
+      let e = edges.get(key);
+      if (!e) {
+        e = { a: src < dst ? src : dst, b: src < dst ? dst : src, count: 0, errors: 0, kinds: {}, initiated: {} };
+        edges.set(key, e);
+      }
+      e.count += 1;
+      const kind = proto === 'PULSE' ? 'pulse' : proto === 'SIGNAL' ? 'signal' : /REPLY/i.test(op) ? 'reply' : 'send';
+      e.kinds[kind] = (e.kinds[kind] ?? 0) + 1;
+      if (kind !== 'reply') e.initiated[src] = (e.initiated[src] ?? 0) + 1;
+      if (err !== 'EOK' && err !== '') e.errors += 1;
+      procFor(src).ipcOut += 1;
+      procFor(src).peers.add(dst);
+      if (!dst.startsWith('/')) {
+        procFor(dst).ipcIn += 1;
+        procFor(dst).peers.add(src);
+      }
+    }
+
+    if (err && err !== 'EOK' && !err.startsWith('SIG') && /^(E[A-Z0-9]+|ERR_\d+)$/.test(err)) {
+      faultCounts[err] = (faultCounts[err] ?? 0) + 1;
+    }
+    const sig = Number(p.sigNum ?? 0);
+    if (proto === 'SIGNAL' || (sig > 0 && err.startsWith('SIG'))) {
+      signalEvents.push({ tUs, sig: err.startsWith('SIG') ? err : `SIG${sig}`, target: dst && !PSEUDO_NODES.has(dst) ? dst : src, no: p.no });
+      faultCounts[err.startsWith('SIG') ? err : `SIG${sig}`] = (faultCounts[err.startsWith('SIG') ? err : `SIG${sig}`] ?? 0) + 1;
+    }
+
+    // Run-queue starvation: THREADY -> THRUNNING wait per (pid, tid)
+    if (proto === 'SCHED' && /THREAD:TH(READY|RUNNING)/.test(op)) {
+      const tidMatch = String(p.info ?? '').match(/tid=(\d+)/);
+      const key = `${Number(p.srcPid ?? 0)}:${tidMatch ? tidMatch[1] : '1'}`;
+      if (Number(p.srcPid ?? 0) === 1) {
+        // pid 1 is always the procnto microkernel itself (idle/kernel threads), not a schedulable workload
+      } else if (op.includes('THREADY')) {
+        if (!readySince.has(key)) readySince.set(key, { tUs, name: src });
+      } else {
+        const r = readySince.get(key);
+        if (r) {
+          readySince.delete(key);
+          const wait = Math.max(0, tUs - r.tUs);
+          let w = waits.get(r.name);
+          if (!w) {
+            w = [];
+            waits.set(r.name, w);
+          }
+          w.push(wait);
+        }
+      }
+    }
+  }
+
+  const totalEvents = Array.from(procs.values()).reduce((a, r) => a + r.events, 0) || 1;
+  const processes = Array.from(procs.values())
+    .filter((r) => r.events > 0)
+    .sort((a, b) => b.events - a.events || a.name.localeCompare(b.name))
+    .map((r) => ({
+      name: r.name,
+      pids: Array.from(r.pids).sort((a, b) => a - b).slice(0, 4),
+      events: r.events,
+      share: Number((r.events / totalEvents).toFixed(4)),
+      prioMin: Number.isFinite(r.prioMin) ? r.prioMin : null,
+      prioMax: Number.isFinite(r.prioMax) ? r.prioMax : null,
+      uids: Array.from(r.uids).sort((a, b) => a - b),
+      ipcOut: r.ipcOut,
+      ipcIn: r.ipcIn,
+      peers: r.peers.size,
+    }));
+
+  const totalEdgeMsgs = Array.from(edges.values()).reduce((a, e) => a + e.count, 0) || 1;
+  const hotEdges = Array.from(edges.values())
+    .map((e) => {
+      const aInit = e.initiated[e.a] ?? 0;
+      const bInit = e.initiated[e.b] ?? 0;
+      const client = bInit > aInit ? e.b : e.a;
+      const server = client === e.a ? e.b : e.a;
+      return { src: client, dst: server, count: e.count, errors: e.errors, kinds: e.kinds, share: Number((e.count / totalEdgeMsgs).toFixed(4)) };
+    })
+    .sort((a, b) => b.count - a.count || a.src.localeCompare(b.src))
+    .slice(0, maxEdges);
+
+  const bandMap = new Map();
+  for (const pr of processes) {
+    if (pr.prioMax === null) continue;
+    let b = bandMap.get(pr.prioMax);
+    if (!b) {
+      b = { prio: pr.prioMax, processes: [], events: 0 };
+      bandMap.set(pr.prioMax, b);
+    }
+    b.processes.push(pr.name);
+    b.events += pr.events;
+  }
+  const priorityBands = Array.from(bandMap.values()).sort((a, b) => b.prio - a.prio);
+
+  signalEvents.sort((a, b) => a.tUs - b.tUs);
+  const signalBursts = [];
+  for (const s of signalEvents) {
+    const cur = signalBursts[signalBursts.length - 1];
+    if (cur && s.tUs - cur.endUs <= burstGapUs) {
+      cur.endUs = s.tUs;
+      cur.count += 1;
+      cur.signals[s.sig] = (cur.signals[s.sig] ?? 0) + 1;
+      if (!cur.targets.includes(s.target)) cur.targets.push(s.target);
+    } else {
+      signalBursts.push({ startUs: s.tUs, endUs: s.tUs, count: 1, firstPacketNo: s.no, signals: { [s.sig]: 1 }, targets: [s.target] });
+    }
+  }
+
+  const starvation = Array.from(waits.entries())
+    .map(([name, arr]) => {
+      const sorted = arr.slice().sort((a, b) => a - b);
+      const maxWait = sorted[sorted.length - 1] ?? 0;
+      const p95 = percentile(sorted, 0.95);
+      const avg = sorted.reduce((a, v) => a + v, 0) / Math.max(1, sorted.length);
+      const risk = maxWait >= 20000 || p95 >= 10000 ? 'HIGH' : maxWait >= 5000 || p95 >= 2000 ? 'MEDIUM' : 'LOW';
+      return {
+        name,
+        samples: sorted.length,
+        maxReadyWaitUs: Number(maxWait.toFixed(1)),
+        p95ReadyWaitUs: Number(p95.toFixed(1)),
+        avgReadyWaitUs: Number(avg.toFixed(1)),
+        risk,
+      };
+    })
+    .sort((a, b) => {
+      const tier = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+      return tier[a.risk] - tier[b.risk] || b.p95ReadyWaitUs - a.p95ReadyWaitUs || b.maxReadyWaitUs - a.maxReadyWaitUs || a.name.localeCompare(b.name);
+    })
+    .slice(0, 6);
+
+  const durationUs = Number.isFinite(firstUs) ? Math.max(0, lastUs - firstUs) : 0;
+  const insights = [];
+  if (processes[0]) {
+    insights.push(`${processes.length} processes discovered; busiest is ${processes[0].name} (${(processes[0].share * 100).toFixed(1)}% of events).`);
+  }
+  if (hotEdges[0]) {
+    insights.push(`Hottest IPC edge: ${hotEdges[0].src} -> ${hotEdges[0].dst} (${hotEdges[0].count.toLocaleString()} msgs, ${(hotEdges[0].share * 100).toFixed(1)}% of IPC).`);
+  }
+  const fanIn = processes.filter((pr) => pr.ipcIn > 0).sort((a, b) => b.peers - a.peers)[0];
+  if (fanIn && fanIn.peers >= 2) insights.push(`Fan-in server: ${fanIn.name} talks to ${fanIn.peers} distinct peers.`);
+  if (signalBursts.length > 0) {
+    const worst = signalBursts.slice().sort((a, b) => b.count - a.count)[0];
+    insights.push(`${signalBursts.length} signal burst(s); largest: ${worst.count} signal(s) to ${worst.targets.slice(0, 3).join(', ')} within ${((worst.endUs - worst.startUs) / 1000).toFixed(1)} ms.`);
+  }
+  const errKeys = Object.keys(faultCounts).filter((k) => !k.startsWith('SIG'));
+  if (errKeys.length > 0) insights.push(`Errno faults: ${errKeys.map((k) => `${k}x${faultCounts[k]}`).join(', ')}.`);
+  const hot = starvation.find((s) => s.risk === 'HIGH') ?? starvation.find((s) => s.risk === 'MEDIUM');
+  if (hot) insights.push(`Starvation risk: ${hot.name} waited up to ${(hot.maxReadyWaitUs / 1000).toFixed(1)} ms READY before RUNNING (${hot.risk}).`);
+  if (insights.length === 0) insights.push('Trace contained no attributable process activity.');
+
+  return {
+    schemaVersion: '1.0.0',
+    packetCount: list.length,
+    durationUs: Number(durationUs.toFixed(1)),
+    processCount: processes.length,
+    processes: processes.slice(0, maxProcesses),
+    edgeCount: edges.size,
+    hotEdges,
+    priorityBands,
+    signalBursts: signalBursts.slice(0, 8),
+    faultCounts,
+    starvation,
+    insights,
+  };
 }

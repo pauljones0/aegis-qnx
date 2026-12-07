@@ -3,6 +3,7 @@ import {
   Camera,
   Check,
   ChevronDown,
+  Compass,
   Cone,
   Gamepad2,
   Layers,
@@ -17,6 +18,7 @@ import {
   Sun,
   Terminal,
 } from 'lucide-react';
+import { JudgeTour, JUDGE_TOUR_STEPS } from './components/JudgeTour';
 import { KernelXrayOverlay } from './components/KernelXrayOverlay';
 import { SplitFsdCanvas } from './components/SplitFsdCanvas';
 import { ViewportHudOverlay } from './components/ViewportHudOverlay';
@@ -48,7 +50,7 @@ const VALID_SCENARIOS: ScenarioId[] = [
   'chaos_storm',
 ];
 const CAMERA_ORDER: CameraPreset[] = ['chase', 'topdown', 'side', 'studio'];
-const TRACE_VIEWS: TraceViewId[] = ['packets', 'flow', 'sched', 'copilot', 'proof'];
+const TRACE_VIEWS: TraceViewId[] = ['packets', 'flow', 'sched', 'copilot', 'policy', 'proof'];
 const VALID_TRACE_SOURCES: TraceSourceKind[] = ['fused', 'live_ipc', 'raw_kev'];
 
 function getInitialQuery() {
@@ -153,6 +155,8 @@ export function App() {
     connectTarget,
     pullLiveKev,
     switchTraceSource,
+    runPolicyExperiment,
+    policyExperimentLabel,
   } = session;
 
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initial.camera);
@@ -168,7 +172,7 @@ export function App() {
   const [traceOpen, setTraceOpen] = useState<boolean>(initial.traceOpen);
   const [traceView, setTraceView] = useState<TraceViewId>(initial.traceView);
   const [traceLayout, setTraceLayout] = useState<TraceLayoutMode>(initial.traceLayout);
-  const [stagePct, setStagePct] = useState<number>(43);
+  const [stagePct, setStagePct] = useState<number>(42);
   const [selectedPacketNo, setSelectedPacketNo] = useState<number | null>(null);
   const [followPlayhead, setFollowPlayhead] = useState<boolean>(true);
   const [filterExpr, setFilterExpr] = useState<string>(initial.filter);
@@ -176,6 +180,10 @@ export function App() {
   // Interactive fault injection & staging state
   const [stagedFaults, setStagedFaults] = useState<FaultChipId[]>([]);
   const [draggingFault, setDraggingFault] = useState<FaultChipId | null>(null);
+
+  // 60-second guided Judge Tour (non-blocking; drives the live cockpit)
+  const [tourStep, setTourStep] = useState<number | null>(null);
+  const [tourSeek, setTourSeek] = useState<{ tick: number | 'end'; selectFault?: boolean } | null>(null);
 
   const manualPacketSeekFrameRef = useRef<number | null>(null);
   const cameraMenuRef = useRef<HTMLDivElement | null>(null);
@@ -422,6 +430,80 @@ export function App() {
     setTraceView('packets');
   }, []);
 
+  const applyTourStep = useCallback(
+    (idx: number) => {
+      setTourStep(idx);
+      setTraceOpen(true);
+      setTraceLayout('split');
+      setCameraMenuOpen(false);
+      setBrushedRange(null);
+      const needChaos = !(sessionMode === 'verified_replay' && scenario === 'chaos_storm');
+      if (needChaos && idx <= 3) {
+        pressedKeysRef.current.clear();
+        setManualDriveEnabled(false);
+        setManualDrive({ active: false, throttle: 0, brake: 0, steer: 0 });
+        void loadVerifiedCapturePreset('chaos_storm');
+      }
+      if (idx === 0) {
+        setXrayOpen(true);
+        setCameraPreset('chase');
+        setTraceView('packets');
+        setFilterExpr('');
+        setFollowPlayhead(true);
+        setTourSeek({ tick: 20 });
+      } else if (idx === 1) {
+        setXrayOpen(false);
+        setTraceView('packets');
+        setFilterExpr('');
+        setFollowPlayhead(true);
+        setTourSeek({ tick: 'end' });
+      } else if (idx === 2) {
+        setXrayOpen(false);
+        setTraceView('packets');
+        setFollowPlayhead(false);
+        setFilterExpr('err == EPERM || err == ESRCH');
+        setTourSeek({ tick: 23, selectFault: true });
+      } else if (idx === 3) {
+        setXrayOpen(false);
+        setFilterExpr('');
+        setFollowPlayhead(true);
+        setTraceView('sched');
+        setTourSeek({ tick: 30 });
+      } else {
+        setXrayOpen(false);
+        setFilterExpr('');
+        setTraceView('policy');
+        setTourSeek(null);
+      }
+    },
+    [sessionMode, scenario, loadVerifiedCapturePreset, setManualDrive],
+  );
+
+  // Apply tour seeks once the verified chaos_storm capture is the active replay
+  useEffect(() => {
+    if (!tourSeek || tourStep === null) return;
+    if (!(sessionMode === 'verified_replay' && scenario === 'chaos_storm') || frames.length < 40) return;
+    const idx =
+      tourSeek.tick === 'end'
+        ? frames.length - 1
+        : Math.max(0, frames.findIndex((f) => f.tick >= (tourSeek.tick as number)));
+    setPlaying(false);
+    setCursor(idx);
+    if (tourSeek.selectFault) {
+      const hit = tracePackets.find((p) => p.errCode === 'EPERM' || p.errCode === 'ESRCH');
+      if (hit) {
+        manualPacketSeekFrameRef.current = hit.frameIndex;
+        setSelectedPacketNo(hit.no);
+      }
+    }
+    setTourSeek(null);
+  }, [tourSeek, tourStep, sessionMode, scenario, frames, tracePackets, setPlaying, setCursor]);
+
+  const exitTour = useCallback(() => {
+    setTourStep(null);
+    setTourSeek(null);
+  }, []);
+
   const eventsUpToTick = useMemo<TelemetryEvent[]>(() => {
     const list: TelemetryEvent[] = [];
     const maxI = Math.min(cursor, Math.max(0, frames.length - 1));
@@ -583,6 +665,17 @@ export function App() {
 
         {/* Right Utility Controls */}
         <div className="utility-cluster">
+          <button
+            type="button"
+            className={`pill-btn judge-tour-trigger ${tourStep !== null ? 'active-pill' : ''}`}
+            onClick={() => (tourStep === null ? applyTourStep(0) : exitTour())}
+            aria-pressed={tourStep !== null}
+            title="60-second guided Judge Tour (5 steps · Esc to exit)"
+          >
+            <Compass size={12} />
+            <span>Judge Tour</span>
+          </button>
+
           <button
             type="button"
             className={`pill-btn ${lidarCloudVisible ? 'active-pill' : ''}`}
@@ -828,8 +921,26 @@ export function App() {
           onPullLiveKev={pullLiveKev}
           onImportTraceFile={importTraceFile}
           onExportTrace={exportTrace}
+          sessionMode={sessionMode}
+          policyExperimentLabel={policyExperimentLabel}
+          onRunPolicyExperiment={async (evaluation) => {
+            await executeCommand({ action: 'reset', summary: 'Policy experiment: reset to clean cruise' });
+            const msg = await runPolicyExperiment(evaluation);
+            setXrayOpen(true);
+            return msg;
+          }}
         />
       </div>
+
+      {tourStep !== null && (
+        <JudgeTour
+          step={tourStep}
+          onPrev={() => applyTourStep(Math.max(0, tourStep - 1))}
+          onNext={() => applyTourStep(Math.min(JUDGE_TOUR_STEPS.length - 1, tourStep + 1))}
+          onJump={applyTourStep}
+          onExit={exitTour}
+        />
+      )}
     </div>
   );
 }

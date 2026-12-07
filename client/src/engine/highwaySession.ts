@@ -2,6 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseKev } from '../../../shared/kevParser';
 import { decodePcapng, encodePcapng } from '../../../shared/pcapngCodec';
 import {
+  POLICY_RULES,
+  policyActuation,
+  type PolicyEvaluation,
+  type PolicyOverrides,
+} from '../../../shared/policySandbox';
+import {
   clearRoadHazards,
   createHighwayWorld,
   placeRoadHazard,
@@ -196,6 +202,8 @@ interface SandboxFaultEngineState {
   craftedMotor: { torqueNm: number; cut: number; ttl: number } | null;
   pendingEvents: TelemetryEvent[];
   pendingWireTaps: WireTapRecord[];
+  /** What-if `.secpol` / C11 policy experiment (null = shipped secure policy) */
+  policy: PolicyOverrides | null;
 }
 
 function createInitialSandboxEngine(): SandboxFaultEngineState {
@@ -229,6 +237,7 @@ function createInitialSandboxEngine(): SandboxFaultEngineState {
     craftedMotor: null,
     pendingEvents: [],
     pendingWireTaps: [],
+    policy: null,
   };
 }
 
@@ -290,6 +299,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const [craftedPackets, setCraftedPackets] = useState<QnxTracePacket[]>([]);
   const [traceSourceLabel, setTraceSourceLabel] = useState<string>('C11 Wire IPC Pipeline');
   const [traceLoading, setTraceLoading] = useState<boolean>(false);
+  const [policyExperimentLabel, setPolicyExperimentLabel] = useState<string | null>(null);
 
   const worldRef = useRef<HighwayWorld>(createHighwayWorld(2026));
   const sandboxRef = useRef<SandboxFaultEngineState>(createInitialSandboxEngine());
@@ -495,7 +505,9 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       if (sb.lastCmdTick === 0 && world.tick > 1) {
         sb.lastCmdTick = world.tick;
       }
-      const watchdogTripped = !pipelineFresh || !motorAlive || world.tick - sb.lastCmdTick > 1;
+      const pol = sb.policy;
+      const deadlineMissed = !pipelineFresh || !motorAlive || world.tick - sb.lastCmdTick > 1;
+      const watchdogTripped = deadlineMissed && (pol ? pol.watchdog35ms : true);
       if (pipelineFresh) {
         sb.lastCmdTick = world.tick + 1;
       }
@@ -518,7 +530,19 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       let qnxTq = qnxThreat ? 0 : Math.max(-40, Math.min(90, 17.5 + (25.6 - world.qnx.speedMps) * 24));
       let aebActive = qnxThreat || watchdogTripped;
 
-      if (watchdogTripped) {
+      if (pol) {
+        // Policy experiment: identical control law to shared/policySandbox.mjs predictor
+        const act = policyActuation({
+          threat: qnxThreat,
+          pipelineFresh: !deadlineMissed,
+          speedMps: world.qnx.speedMps,
+          faults: sb.activeFaults,
+          overrides: pol,
+        });
+        qnxBrake = act.brakePct;
+        qnxTq = act.torqueNm;
+        aebActive = act.aebActive;
+      } else if (watchdogTripped) {
         qnxBrake = 100;
         qnxTq = 0;
         aebActive = true;
@@ -557,7 +581,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       );
       const effQnxBrake = info.effectiveQnxAct?.brakePct ?? qnxBrake;
       const effQnxTq = motorAlive ? (info.effectiveQnxAct?.torqueNm ?? qnxTq) : 0;
-      const effAebActive = aebActive || effQnxBrake >= 85;
+      const effAebActive = aebActive || (effQnxBrake >= 85 && !(pol?.iviMotorWrite && sb.activeFaults.has('rogue_motor')));
 
       if (world.hazardTick === info.tick) {
         eventsThisTick.push({ tick: info.tick, msg: 'CUT-IN HAZARD: SUV merged 38m ahead at 4.0 m/s' });
@@ -757,9 +781,9 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
               alive: true,
               pid: sb.iviPid,
               uid: 200,
-              prio: sb.iviFlooding ? 2 : 10,
-              real_prio: sb.iviFlooding ? 2 : 10,
-              sched_policy: 'SPORADIC',
+              prio: sb.iviFlooding && (sb.policy?.sporadicBudget ?? true) ? 2 : 10,
+              real_prio: sb.iviFlooding && (sb.policy?.sporadicBudget ?? true) ? 2 : 10,
+              sched_policy: sb.policy && !sb.policy.sporadicBudget ? 'FIFO' : 'SPORADIC',
               secpol_type: 'aegis_ivi_t',
               state: sb.iviFlooding ? 'READY' : 'SLEEP',
               restarts: 0,
@@ -991,7 +1015,12 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         sb.pendingEvents.push(
           { tick: curTick, msg: `FAULT lidar pid=${sb.lidarPid} signal=9` },
           { tick: curTick, msg: `CRASH mono pid=557080 signal=9` },
-          { tick: curTick, msg: `WATCHDOG AEB HOLD tripped tick=${curTick} (35ms CLOCK_MONOTONIC deadline missed)` },
+          {
+            tick: curTick,
+            msg: sb.policy && !sb.policy.watchdog35ms
+              ? 'POLICY EXPERIMENT: 35ms watchdog DISARMED — stale cruise command latched during respawn gap'
+              : `WATCHDOG AEB HOLD tripped tick=${curTick} (35ms CLOCK_MONOTONIC deadline missed)`,
+          },
         );
         sb.pendingWireTaps.push({
           op: 'DCMD_AEGIS_SET_SCAN',
@@ -1030,39 +1059,62 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       } else if (f === 'cpu_flood') {
         sb.iviFlooding = true;
         sb.monoStalled = true;
-        sb.pendingEvents.push({ tick: curTick, msg: 'SCHED_SPORADIC ARMED aegis-infotainment prio=10->2 (budget=8ms/50ms)' });
+        sb.pendingEvents.push({
+          tick: curTick,
+          msg: sb.policy && !sb.policy.sporadicBudget
+            ? 'POLICY EXPERIMENT: aegis-infotainment SCHED_FIFO prio=10 UNBOUNDED (SCHED_SPORADIC budget removed) — 18f..14f ECUs still preempt'
+            : 'SCHED_SPORADIC ARMED aegis-infotainment prio=10->2 (budget=8ms/50ms)',
+        });
       } else if (f === 'rogue_brake') {
-        sb.brakeBlocks += 1;
+        const granted = Boolean(sb.policy?.iviBrakeWrite);
+        if (!granted) sb.brakeBlocks += 1;
         sb.monoBrakeOverride = 0;
-        sb.pendingEvents.push({ tick: curTick, msg: 'ROGUE WRITE BLOCKED (EPERM) uid=200 -> /dev/aegis/actuator (ability=aegis/brake_write)' });
+        sb.pendingEvents.push({
+          tick: curTick,
+          msg: granted
+            ? 'POLICY EXPERIMENT: ROGUE WRITE ACCEPTED (EOK) uid=200 -> /dev/aegis/actuator (aegis/brake_write granted to aegis_ivi_t) — AEB overwritten to 0%'
+            : 'ROGUE WRITE BLOCKED (EPERM) uid=200 -> /dev/aegis/actuator (ability=aegis/brake_write)',
+        });
         sb.pendingWireTaps.push({
           op: 'DCMD_AEGIS_SET_CMD',
           target: '/dev/aegis/actuator',
-          err: 1,
+          err: granted ? 0 : 1,
           corr_id: curTick * 10 + 8,
           hex: bytesToHexString(serializeAegisCmd({ tick: curTick, aebActive: 0, sourcePid: sb.iviPid, brakePct: 0, motorTorqueNm: 0, steerRad: 0 }).bytes),
         });
       } else if (f === 'rogue_motor') {
-        sb.motorBlocks += 1;
-        sb.shmBlocks += 1;
+        const motorGranted = Boolean(sb.policy?.iviMotorWrite);
+        const shmScoped = sb.policy ? sb.policy.shmPidScoped : true;
+        if (!motorGranted) sb.motorBlocks += 1;
+        if (shmScoped) sb.shmBlocks += 1;
         sb.monoTorqueOverride = 350.0;
         sb.monoBrakeOverride = 0.0;
         sb.pendingEvents.push(
-          { tick: curTick, msg: 'ROGUE MOTOR TORQUE SPOOF (+350Nm) BLOCKED (EPERM) uid=200 -> /dev/aegis/motor' },
-          { tick: curTick, msg: 'KERNEL SHM DENY: aegis-infotainment (uid=200) shm_open_handle() blocked errno=3 (No such process)' },
+          {
+            tick: curTick,
+            msg: motorGranted
+              ? 'POLICY EXPERIMENT: ROGUE MOTOR TORQUE SPOOF (+350Nm) ACCEPTED (EOK) uid=200 -> /dev/aegis/motor (aegis/motor_write granted to aegis_ivi_t)'
+              : 'ROGUE MOTOR TORQUE SPOOF (+350Nm) BLOCKED (EPERM) uid=200 -> /dev/aegis/motor',
+          },
+          {
+            tick: curTick,
+            msg: shmScoped
+              ? 'KERNEL SHM DENY: aegis-infotainment (uid=200) shm_open_handle() blocked errno=3 (No such process)'
+              : 'POLICY EXPERIMENT: SHM HIJACK SUCCEEDED (EOK) aegis-infotainment mapped 180-ray cloud RW — obstacles blanked, planner blind',
+          },
         );
         sb.pendingWireTaps.push(
           {
             op: 'DCMD_AEGIS_SET_TORQUE',
             target: '/dev/aegis/motor',
-            err: 1,
+            err: motorGranted ? 0 : 1,
             corr_id: curTick * 10 + 9,
             hex: bytesToHexString(serializeAegisMotorCmd({ tick: curTick, torqueCut: 0, sourcePid: sb.iviPid, torqueNm: 350.0, regenPct: 0, targetSpeedMps: 30.5 }).bytes),
           },
           {
-            op: 'SHM_OPEN_HANDLE_DENY',
+            op: shmScoped ? 'SHM_OPEN_HANDLE_DENY' : 'SHM_OPEN_HANDLE',
             target: '/dev/aegis/lidar',
-            err: 3,
+            err: shmScoped ? 3 : 0,
             corr_id: curTick * 10 + 10,
             hex: '050000000100000003000000040000000a00000000000000',
           },
@@ -1228,6 +1280,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           return 'Live QNX 8.0 highway reset.';
         }
         faultPlaybackRef.current.active = false;
+        setPolicyExperimentLabel(null);
         const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
         clearRoadHazards(fresh);
         worldRef.current = fresh;
@@ -1431,6 +1484,26 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       return `Executed '${spec.summary ?? spec.action}' inside Interactive Sandbox`;
     },
     [startLiveWs, triggerFaults, bumpTraceEpoch],
+  );
+
+  // What-if `.secpol` / C11 Policy Sandbox: replay the predicted attack under a weakened (or shipped) policy
+  const runPolicyExperiment = useCallback(
+    async (evaluation: PolicyEvaluation): Promise<string> => {
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        return 'Policy experiments run in the Interactive Sandbox — the live QNX target keeps its immutable compiled secpol (detach to Offline Sandbox first).';
+      }
+      // Caller has just issued a full reset; arm the policy before injecting the probe faults
+      sandboxRef.current.policy = { ...evaluation.overrides };
+      setEvasiveEnabledState(false);
+      evasiveRef.current = false;
+      applyFaultsToSandbox(evaluation.experimentFaults as FaultChipId[]);
+      const weakenedLabels = POLICY_RULES.filter((r) => evaluation.weakened.includes(r.id)).map((r) => r.label);
+      const label = weakenedLabels.length > 0 ? `WEAKENED ${weakenedLabels.join(' + ')}` : 'shipped secure policy';
+      setPolicyExperimentLabel(weakenedLabels.length > 0 ? weakenedLabels.join(' + ') : 'Secure policy');
+      setStatusBanner(`Policy Experiment (${label}) · predicted ${evaluation.vehicleOutcome.label} · Swerve off for deterministic AEB`);
+      return `Policy experiment running: ${label} → ${evaluation.experimentFaults.join(' + ')} (predicted ${evaluation.vehicleOutcome.label})`;
+    },
+    [applyFaultsToSandbox],
   );
 
   // Import local .kev or .pcapng file completely in browser (and optionally cross-check via server)
@@ -1713,5 +1786,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     pullLiveKev,
     switchTraceSource,
     setExternalPackets,
+    runPolicyExperiment,
+    policyExperimentLabel,
   };
 }

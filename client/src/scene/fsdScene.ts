@@ -11,7 +11,7 @@ import {
   type HazardVehicleRig,
 } from './vehicleFactory';
 import { HighwayWorld } from './highwayWorld';
-import { FsdOverlays, type LidarObstacleBox } from './fsdOverlays';
+import { FsdOverlays, type GroundHaloMode, type LidarObstacleBox, type PerceptionTarget } from './fsdOverlays';
 
 export type CameraPreset = 'chase' | 'topdown' | 'side' | 'studio';
 
@@ -37,6 +37,8 @@ export interface LaneVisualState {
   traffic?: TrafficSnapshotItem[];
   roadHazards?: RoadHazardSnapshotItem[];
   staticScrub?: boolean;
+  leadSpeedMps?: number;
+  faultInjected?: boolean;
   inspectTarget?: 'ego' | 'suv' | null;
   inspectView?: 'rear-left' | 'front-right';
 }
@@ -69,6 +71,8 @@ export class FsdLaneWorld {
     laneX: number;
     baseZ: number;
     relSpeed: number;
+    relZ: number;
+    speedMps: number;
   }> = [];
 
   private prevRespawns = 0;
@@ -79,19 +83,23 @@ export class FsdLaneWorld {
   private hazardBlend = 0;
   private theme: StudioTheme = 'dark';
   private disposed = false;
+  private readonly rimLight: THREE.DirectionalLight;
 
   constructor(isQnx: boolean, studioEnvMap: THREE.Texture, maxAnisotropy = 4) {
     this.isQnx = isQnx;
     this.scene.environment = studioEnvMap;
 
     // Broad soft automotive studio lighting rig (eliminates harsh circular hotspot on glass)
-    const ambient = new THREE.AmbientLight(0xffffff, 0.48);
-    const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, 0.62);
-    const keyLight = new THREE.DirectionalLight(0xffffff, 0.42);
+    const ambient = new THREE.AmbientLight(0xffffff, 0.42);
+    const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, 0.6);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.5);
     keyLight.position.set(10, 18, -6);
-    const fillLight = new THREE.DirectionalLight(0xe2e8f0, 0.45);
+    const fillLight = new THREE.DirectionalLight(0xe2e8f0, 0.42);
     fillLight.position.set(-12, 9, 12);
-    this.scene.add(ambient, hemi, keyLight, fillLight);
+    // Cool rear rim light separates silhouettes from the asphalt (lighting depth)
+    this.rimLight = new THREE.DirectionalLight(isQnx ? 0xa5f3fc : 0xbfdbfe, 0.38);
+    this.rimLight.position.set(0, 7, -16);
+    this.scene.add(ambient, hemi, keyLight, fillLight, this.rimLight);
 
     this.sharedContactTex = createContactShadowTexture();
     this.highway = new HighwayWorld(this.scene, maxAnisotropy);
@@ -148,6 +156,8 @@ export class FsdLaneWorld {
         laneX: spec.laneX,
         baseZ: spec.baseZ,
         relSpeed: spec.relSpeed,
+        relZ: (spec.baseZ - 4.94) / 0.72,
+        speedMps: 25.5,
       });
     });
 
@@ -185,6 +195,7 @@ export class FsdLaneWorld {
 
   setTheme(theme: StudioTheme): void {
     this.theme = theme;
+    this.rimLight.intensity = theme === 'light' ? 0.18 : 0.38;
     this.highway.setTheme(theme);
     this.overlays.setTheme(theme);
     this.applyThemeToVehicles();
@@ -235,12 +246,16 @@ export class FsdLaneWorld {
         }
         ac.rig.group.visible = true;
         ac.rig.group.position.set(item.laneX, 0, 4.94 + item.relZ * 0.72);
+        ac.relZ = item.relZ;
+        ac.speedMps = item.speedMps ?? 25;
       });
     } else {
       for (const ac of this.ambientTraffic) {
         ac.rig.group.visible = true;
         const drift = (state.posM * ac.relSpeed) % 120;
         ac.rig.group.position.z = ((ac.baseZ - drift + 120) % 112) - 10;
+        ac.relZ = (ac.rig.group.position.z - 4.94) / 0.72;
+        ac.speedMps = state.speedMps * (1 - ac.relSpeed * 0.05);
       }
     }
 
@@ -277,9 +292,23 @@ export class FsdLaneWorld {
 
       const braking = state.brakePct > 5;
       const brakeFrac = Math.min(1, state.brakePct / 100);
-      this.ego.taillightMat.emissiveIntensity = braking ? 1.8 + brakeFrac * 2.0 : 0.65;
-      this.ego.chmslMat.emissiveIntensity = braking ? 1.4 + brakeFrac * 2.0 : 0.25;
-      this.ego.brakePoolMat.opacity = braking ? 0.06 + brakeFrac * 0.12 : 0.02;
+      const fullAeb = state.brakePct >= 95 && state.alive;
+      // 100% AEB: emergency strobe (4 Hz) on the emissive lightbar + flare sprites
+      const strobe = fullAeb && !state.staticScrub ? 0.72 + 0.28 * (Math.sin(nowSec * Math.PI * 8) > 0 ? 1 : 0) : 1;
+      this.ego.taillightMat.emissiveIntensity = (braking ? 1.8 + brakeFrac * 2.4 : 0.65) * strobe;
+      this.ego.chmslMat.emissiveIntensity = (braking ? 1.4 + brakeFrac * 2.4 : 0.25) * strobe;
+      this.ego.brakePoolMat.opacity = braking ? 0.06 + brakeFrac * (fullAeb ? 0.22 : 0.12) : 0.02;
+      const isLight = this.theme === 'light';
+      this.ego.brakeFlareMat.opacity = braking ? (isLight ? 0.35 : 0.5) + brakeFrac * (isLight ? 0.35 : 0.5) * strobe : 0;
+      for (const fl of this.ego.brakeFlares) {
+        const base = (fl.userData.baseScale as number) ?? 0.6;
+        const k = fullAeb ? 1.75 * strobe : 0.8 + brakeFrac * 0.6;
+        fl.scale.set(base * k, base * k * 0.5, 1);
+      }
+      this.ego.headlightGlowMat.opacity = state.collided || !state.alive ? 0.12 : isLight ? 0.35 : 0.85;
+      // Wheel spin derived from travelled distance: angular velocity = v / r (exact for scrubbed replays too)
+      const wheelAngle = state.posM / this.ego.wheelRadiusM;
+      for (const w of this.ego.wheelSpinners) w.rotation.x = wheelAngle;
 
       if (tq >= 200) {
         this.ego.motorGlowMat.color.setHex(0xef4444);
@@ -424,6 +453,57 @@ export class FsdLaneWorld {
       lidarObs,
       nowSec,
     );
+    this.overlays.updateRangeRings(this.isQnx && state.lidarAlive && state.lidarCloudVisible !== false && !inspect, egoX);
+
+    // Tracked lead target: cut-in SUV when hazard is active, else nearest in-lane traffic ahead
+    const target: PerceptionTarget = { visible: false, x: 0, z: 0, hw: 1, hl: 2.3, h: 1.7, distM: 0, closingMps: 0, ttcSec: null, mode: 'track' };
+    if (this.hazardSuv && this.hazardSuv.group.visible && state.hazard && Math.abs(hazardX - egoX) < 1.9) {
+      target.visible = true;
+      target.x = hazardX;
+      target.z = hazardZ;
+      target.hw = 1.08;
+      target.hl = 2.35;
+      target.h = 1.85;
+      target.distM = Math.max(0, state.obstacleDistM);
+      target.closingMps = state.speedMps - (state.leadSpeedMps ?? 4.0);
+    } else {
+      let best: (typeof this.ambientTraffic)[number] | null = null;
+      for (const ac of this.ambientTraffic) {
+        if (!ac.rig.group.visible || Math.abs(ac.rig.group.position.x - egoX) > 1.6) continue;
+        if (ac.relZ < 2 || ac.relZ > 75) continue;
+        if (!best || ac.relZ < best.relZ) best = ac;
+      }
+      if (best) {
+        target.visible = true;
+        target.x = best.rig.group.position.x;
+        target.z = best.rig.group.position.z;
+        target.distM = Math.max(0, best.relZ);
+        target.closingMps = state.speedMps - best.speedMps;
+      }
+    }
+    if (target.visible) {
+      target.ttcSec = target.closingMps > 0.3 ? Math.min(99, target.distM / target.closingMps) : null;
+      if (state.collided) target.mode = 'impact';
+      else if (!state.alive || !state.lidarAlive) target.mode = 'lost';
+      else if (state.speedMps < 0.2) target.mode = 'stopped';
+    }
+    this.overlays.updatePerceptionTarget({ ...target, visible: target.visible && !inspect });
+
+    const corridorLen = Math.max(0.45, Math.min(24.5, state.obstacleDistM * 0.72 - 0.16));
+    const contained = this.isQnx && state.hazard && !state.collided && (state.watchdogTripped || state.brakePct >= 80);
+    this.overlays.updateContainment(contained, egoX, corridorLen, nowSec, state.watchdogTripped);
+    this.overlays.updateShockwave(state.collided, !state.alive, nowSec);
+
+    let halo: GroundHaloMode = 'off';
+    if (this.isQnx) {
+      if (this.respawnFlash > 0.05) halo = 'respawn';
+      else if (tq >= 200) halo = 'surge';
+      else if (state.motorCut || state.watchdogTripped) halo = 'torquecut';
+    } else if (!state.collided) {
+      if (!state.alive) halo = 'fault';
+      else if (tq >= 200) halo = 'surge';
+    }
+    this.overlays.updateGroundHalo(halo, egoX, nowSec);
   }
 
   private updateInspectEgo(view: 'rear-left' | 'front-right', nowSec: number): void {

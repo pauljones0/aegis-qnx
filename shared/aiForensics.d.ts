@@ -91,3 +91,63 @@ export function askByokCopilot(params: {
   packets: Array<Record<string, unknown>>;
   meta?: { sourceLabel?: string; scenario?: string };
 }): Promise<CopilotAnswerResult>;
+
+export interface DiscoveredProcess {
+  name: string;
+  pids: number[];
+  events: number;
+  share: number;
+  prioMin: number | null;
+  prioMax: number | null;
+  uids: number[];
+  ipcOut: number;
+  ipcIn: number;
+  peers: number;
+}
+
+export interface DiscoveredEdge {
+  src: string;
+  dst: string;
+  count: number;
+  errors: number;
+  kinds: Record<string, number>;
+  share: number;
+}
+
+export interface DiscoveredSignalBurst {
+  startUs: number;
+  endUs: number;
+  count: number;
+  firstPacketNo: number;
+  signals: Record<string, number>;
+  targets: string[];
+}
+
+export interface DiscoveredStarvation {
+  name: string;
+  samples: number;
+  maxReadyWaitUs: number;
+  p95ReadyWaitUs: number;
+  avgReadyWaitUs: number;
+  risk: 'HIGH' | 'MEDIUM' | 'LOW';
+}
+
+export interface TraceTopologyDiscovery {
+  schemaVersion: string;
+  packetCount: number;
+  durationUs: number;
+  processCount: number;
+  processes: DiscoveredProcess[];
+  edgeCount: number;
+  hotEdges: DiscoveredEdge[];
+  priorityBands: Array<{ prio: number; processes: string[]; events: number }>;
+  signalBursts: DiscoveredSignalBurst[];
+  faultCounts: Record<string, number>;
+  starvation: DiscoveredStarvation[];
+  insights: string[];
+}
+
+export function discoverTraceTopology(
+  packets: Array<Record<string, unknown>>,
+  opts?: { burstGapUs?: number; maxEdges?: number; maxProcesses?: number },
+): TraceTopologyDiscovery;

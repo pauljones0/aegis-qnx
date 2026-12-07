@@ -30,6 +30,15 @@ const CHIP_SHORT_LABELS: Partial<Record<FaultChipId, string>> = {
   cutin_hazard: 'Cut-In 38m',
 };
 
+const CHIP_TINY_LABELS: Partial<Record<FaultChipId, string>> = {
+  kill_lidar: 'LiDAR',
+  segv_planner: 'Planner',
+  rogue_motor: '+350Nm',
+  rogue_brake: 'Brk 0%',
+  cpu_flood: 'CPU',
+  cutin_hazard: 'Cut-In',
+};
+
 export function FaultInjectorBar({
   stagedFaults,
   activeScenario,
@@ -52,7 +61,7 @@ export function FaultInjectorBar({
   return (
     <div className="ws-injector-bar" role="toolbar" aria-label="Debugger fault injection palette">
       <div className="ws-injector-chips">
-        <span className="ws-injector-label mono">INJECT:</span>
+        <span className="ws-injector-label mono">INJECT</span>
         {FAULT_CHIPS.map((chip) => {
           const isStaged = stagedFaults.includes(chip.id);
           const isActive =
@@ -82,7 +91,8 @@ export function FaultInjectorBar({
                 onClick={() => onTriggerSingle(chip.id)}
               >
                 <GripVertical size={10} className="ws-grip" />
-                <span>{displayLabel}</span>
+                <span className="chip-lbl-long">{displayLabel}</span>
+                <span className="chip-lbl-short">{CHIP_TINY_LABELS[chip.id] ?? displayLabel}</span>
               </button>
               <button
                 type="button"

@@ -1,5 +1,5 @@
-import { useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Terminal } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { ChevronDown, Terminal } from 'lucide-react';
 import type { InjectedCommandSpec } from '../../types';
 
 interface DebuggerCliBarProps {
@@ -129,10 +129,38 @@ function parseQnxCommand(
 
 export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliBarProps) {
   const [input, setInput] = useState('');
-  const [statusMsg, setStatusMsg] = useState<string>('Ready · kill -9 lidar · devctl /dev/aegis/motor +350Nm uid 200 · storm · reset');
+  const [statusMsg, setStatusMsg] = useState<string>('Ready · type help · kill -9 lidar · devctl /dev/aegis/motor +350Nm uid 200 · storm · reset');
   const [statusTone, setStatusTone] = useState<'neutral' | 'ok' | 'err'>('neutral');
+  const [statusFresh, setStatusFresh] = useState(false);
+  const [hintsOpen, setHintsOpen] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
   const [histIdx, setHistIdx] = useState(-1);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const freshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!hintsOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(ev.target as Node)) setHintsOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [hintsOpen]);
+
+  useEffect(
+    () => () => {
+      if (freshTimerRef.current) window.clearTimeout(freshTimerRef.current);
+    },
+    [],
+  );
+
+  const publish = (tone: 'neutral' | 'ok' | 'err', msg: string) => {
+    setStatusTone(tone);
+    setStatusMsg(msg);
+    setStatusFresh(true);
+    if (freshTimerRef.current) window.clearTimeout(freshTimerRef.current);
+    freshTimerRef.current = window.setTimeout(() => setStatusFresh(false), 5200);
+  };
 
   const runCmd = async (cmdStr: string) => {
     const trimmed = cmdStr.trim();
@@ -143,24 +171,20 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
     const parsed = parseQnxCommand(trimmed);
     if (parsed.kind === 'help') {
       const low = trimmed.toLowerCase();
-      setStatusTone(low === 'help' || low === '?' ? 'neutral' : 'err');
-      setStatusMsg(parsed.msg);
+      publish(low === 'help' || low === '?' ? 'neutral' : 'err', parsed.msg);
       return;
     }
     if (parsed.kind === 'filter') {
       onFilterApply?.(parsed.expr);
-      setStatusTone('ok');
-      setStatusMsg(`Applied display filter: ${parsed.expr || '(cleared)'}`);
+      publish('ok', `Applied display filter: ${parsed.expr || '(cleared)'}`);
       return;
     }
 
     try {
       const reply = await onExecuteCommand(parsed.spec);
-      setStatusTone(/\b(EINVAL|Error|Unknown)\b/i.test(reply) ? 'err' : 'ok');
-      setStatusMsg(reply);
+      publish(/\b(EINVAL|Error|Unknown)\b/i.test(reply) ? 'err' : 'ok', reply);
     } catch (err) {
-      setStatusTone('err');
-      setStatusMsg(err instanceof Error ? err.message : 'Command failed');
+      publish('err', err instanceof Error ? err.message : 'Command failed');
     }
   };
 
@@ -190,9 +214,9 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
   };
 
   return (
-    <div className="ws-cli-bar">
+    <div className="ws-cli-bar" ref={rootRef}>
       <form className="ws-cli-form" onSubmit={handleSubmit}>
-        <Terminal size={13} className="ws-cli-icon" />
+        <Terminal size={12} className="ws-cli-icon" />
         <span className="ws-cli-prompt mono">qnx&gt;</span>
         <input
           type="text"
@@ -200,32 +224,51 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="kill -9 lidar · devctl /dev/aegis/motor +350Nm uid 200 · storm · reset"
+          placeholder="kill -9 lidar · help"
           aria-label="QNX debugger command line"
           spellCheck={false}
         />
         <button type="submit" className="ws-cli-run">
           Exec
         </button>
+        <button
+          type="button"
+          className={`ws-cli-hints-toggle ${hintsOpen ? 'open' : ''}`}
+          onClick={() => setHintsOpen((v) => !v)}
+          aria-expanded={hintsOpen}
+          aria-label="Show qnx> quick commands"
+          title="Quick qnx> commands"
+        >
+          <ChevronDown size={11} />
+        </button>
       </form>
 
-      <div className="ws-cli-hints">
-        {QUICK_CLI_HINTS.map((hint) => (
-          <button
-            key={hint.label}
-            type="button"
-            className="ws-cli-hint mono"
-            onClick={() => {
-              void runCmd(hint.cmd);
-            }}
-            title={`Run: ${hint.cmd}`}
-          >
-            {hint.label}
-          </button>
-        ))}
-      </div>
+      {hintsOpen && (
+        <div className="ws-cli-hints" role="menu" aria-label="Quick qnx> commands">
+          {QUICK_CLI_HINTS.map((hint) => (
+            <button
+              key={hint.label}
+              type="button"
+              role="menuitem"
+              className="ws-cli-hint mono"
+              onClick={() => {
+                setHintsOpen(false);
+                void runCmd(hint.cmd);
+              }}
+              title={`Run: ${hint.cmd}`}
+            >
+              <span className="ws-cli-hint-prompt">qnx&gt;</span> {hint.cmd}
+            </button>
+          ))}
+        </div>
+      )}
 
-      <span className={`ws-cli-status mono tone-${statusTone}`} title={statusMsg}>
+      <span
+        className={`ws-cli-status mono tone-${statusTone} ${statusFresh ? 'fresh' : ''}`}
+        title={statusMsg}
+        role="status"
+        aria-live="polite"
+      >
         {statusMsg}
       </span>
     </div>

@@ -5,6 +5,7 @@ import {
   Download,
   FileCode2,
   FileSpreadsheet,
+  FlaskConical,
   GitBranch,
   Maximize2,
   Minimize2,
@@ -13,6 +14,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { QnxTracePacket } from '../../data/qnxDissector';
+import type { PolicyEvaluation } from '../../../../shared/policySandbox';
 import type {
   EvidenceData,
   FaultChipId,
@@ -28,9 +30,10 @@ import { DebuggerCliBar } from './DebuggerCliBar';
 import { FaultInjectorBar } from './FaultInjectorBar';
 import { IpcFlowGraphView } from './IpcFlowGraphView';
 import { PacketDissectorView } from './PacketDissectorView';
+import { PolicySandboxView } from './PolicySandboxView';
 import { SchedulerTimelineView } from './SchedulerTimelineView';
 
-export type TraceViewId = 'packets' | 'flow' | 'sched' | 'copilot' | 'proof';
+export type TraceViewId = 'packets' | 'flow' | 'sched' | 'copilot' | 'policy' | 'proof';
 export type TraceLayoutMode = 'split' | 'full';
 
 interface QnxKernelTraceWorkbenchProps {
@@ -78,6 +81,9 @@ interface QnxKernelTraceWorkbenchProps {
   onPullLiveKev: (seconds?: number) => Promise<number>;
   onImportTraceFile: (file: File) => Promise<string>;
   onExportTrace: (kind: 'pcapng' | 'csv' | 'lua' | 'audit' | 'kev') => void;
+  onRunPolicyExperiment: (evaluation: PolicyEvaluation) => Promise<string>;
+  policyExperimentLabel: string | null;
+  sessionMode: 'live_qnx' | 'verified_replay' | 'interactive_sandbox';
 }
 
 export function QnxKernelTraceWorkbench({
@@ -120,6 +126,9 @@ export function QnxKernelTraceWorkbench({
   onPullLiveKev,
   onImportTraceFile,
   onExportTrace,
+  onRunPolicyExperiment,
+  policyExperimentLabel,
+  sessionMode,
 }: QnxKernelTraceWorkbenchProps) {
   const alertCount = useMemo(
     () => packets.filter((p) => p.severity === 'crit' || p.severity === 'warn').length,
@@ -226,6 +235,17 @@ export function QnxKernelTraceWorkbench({
           <button
             type="button"
             role="tab"
+            aria-selected={view === 'policy'}
+            className={`wb-tab ${view === 'policy' ? 'active' : ''}`}
+            onClick={() => onViewChange('policy')}
+            title="Interactive .secpol / C11 What-If Policy Sandbox"
+          >
+            <FlaskConical size={12} />
+            <span>Policy Sandbox</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={view === 'proof'}
             className={`wb-tab ${view === 'proof' ? 'active' : ''}`}
             onClick={() => onViewChange('proof')}
@@ -243,7 +263,7 @@ export function QnxKernelTraceWorkbench({
             title="Export Wireshark-compatible LINKTYPE_USER0 .pcapng binary capture"
           >
             <Download size={12} />
-            <span>.pcapng</span>
+            <span className="wb-act-lbl">.pcapng</span>
           </button>
 
           <button
@@ -253,7 +273,7 @@ export function QnxKernelTraceWorkbench({
             title="Download Wireshark Lua Dissector (tools/wireshark/qnx_ipc.lua)"
           >
             <FileCode2 size={12} />
-            <span>qnx_ipc.lua</span>
+            <span className="wb-act-lbl">qnx_ipc.lua</span>
           </button>
 
           <button
@@ -263,7 +283,7 @@ export function QnxKernelTraceWorkbench({
             title="Export dissected packets to CSV"
           >
             <FileSpreadsheet size={12} />
-            <span>CSV</span>
+            <span className="wb-act-lbl">CSV</span>
           </button>
 
           <button
@@ -278,7 +298,9 @@ export function QnxKernelTraceWorkbench({
         </div>
       </div>
 
-      {/* Interactive Fault Injector Bar (Click, Stage Chaos Storm, Drag onto 3D / Trace / Nodes) */}
+      {/* Unified Command Deck: qnx> CLI + fault palette + storm tray + trace source in ONE compact strip */}
+      <div className="ws-command-deck" role="group" aria-label="Debugger command deck">
+      <DebuggerCliBar onExecuteCommand={onInjectCommand} onFilterApply={onFilterChange} />
       <FaultInjectorBar
         stagedFaults={stagedFaults}
         activeScenario={scenario}
@@ -311,9 +333,7 @@ export function QnxKernelTraceWorkbench({
           void onSwitchTraceSource(kind);
         }}
       />
-
-      {/* Debugger CLI Terminal (qnx> kill -9 lidar / devctl / storm / reset) */}
-      <DebuggerCliBar onExecuteCommand={onInjectCommand} onFilterApply={onFilterChange} />
+      </div>
 
       {/* Active Debugger View Body */}
       <div className="trace-wb-body">
@@ -377,12 +397,24 @@ export function QnxKernelTraceWorkbench({
             onSeek={onSeek}
             onBrushTickRange={onBrushTickRange}
           />
+        ) : view === 'policy' ? (
+          <PolicySandboxView
+            sessionMode={sessionMode}
+            activeExperiment={policyExperimentLabel}
+            onRunExperiment={onRunPolicyExperiment}
+            onOpenDissector={(expr) => {
+              onFilterChange(expr);
+              onViewChange('packets');
+            }}
+          />
         ) : view === 'copilot' ? (
           <AiForensicsView
             packets={packets}
             scenario={scenario}
             traceSourceLabel={traceSourceLabel}
             traceEpoch={traceEpoch}
+            onImportTraceFile={onImportTraceFile}
+            onOpenPolicySandbox={() => onViewChange('policy')}
             onJumpToPacketNo={(packetNo) => {
               const found = packets.find((p) => p.no === packetNo);
               if (found) {
