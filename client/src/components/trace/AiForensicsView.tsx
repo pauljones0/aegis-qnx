@@ -197,7 +197,7 @@ export function AiForensicsView({
                 className="ws-filter-input mono"
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
-                placeholder="Ask about trace root cause or translate English to Wireshark filter…"
+                placeholder="Ask about trace root cause or translate English to a packet display filter…"
                 aria-label="Ask AI Kernel Forensics Copilot"
               />
               <button type="submit" className="ws-inject-btn" disabled={busy}>
@@ -212,7 +212,7 @@ export function AiForensicsView({
                 type="button"
                 className="pill-btn subtle"
                 onClick={() => onApplyFilter(liveNl.filter)}
-                title="Apply translated Wireshark display filter & jump to Packet Dissector"
+                title="Apply translated packet display filter & jump to Packet Dissector"
               >
                 <Filter size={11} />
                 <span>Apply to Dissector</span>

@@ -789,7 +789,7 @@ export function App() {
             className={`pill-btn ${traceOpen ? 'active-pill' : ''}`}
             onClick={() => setTraceOpen((v) => !v)}
             aria-pressed={traceOpen}
-            title="Toggle Docked Wireshark Kernel Trace Workbench (E)"
+            title="Toggle Docked Kernel & IPC Packet Inspector (E)"
           >
             <Terminal size={12} />
             <span>Debugger</span>

@@ -13,7 +13,7 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 
 function printHelp() {
-  console.log(`qnxshark — Standalone Wireshark-grade QNX 8.0 Microkernel Trace CLI
+  console.log(`qnxshark — Standalone QNX 8.0 Microkernel & IPC Packet Dissector CLI
 
 Usage:
   qnxshark inspect <file.kev|file.pcapng> [--filter "<expr>"] [--limit N] [--max-events N] [--json]

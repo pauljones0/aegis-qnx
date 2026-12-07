@@ -169,7 +169,7 @@ export function QnxKernelTraceWorkbench({
           }}
           role="separator"
           aria-orientation="horizontal"
-          aria-label="Resize 3D viewport and Wireshark debugger pane"
+          aria-label="Resize 3D viewport and Packet Inspector pane"
           title="Drag vertically to resize 3D Viewport / Kernel Debugger"
         >
           <span className="wb-splitter-grip" />
@@ -260,7 +260,7 @@ export function QnxKernelTraceWorkbench({
             type="button"
             className="pill-btn subtle"
             onClick={() => onExportTrace('pcapng')}
-            title="Export Wireshark-compatible LINKTYPE_USER0 .pcapng binary capture"
+            title="Export standard LINKTYPE_USER0 .pcapng capture (compatible with Wireshark®)"
           >
             <Download size={12} />
             <span className="wb-act-lbl">.pcapng</span>
@@ -270,7 +270,7 @@ export function QnxKernelTraceWorkbench({
             type="button"
             className="pill-btn subtle"
             onClick={() => onExportTrace('lua')}
-            title="Download Wireshark Lua Dissector (tools/wireshark/qnx_ipc.lua)"
+            title="Download PCAPNG Lua dissector plugin (tools/wireshark/qnx_ipc.lua)"
           >
             <FileCode2 size={12} />
             <span className="wb-act-lbl">qnx_ipc.lua</span>

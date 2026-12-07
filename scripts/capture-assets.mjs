@@ -740,7 +740,7 @@ async function main() {
         url: `${baseUrl}/?scenario=chaos_storm&tick=22&paused=1&traceSource=fused&traceLayout=full&traceView=packets`,
         filter: 'err == EPERM || err == ESRCH || op contains SHM_OPEN',
         banner: {
-          badge: '02 · WIRESHARK-GRADE C11 + .KEV PACKET DISSECTOR',
+          badge: '02 · LIVE C11 + .KEV KERNEL PACKET DISSECTOR',
           title: 'Correlated C11 Wire Taps & Raw tracelogger Kernel Events Over One Timeline',
           subtitle: 'Interactive display filter autocomplete, EPERM ability block, ESRCH SHM hijack denial, & byte hex slices',
         },
@@ -761,7 +761,7 @@ async function main() {
         banner: {
           badge: '04 · DETERMINISTIC AI KERNEL FORENSICS COPILOT',
           title: 'Cited Chronological Causal Chain Across Fused C11 Wire & 118,415 .kev Events',
-          subtitle: 'NL-to-Wireshark filter compiler, 4-axis ISO 26262 FFI scorecard & copyable secpol / C11 patches',
+          subtitle: 'Natural-language display filter compiler, 4-axis ISO 26262 FFI scorecard & copyable secpol / C11 patches',
         },
       },
       {
@@ -771,7 +771,7 @@ async function main() {
           placement: 'bottom-left',
           badge: '05 · CRYPTOGRAPHIC TARGET PROOF, qnxshark CLI & QNX CODELAB',
           title: 'secpol -Q (immutable), qconn Live Snapshot, PCAPNG + qnx_ipc.lua & 14 SHA256SUMS',
-          subtitle: 'Pair with standalone bin/qnxshark.mjs CLI, desktop Wireshark extcap plugin, & static docs/codelab/',
+          subtitle: 'Pair with standalone bin/qnxshark.mjs CLI, PCAPNG/Lua extcap plugin (Wireshark®-compatible), & static docs/codelab/',
         },
       },
     ];

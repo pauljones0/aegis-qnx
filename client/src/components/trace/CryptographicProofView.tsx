@@ -58,7 +58,7 @@ const QNX_API_MAP = [
   },
   {
     api: 'TraceEvent() + tracelogger .kev -> LINKTYPE_USER0 .pcapng',
-    purpose: 'Parses native QNX 8.0 kernel trace binaries (.kev) & exports Wireshark .pcapng with custom qnx_ipc.lua dissector',
+    purpose: 'Parses native QNX 8.0 kernel trace binaries (.kev) & exports standard PCAPNG with custom qnx_ipc.lua dissector',
     location: 'shared/kevParser.mjs & tools/wireshark/qnx_ipc.lua',
   },
 ];
@@ -385,7 +385,7 @@ export function CryptographicProofView({
           >
             <Upload size={14} />
             <span>
-              Drop any QNX <code>tracelogger</code> <strong>.kev</strong> or Wireshark <strong>.pcapng</strong> here (100% browser-local) · Active:{' '}
+              Drop any QNX <code>tracelogger</code> <strong>.kev</strong> or standard <strong>.pcapng</strong> here (100% browser-local) · Active:{' '}
               <strong className="mono">{traceSourceLabel}</strong>
             </span>
             <input
@@ -403,7 +403,7 @@ export function CryptographicProofView({
           <div className="target-export-row">
             <button type="button" className="pill-btn subtle" onClick={() => onExportTrace('pcapng')}>
               <Download size={12} />
-              <span>Export .pcapng (Wireshark)</span>
+              <span>Export .pcapng</span>
             </button>
             <button type="button" className="pill-btn subtle" onClick={() => onExportTrace('lua')}>
               <FileCode2 size={12} />

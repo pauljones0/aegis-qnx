@@ -753,7 +753,7 @@ async function captureChampionshipScreens(cdp, baseUrl) {
   await evalJs(cdp, `document.querySelector('button[aria-label="Camera preset"]')?.click()`);
   await evalJs(cdp, `[...document.querySelectorAll('.camera-menu-item')].find((item) => item.textContent.includes('Wheel & Brake Detail'))?.click()`);
   await waitUntil(cdp, `document.querySelector('button[aria-label="Camera preset"]')?.textContent.includes('Wheel & Brake Detail')`, 'Wheel & Brake camera selected');
-  await evalJs(cdp, `document.querySelector('button[title^="Toggle Docked Wireshark"]')?.click()`);
+  await evalJs(cdp, `document.querySelector('button[title^="Toggle Docked Kernel & IPC Packet Inspector"]')?.click()`);
   await waitUntil(cdp, `!document.querySelector('.trace-workbench') && document.querySelector('.split-stage').clientHeight > 800`, 'Expanded live 3D view');
   await capture('08-ev-studio-closeup.png');
 }
