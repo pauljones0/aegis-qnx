@@ -41,6 +41,7 @@ export interface QnxTracePacket {
   tick: number;
   tSec: number;
   tUs?: number;
+  kevTUs?: number;
   deltaUs?: number;
   arch: TraceArch;
   proto: TraceProtocol;
@@ -1377,8 +1378,20 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       capturedWireOps.add(tap.op.toUpperCase());
       const decoded = decodeWireTapPayload(tap.op, raw);
       const isCrafted = tap.op.includes('CRAFTED');
+      const isSimulatedPolicy = Boolean(tap.simulated);
+      const payloadSrcPid =
+        raw.length >= 12 && (tap.op.includes('SET_TORQUE') || tap.op.includes('SET_CMD'))
+          ? new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getInt32(8, true)
+          : 0;
+      const isIviPayload = payloadSrcPid > 0 && payloadSrcPid === infotainment.pid;
       const isSecurityErr = tap.err === 1 || tap.err === 3;
-      const isRoguedev = isSecurityErr || tap.op.includes('SHM_OPEN_HANDLE_DENY') || isCrafted;
+      const isRoguedev =
+        tap.source_role === 'infotainment' ||
+        isIviPayload ||
+        isSecurityErr ||
+        tap.op.includes('SHM_OPEN_HANDLE') ||
+        isCrafted;
+      const isSimulatedPolicyGrant = isSimulatedPolicy && isRoguedev && tap.err === 0;
       const isErr = tap.err !== 0;
       const errLabel =
         tap.err === 0
@@ -1392,15 +1405,27 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
                 : tap.err === 22
                   ? 'EINVAL'
                   : `ERR_${tap.err}`;
+      const tapProto: TraceProtocol =
+        tap.err === 3 || (isSimulatedPolicyGrant && tap.op.includes('SHM'))
+          ? 'SEC'
+          : tap.err === 1 || isSimulatedPolicyGrant
+            ? 'ABILITY'
+            : 'RESMGR';
+      const tapSeverity: TraceSeverity =
+        isErr || isSimulatedPolicyGrant
+          ? 'crit'
+          : tap.op.includes('TORQUE_CUT') || (tap.op.includes('SET_CMD') && f.qnx.aeb_active)
+            ? 'allow'
+            : 'nominal';
       pushPkt({
         frameIndex: i,
         tick: f.tick,
         tSec: f.t_sec,
         tUs: baseUs + 220 + tapIdx * 24,
         arch: 'qnx',
-        proto: tap.err === 3 ? 'SEC' : tap.err === 1 ? 'ABILITY' : 'RESMGR',
-        severity: isErr ? 'crit' : tap.op.includes('TORQUE_CUT') || (tap.op.includes('SET_CMD') && f.qnx.aeb_active) ? 'allow' : 'nominal',
-        sourceTag: isCrafted ? 'crafted' : 'wire',
+        proto: tapProto,
+        severity: tapSeverity,
+        sourceTag: isCrafted || isSimulatedPolicy ? 'crafted' : 'wire',
         corrId: tap.corr_id,
         src: isRoguedev ? 'aegis-infotainment' : tap.op.includes('WAIT_MOTOR') ? '/dev/aegis/motor' : tap.op.includes('WAIT_STATUS') ? '/dev/aegis/actuator' : tap.op.includes('SET_SCAN') || tap.op.includes('GET_LIDAR_SHM') ? 'aegis-guardian' : 'aegis-planner',
         srcPid: isRoguedev ? infotainment.pid : tap.op.includes('WAIT_MOTOR') ? motor.pid : tap.op.includes('WAIT_STATUS') ? brake.pid : tap.op.includes('SET_SCAN') || tap.op.includes('GET_LIDAR_SHM') ? guardianPid : planner.pid,
@@ -1413,9 +1438,11 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         errCode: errLabel,
         sigNum: 0,
         abilityName: tap.target.includes('motor') ? 'aegis/motor_write' : tap.target.includes('lidar') ? 'aegis/lidar_read' : 'aegis/brake_write',
-        abilityMask: isErr ? 'DENIED' : tap.corr_id ? `CORR#${tap.corr_id}` : 'WIRE_TAP',
+        abilityMask: isErr ? 'DENIED' : isSimulatedPolicyGrant ? 'POLICY_GRANT' : tap.corr_id ? `CORR#${tap.corr_id}` : 'WIRE_TAP',
         len: raw.length,
-        info: `[WIRE${tap.corr_id ? ` corr=${tap.corr_id}` : ''}] ${tap.op} -> ${tap.target} (${errLabel}, ${raw.length}B)`,
+        info: isSimulatedPolicy
+          ? `[POLICY TRIAL${tap.corr_id ? ` corr=${tap.corr_id}` : ''}] ${tap.op} -> ${tap.target} (${errLabel}, ${raw.length}B)`
+          : `[WIRE${tap.corr_id ? ` corr=${tap.corr_id}` : ''}] ${tap.op} -> ${tap.target} (${errLabel}, ${raw.length}B)`,
         rawBytes: raw,
         abiLabel: decoded.abiLabel,
         editableKind:
@@ -1426,8 +1453,16 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
               : undefined,
         defaultSlice: decoded.defaultSlice,
         layers: [
-          { id: 'struct', title: `${decoded.abiLabel} [Verified Guest Wire Tap]`, badge: `${raw.length} B`, defaultOpen: true, fields: decoded.fields },
-          makeFrameMetaLayer(f, 'Real QNX IPC Wire Tap'),
+          {
+            id: 'struct',
+            title: isSimulatedPolicy
+              ? `${decoded.abiLabel} [Simulated Policy Trial]`
+              : `${decoded.abiLabel} [Verified Guest Wire Tap]`,
+            badge: `${raw.length} B`,
+            defaultOpen: true,
+            fields: decoded.fields,
+          },
+          makeFrameMetaLayer(f, isSimulatedPolicy ? 'Simulated Policy Sandbox Trial' : 'Real QNX IPC Wire Tap'),
         ],
       });
       tapIdx += 1;
@@ -1766,6 +1801,7 @@ export function fuseKernelAndWireTraces(
       tick: mappedTick,
       frameIndex,
       tUs: mappedUs,
+      kevTUs: kp.kevTUs ?? kp.tUs,
       tSec: Number((mappedUs / 1_000_000).toFixed(6)),
       sourceTag: 'kev',
       corrId,

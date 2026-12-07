@@ -224,7 +224,7 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="kill -9 lidar · help"
+          placeholder="kill -9 lidar · devctl · help"
           aria-label="QNX debugger command line"
           spellCheck={false}
         />

@@ -6,17 +6,17 @@
  * Used by `scripts/test-ai-forensics.mjs` and the AI Forensics "generic trace" demo button.
  */
 
-const CLS = { CONTROL: 1, KER_CALL: 2, THREAD: 4, COMM: 7 };
+const CLS = { CONTROL: 1, KER_CALL: 2, THREAD: 4, USER: 6, COMM: 7 };
 const TH = { RUNNING: 1, READY: 2, RECEIVE: 5, REPLY: 6, PROCCREATE_NAME: 192 };
 const COMM = { SND_MESSAGE: 0, SND_PULSE: 1, REPLY_MESSAGE: 10 };
 const KER = { MSG_ERROR: 13, SIGNAL_KILL: 26 };
 
 export const GENERIC_DEMO_PROCESSES = [
-  { name: 'sensor_hub', pid: 4100, path: '/usr/sbin/sensor_hub' },
-  { name: 'nav_daemon', pid: 4101, path: '/usr/sbin/nav_daemon' },
-  { name: 'rogue_app', pid: 4102, path: '/opt/apps/rogue_app' },
-  { name: 'log_sink', pid: 4103, path: '/usr/sbin/log_sink' },
-  { name: 'watchdogd', pid: 4104, path: '/usr/sbin/watchdogd' },
+  { name: 'sensor_hub', pid: 4100, prio: 20, policy: 1, path: '/usr/sbin/sensor_hub' },
+  { name: 'nav_daemon', pid: 4101, prio: 18, policy: 1, path: '/usr/sbin/nav_daemon' },
+  { name: 'rogue_app', pid: 4102, prio: 12, policy: 2, path: '/opt/apps/rogue_app' },
+  { name: 'log_sink', pid: 4103, prio: 8, policy: 2, path: '/usr/sbin/log_sink' },
+  { name: 'watchdogd', pid: 4104, prio: 24, policy: 1, path: '/usr/sbin/watchdogd' },
 ];
 
 function header(fileName) {
@@ -80,8 +80,15 @@ export function buildGenericKev(opts = {}) {
     advanceUs(40);
   }
 
-  const run = (name, tid = 1) => push(0, CLS.THREAD, TH.RUNNING, byName[name].pid, tid);
-  const ready = (name, tid = 1) => push(0, CLS.THREAD, TH.READY, byName[name].pid, tid);
+  // Wide-mode THREAD records (CB + CE): words[0]=pid, words[1]=tid, words[2]=priority, words[3]=policy
+  const emitThreadWide = (ev, name, tid = 1) => {
+    const proc = byName[name];
+    push(1, CLS.THREAD, ev, proc.pid, tid);
+    push(3, CLS.THREAD, ev, proc.prio, proc.policy);
+  };
+  const run = (name, tid = 1) => emitThreadWide(TH.RUNNING, name, tid);
+  const ready = (name, tid = 1) => emitThreadWide(TH.READY, name, tid);
+  const recv = (name, tid = 1) => emitThreadWide(TH.RECEIVE, name, tid);
 
   let t = 0;
   let iter = 0;
@@ -91,6 +98,10 @@ export function buildGenericKev(opts = {}) {
     // 1. sensor_hub publishes a sample to nav_daemon (send / receive / reply)
     run('sensor_hub');
     advanceUs(30 + rand() * 20);
+    if (iter === 5 || iter === 15) {
+      // Non-Aegis custom TraceEvent(1 / 10): must remain USER_EVENT_1/10 (never misclassified as Aegis ABILITY/EPERM)
+      push(0, CLS.USER, iter === 5 ? 1 : 10, iter, byName.sensor_hub.pid);
+    }
     push(0, CLS.COMM, COMM.SND_MESSAGE, 0x10000 + iter, byName.nav_daemon.pid);
     advanceUs(12);
     run('nav_daemon');
@@ -116,6 +127,7 @@ export function buildGenericKev(opts = {}) {
     if (pendingLogReady && iter % 9 !== 0) {
       run('log_sink');
       advanceUs(45);
+      recv('log_sink');
       pendingLogReady = false;
     }
 

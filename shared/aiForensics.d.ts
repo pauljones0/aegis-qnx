@@ -31,6 +31,7 @@ export interface RemediationPatch {
 export interface TraceForensicsReport {
   schemaVersion: string;
   confidence: string;
+  isGenericTrace?: boolean;
   sourceLabel: string;
   verdict: string;
   counts: {
@@ -134,6 +135,7 @@ export interface DiscoveredStarvation {
 
 export interface TraceTopologyDiscovery {
   schemaVersion: string;
+  isGenericTrace: boolean;
   packetCount: number;
   durationUs: number;
   processCount: number;

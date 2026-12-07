@@ -65,9 +65,50 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
     }
   };
 
+  const comparisonRows = [
+    {
+      metric: 'Stopping Outcome',
+      mono: 'COLLISION @ 57 mph · 0.00 m',
+      qnx: evaluation.vehicleOutcome.label,
+      qnxTone: evaluation.vehicleOutcome.tone,
+    },
+    {
+      metric: 'Peak / Impact Speed',
+      mono: `${(evaluation.simulation.startSpeedMps * 2.23694).toFixed(0)} mph (unbraked impact)`,
+      qnx: evaluation.simulation.collided
+        ? `Impact @ ${(evaluation.simulation.impactSpeedMps * 2.23694).toFixed(0)} mph (peak ${(evaluation.simulation.peakSpeedMps * 2.23694).toFixed(0)} mph)`
+        : `0 mph stop · ${evaluation.simulation.stopMarginM.toFixed(2)} m margin`,
+      qnxTone: evaluation.simulation.collided ? 'crit' : evaluation.verdict.tone,
+    },
+    {
+      metric: 'Motor Traction Gate',
+      mono: 'Shared heap (+350 N·m accepted)',
+      qnx: state.deny_ivi_motor_write ? 'EPERM · 0 N·m TORQUE_CUT' : 'EOK · +350 N·m SURGE (VIOLATED)',
+      qnxTone: state.deny_ivi_motor_write ? 'ok' : 'crit',
+    },
+    {
+      metric: 'Brake Actuator Gate',
+      mono: 'Shared heap (0% brake overwrite)',
+      qnx: state.deny_ivi_brake_write ? 'EPERM · 96–100% AEB held' : 'EOK · 0% AEB canceled (VIOLATED)',
+      qnxTone: state.deny_ivi_brake_write ? 'ok' : 'crit',
+    },
+    {
+      metric: 'SHM Point Cloud',
+      mono: 'Global in-process pointer (RW)',
+      qnx: state.shm_handle_pid_scope ? 'PID-scoped O_RDONLY (ESRCH)' : 'Global RW shm_open (BLINDED)',
+      qnxTone: state.shm_handle_pid_scope ? 'ok' : 'crit',
+    },
+    {
+      metric: 'Scheduler & Watchdog',
+      mono: 'Single prio-10 thread · no watchdog',
+      qnx: `${state.sched_sporadic_budget ? 'SPORADIC 10→2' : 'FIFO p10'} · ${state.watchdog_35ms ? '35ms AEB pulse' : 'Watchdog OFF'}`,
+      qnxTone: state.sched_sporadic_budget && state.watchdog_35ms ? 'ok' : 'warn',
+    },
+  ];
+
   return (
     <div className="secpol-sandbox" aria-label="Interactive secpol policy sandbox">
-      {/* Column 1: policy protections */}
+      {/* Column 1: policy protections + Monolithic vs QNX comparison */}
       <div className="policy-col">
         <div className="evidence-card">
           <div className="card-head-row">
@@ -144,17 +185,46 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
                   : `Probe faults: ${evaluation.experimentFaults.join(' + ')}`)}
           </div>
         </div>
+
+        <div className="evidence-card policy-compare-card">
+          <div className="card-head-row">
+            <div className="card-kicker">Monolithic vs. QNX 8.0 Attack-Outcome Telemetry</div>
+            <span className="mono muted-caption">Shared EV Physics · 38 m cut-in</span>
+          </div>
+          <table className="policy-compare-table mono">
+            <thead>
+              <tr>
+                <th>Control Axis</th>
+                <th>Monolithic (u104)</th>
+                <th>QNX 8.0 (Active Policy)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {comparisonRows.map((row) => (
+                <tr key={row.metric}>
+                  <td className="pct-metric">{row.metric}</td>
+                  <td className="pct-mono">{row.mono}</td>
+                  <td className={`pct-qnx tone-${row.qnxTone}`}>{row.qnx}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* Column 2: live diffs */}
       <div className="policy-col">
-        <div className="evidence-card">
+        <div className="evidence-card policy-diff-card">
           <div className="card-head-row">
             <div className="card-kicker">Live Policy &amp; C11 Diff (vs. shipped build)</div>
             <span className="mono muted-caption">secpolcompile · qcc -Vgcc_ntox86_64</span>
           </div>
           <DiffBlock rows={evaluation.secpolDiff} title="aegis.secpol · aegis_ivi_t" file="qnx/aegis.secpol" />
           <DiffBlock rows={evaluation.c11Diff} title="C11 isolation primitives" file="qnx/aegis_{lidar,infotainment,brake,motor}.c" />
+          <div className="policy-compile-foot mono">
+            <span>Target policy: <b>secpol_id: 0xe98c034c</b> (immutable kernel MAC)</span>
+            <span>{secure ? '0 diff hunks · matches signed guest image' : `${evaluation.weakened.length} weakened rule(s) · simulated trial only`}</span>
+          </div>
         </div>
       </div>
 
@@ -187,7 +257,7 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
             ))}
           </div>
         </div>
-        <div className="evidence-card">
+        <div className="evidence-card policy-outcomes-card">
           <div className="card-head-row">
             <div className="card-kicker">Predicted IPC &amp; Vehicle Outcome per Attack</div>
             <span className="mono muted-caption">

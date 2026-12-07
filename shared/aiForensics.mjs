@@ -58,6 +58,250 @@ function makeSnippet(pkt) {
   };
 }
 
+function sanitizeSecpolType(name) {
+  const clean = String(name ?? 'workload')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return `${clean || 'workload'}_t`;
+}
+
+function buildGenericTraceReport(list, discovery, meta = {}) {
+  const causalChain = [];
+  const epermPkts = [];
+  const errPkts = [];
+  const signalPkts = [];
+  const respawnPkts = [];
+
+  for (let i = 0; i < list.length; i += 1) {
+    const p = list[i];
+    const err = String(p.errCode ?? '').toUpperCase();
+    const opUpper = String(p.op ?? '').toUpperCase();
+    const sigNum = Number(p.sigNum ?? 0);
+    if (err === 'EPERM' || err === 'EACCES') epermPkts.push(p);
+    if (err && err !== 'EOK' && !err.startsWith('SIG') && /^(E[A-Z0-9]+|ERR_\d+)$/.test(err)) errPkts.push(p);
+    if (p.proto === 'SIGNAL' || (sigNum > 0 && err.startsWith('SIG'))) signalPkts.push(p);
+    if (p.proto === 'PROCMGR' && (opUpper.includes('PROCDESTROY') || opUpper.includes('PROCESS_DEATH') || opUpper.includes('RESPAWN'))) {
+      respawnPkts.push(p);
+    }
+  }
+
+  // 1. Signal bursts
+  if (discovery.signalBursts.length > 0) {
+    const burst = discovery.signalBursts.slice().sort((a, b) => b.count - a.count)[0];
+    const p0 = list.find((p) => p.no === burst.firstPacketNo) ?? signalPkts[0];
+    if (p0) {
+      const sigSummary = Object.entries(burst.signals)
+        .map(([k, v]) => `${k}×${v}`)
+        .join(', ');
+      causalChain.push({
+        ...makeSnippet(p0),
+        axis: 'Fault & Signals',
+        title: `Signal Burst to ${burst.targets.slice(0, 3).join(', ')} (${sigSummary})`,
+        detail: `${burst.count} signal delivery event(s) within ${((burst.endUs - burst.startUs) / 1000).toFixed(1)} ms (first at #${p0.no}); target process fault isolated within its MMU address space.`,
+      });
+    }
+  }
+
+  // 2. Privilege / errno denials
+  if (epermPkts.length > 0) {
+    const p0 = epermPkts[0];
+    causalChain.push({
+      ...makeSnippet(p0),
+      axis: 'Privilege',
+      title: `Kernel / Server Permission Denial (${p0.errCode} · ${p0.op || p0.proto})`,
+      detail: `${epermPkts.length} ${p0.errCode} rejection(s) involving ${p0.src} (pid=${p0.srcPid}) -> ${p0.dst} (first at #${p0.no}).`,
+    });
+  } else if (errPkts.length > 0) {
+    const p0 = errPkts[0];
+    causalChain.push({
+      ...makeSnippet(p0),
+      axis: 'IPC Errors',
+      title: `IPC Error Burst (${p0.errCode} · ${errPkts.length} event(s))`,
+      detail: `Observed ${errPkts.length} non-EOK IPC return(s) starting at #${p0.no} (${p0.src} -> ${p0.dst}: ${p0.errCode}).`,
+    });
+  }
+
+  // 3. Run-queue starvation risk
+  const starvedList = discovery.starvation.filter((s) => s.risk === 'HIGH' || s.risk === 'MEDIUM');
+  if (starvedList.length > 0) {
+    const worst = starvedList[0];
+    const p0 =
+      list.find((p) => p.src === worst.name && p.proto === 'SCHED' && /THREAD:TH(READY|RUNNING)/.test(String(p.op ?? ''))) ??
+      list.find((p) => p.src === worst.name) ??
+      list[0];
+    if (p0) {
+      const contenders = discovery.processes
+        .filter((pr) => pr.name !== worst.name && pr.prioMax !== null)
+        .slice(0, 3)
+        .map((pr) => `${pr.name}(p${pr.prioMax})`);
+      causalChain.push({
+        ...makeSnippet(p0),
+        axis: 'Temporal',
+        title: `Run-Queue Starvation Risk on ${worst.name} (${worst.risk} · max ${(worst.maxReadyWaitUs / 1000).toFixed(1)} ms READY)`,
+        detail: `${worst.name} waited up to ${(worst.maxReadyWaitUs / 1000).toFixed(1)} ms (p95 ${(worst.p95ReadyWaitUs / 1000).toFixed(1)} ms across ${worst.samples} samples) in THREADY before THRUNNING while higher-priority or CPU-bound peers (${contenders.join(', ') || 'peer threads'}) held the CPU.`,
+      });
+    }
+  }
+
+  // 4. Primary hot IPC edge
+  if (discovery.hotEdges.length > 0) {
+    const topEdge = discovery.hotEdges[0];
+    const p0 =
+      list.find(
+        (p) =>
+          (p.src === topEdge.src && p.dst === topEdge.dst) ||
+          (p.src === topEdge.dst && p.dst === topEdge.src),
+      ) ?? list[0];
+    if (p0) {
+      causalChain.push({
+        ...makeSnippet(p0),
+        axis: 'IPC Topology',
+        title: `Primary IPC Channel: ${topEdge.src} -> ${topEdge.dst} (${topEdge.count.toLocaleString()} msgs)`,
+        detail: `${topEdge.src} -> ${topEdge.dst} carried ${(topEdge.share * 100).toFixed(1)}% of discovered IPC across ${discovery.edgeCount} active channel(s) (${topEdge.errors} error(s), first at #${p0.no}).`,
+      });
+    }
+  }
+
+  if (causalChain.length === 0 && list.length > 0) {
+    const p0 = list[0];
+    causalChain.push({
+      ...makeSnippet(p0),
+      axis: 'Nominal',
+      title: `Steady-State QNX 8.0 Trace (${discovery.processCount} Processes)`,
+      detail: `Captured ${list.length.toLocaleString()} events across ${discovery.processCount} processes with zero permission denials, signal bursts, or run-queue starvation.`,
+    });
+  } else if (causalChain.length > 1) {
+    causalChain.sort((a, b) => (a.tick - b.tick) || (a.packetNo - b.packetNo));
+  }
+
+  const bandSummary =
+    discovery.priorityBands.length > 0
+      ? discovery.priorityBands.map((b) => `p${b.prio}(×${b.processes.length})`).join(', ')
+      : 'unrecorded';
+  const worstStarv = starvedList[0] ?? null;
+
+  const ffiAxes = [
+    {
+      axis: 'Spatial (MMU & IPC Channels)',
+      status: `${discovery.processCount} PROCS · ${discovery.edgeCount} CHANNELS`,
+      tone: 'nominal',
+      evidence: discovery.hotEdges[0]
+        ? `Top IPC edge ${discovery.hotEdges[0].src} -> ${discovery.hotEdges[0].dst} (${discovery.hotEdges[0].count.toLocaleString()} msgs)`
+        : `${discovery.processCount} separate process address spaces discovered`,
+    },
+    {
+      axis: 'Temporal (Priority & Run-Queue)',
+      status: worstStarv ? `${worstStarv.risk} STARVATION` : `${discovery.priorityBands.length} PRIORITY BANDS`,
+      tone: worstStarv ? 'warn' : 'allow',
+      evidence: worstStarv
+        ? `${worstStarv.name} waited up to ${(worstStarv.maxReadyWaitUs / 1000).toFixed(1)} ms READY; priority bands: ${bandSummary}`
+        : `Active priority bands: ${bandSummary}; zero runnable starvation alerts`,
+    },
+    {
+      axis: 'Privilege (Errors & Abilities)',
+      status: epermPkts.length > 0 ? `${epermPkts.length}x EPERM` : 'NO EPERM DENIALS',
+      tone: epermPkts.length > 0 ? 'allow' : 'nominal',
+      evidence: epermPkts.length > 0
+        ? `${epermPkts.length} unauthorized request(s) rejected with EPERM (first #${epermPkts[0].no})`
+        : 'Zero EPERM/EACCES rejections observed in capture',
+    },
+    {
+      axis: 'Fault (Signals & Lifecycle)',
+      status: discovery.signalBursts.length > 0 ? `${signalPkts.length} SIGNAL(S)` : 'NOMINAL',
+      tone: discovery.signalBursts.length > 0 ? 'warn' : 'nominal',
+      evidence: discovery.signalBursts.length > 0
+        ? `${discovery.signalBursts.length} signal burst(s) targeting ${discovery.signalBursts[0].targets.join(', ')}`
+        : 'Zero critical POSIX signal bursts observed',
+    },
+  ];
+
+  // Dynamic per-process QNX allow-list secpol & SCHED_SPORADIC remediation patches (zero hardcoded names)
+  const offenderName =
+    discovery.signalBursts[0]?.targets[0] ??
+    epermPkts[0]?.src ??
+    discovery.processes[0]?.name ??
+    'workload';
+  const offenderRec = discovery.processes.find((pr) => pr.name === offenderName) ?? discovery.processes[0];
+  const offenderType = sanitizeSecpolType(offenderName);
+  const offenderPrio = offenderRec?.prioMax ?? 10;
+  const lowPrio = Math.max(1, Math.min(offenderPrio - 1, Math.max(2, Math.floor(offenderPrio / 3))));
+  const peerTypes = discovery.hotEdges
+    .filter((e) => e.src === offenderName || e.dst === offenderName)
+    .map((e) => sanitizeSecpolType(e.src === offenderName ? e.dst : e.src))
+    .filter((t, idx, arr) => arr.indexOf(t) === idx && t !== offenderType);
+  const channelLine =
+    peerTypes.length > 0 ? `\n    channel_connect:${peerTypes.join(',')}` : '';
+
+  const topEdge = discovery.hotEdges[0];
+  const producerName = topEdge?.src ?? discovery.processes[0]?.name ?? 'producer';
+  const consumerName = topEdge?.dst ?? discovery.processes[1]?.name ?? 'consumer';
+  const consumerVar = String(consumerName).toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'consumer';
+
+  const remediationPatches = [
+    {
+      id: 'secpol-generic',
+      title: `secpol — Confine ${offenderName} (${offenderType}) with QNX Allow-List Abilities`,
+      language: 'secpol',
+      snippet: `type ${offenderType};\nallow ${offenderType} self:ability {\n    nonroot\n    prot_exec\n    map_fixed\n    priority:1-${offenderPrio}${channelLine}\n};`,
+    },
+    {
+      id: 'c11-sporadic-generic',
+      title: `C11 Scheduler — Bound ${offenderName} CPU Bursts with SCHED_SPORADIC (${offenderPrio} -> ${lowPrio})`,
+      language: 'c',
+      snippet: `/* Confine ${offenderName} CPU budget to prevent starving lower-priority threads${worstStarv ? ` (e.g. ${worstStarv.name})` : ''} */\nstruct sched_param sp = { .sched_priority = ${offenderPrio}, .sched_ss_low_priority = ${lowPrio},\n  .sched_ss_max_repl = 4, .sched_ss_repl_period = {0, 50000000L}, .sched_ss_init_budget = {0, 8000000L} };\nsched_setscheduler(0, SCHED_SPORADIC, &sp);`,
+    },
+    {
+      id: 'c11-shm-generic',
+      title: `C11 SHM — Scope Zero-Copy Handle (${producerName} -> ${consumerName}) by Target PID`,
+      language: 'c',
+      snippet: `/* Scope shared-memory object from ${producerName} exclusively to ${consumerName} */\nshm_handle_t handle = 0;\nif (shm_create_handle(shm_fd, ${consumerVar}_pid, O_RDONLY, &handle, 0) != 0) {\n  return errno ? errno : EACCES; /* Non-target PID shm_open_handle() fails with ESRCH */\n}`,
+    },
+  ];
+
+  const verdictParts = [];
+  if (epermPkts.length > 0) verdictParts.push(`${epermPkts.length} EPERM denial(s)`);
+  if (signalPkts.length > 0) {
+    verdictParts.push(`${signalPkts.length} signal(s) in ${discovery.signalBursts.length} burst(s)`);
+  }
+  if (worstStarv) {
+    verdictParts.push(`${worstStarv.risk} run-queue starvation on ${worstStarv.name} (max ${(worstStarv.maxReadyWaitUs / 1000).toFixed(1)} ms READY)`);
+  }
+  if (topEdge) {
+    verdictParts.push(`top IPC ${topEdge.src} -> ${topEdge.dst} (${topEdge.count.toLocaleString()} msgs)`);
+  }
+
+  const rawLabel = String(meta.sourceLabel ?? 'generic-trace');
+  const cleanLabel = /aegis/i.test(rawLabel) ? 'generic-trace' : rawLabel;
+  const verdict =
+    verdictParts.length > 0
+      ? `QNX 8.0 trace diagnostics across ${list.length.toLocaleString()} packets (${discovery.processCount} processes, ${discovery.priorityBands.length} priority bands): ${verdictParts.join('; ')}.`
+      : `Nominal QNX 8.0 trace across ${list.length.toLocaleString()} packets (${discovery.processCount} processes, ${cleanLabel}): zero permission denials, signal bursts, or starvation alerts.`;
+
+  return {
+    schemaVersion: '1.0.0',
+    confidence: 'deterministic',
+    isGenericTrace: true,
+    sourceLabel: cleanLabel,
+    verdict,
+    counts: {
+      total: list.length,
+      eperm: epermPkts.length,
+      shmDenied: Number(discovery.faultCounts.ESRCH ?? 0),
+      signals: signalPkts.length,
+      respawns: respawnPkts.length,
+      sporadic: 0,
+      watchdogs: 0,
+      torqueCuts: 0,
+      monoCrit: 0,
+      iviSched: 0,
+    },
+    ffiAxes,
+    causalChain,
+    remediationPatches,
+  };
+}
+
 /**
  * Deterministically analyze QNX 8.0 `.kev`, C11 wire-tap, `.pcapng`, or fused traces.
  * Every causal step cites an exact packet number present in `packets`.
@@ -66,6 +310,10 @@ function makeSnippet(pkt) {
  */
 export function analyzeQnxTrace(packets, meta = {}) {
   const list = Array.isArray(packets) ? packets : [];
+  const discovery = discoverTraceTopology(list);
+  if (discovery.isGenericTrace) {
+    return buildGenericTraceReport(list, discovery, meta);
+  }
   const epermPkts = [];
   const shmDenyPkts = [];
   const signalPkts = [];
@@ -299,9 +547,9 @@ export function analyzeQnxTrace(packets, meta = {}) {
   const remediationPatches = [
     {
       id: 'secpol-ivi',
-      title: 'aegis.secpol — Confine Infotainment Type & Strip Actuator Write Abilities',
+      title: 'aegis.secpol — Confine Infotainment Type & Omit Actuator Write Abilities',
       language: 'secpol',
-      snippet: `type aegis_ivi_t;\nallow aegis_ivi_t self:ability { pathspace:allow public_channel:allow };\ndeny aegis_ivi_t aegis_brake_t:ability { aegis/brake_write };\ndeny aegis_ivi_t aegis_motor_t:ability { aegis/motor_write };`,
+      snippet: `type aegis_ivi_t;\n# QNX secpol is default-deny allow-list: omit aegis/brake_write, aegis/motor_write, aegis/lidar_*\nallow aegis_ivi_t self:ability {\n    nonroot\n    prot_exec\n    map_fixed\n    priority:1-10\n    trace\n    channel_connect:devb_t,slogger_t,pipe_t,aegis_brake_t,aegis_motor_t\n};`,
     },
     {
       id: 'c11-shm',
@@ -364,6 +612,7 @@ export function analyzeQnxTrace(packets, meta = {}) {
   return {
     schemaVersion: '1.0.0',
     confidence: 'deterministic',
+    isGenericTrace: false,
     sourceLabel: meta.sourceLabel ?? meta.scenario ?? 'trace',
     verdict,
     counts,
@@ -553,7 +802,9 @@ export function answerDeterministicQuestion(question, packets, meta = {}) {
   const lower = String(question ?? '').toLowerCase();
   let answer = report.verdict;
   let finalCited = cited;
-  if (lower.includes('shm') || lower.includes('hijack')) {
+  if (report.isGenericTrace) {
+    answer = `${report.verdict} Matched ${matching.length} related packet(s) (${finalCited.map((c) => c.citation).join(', ') || 'none'}).`;
+  } else if (lower.includes('shm') || lower.includes('hijack')) {
     const denyOnly = matching.filter((p) => String(p.errCode ?? '').toUpperCase() === 'ESRCH' || String(p.op ?? '').toUpperCase().includes('SHM_HIJACK') || String(p.op ?? '').toUpperCase().includes('SHM_OPEN_HANDLE_DENY'));
     if (denyOnly.length > 0) finalCited = denyOnly.slice(0, 6).map(makeSnippet);
     answer = report.counts.shmDenied > 0
@@ -672,10 +923,11 @@ export function discoverTraceTopology(packets, opts = {}) {
   const edges = new Map();
   const faultCounts = {};
   const signalEvents = [];
-  const readySince = new Map();
+  const schedEvents = [];
   const waits = new Map();
   let firstUs = Number.POSITIVE_INFINITY;
   let lastUs = 0;
+  let hasNamedReferenceSystem = false;
 
   const procFor = (name) => {
     let rec = procs.get(name);
@@ -697,12 +949,23 @@ export function discoverTraceTopology(packets, opts = {}) {
     if (tUs < firstUs) firstUs = tUs;
     if (tUs > lastUs) lastUs = tUs;
 
+    if (
+      !hasNamedReferenceSystem &&
+      (/^aegis-/i.test(src) ||
+        /^aegis-/i.test(dst) ||
+        /^\/dev\/aegis/i.test(dst) ||
+        /^\/dev\/aegis/i.test(src) ||
+        /^AEGIS_/i.test(op))
+    ) {
+      hasNamedReferenceSystem = true;
+    }
+
     if (!PSEUDO_NODES.has(src) && op !== 'CONTROL:TIME') {
       const rec = procFor(src);
       rec.events += 1;
       const pid = Number(p.srcPid ?? 0);
       if (pid > 0) rec.pids.add(pid);
-      const prio = Number(p.srcPrio);
+      const prio = Number(p.recordedPriority ?? p.srcPrio);
       if (Number.isFinite(prio) && prio > 0) {
         rec.prioMin = Math.min(rec.prioMin, prio);
         rec.prioMax = Math.max(rec.prioMax, prio);
@@ -741,27 +1004,49 @@ export function discoverTraceTopology(packets, opts = {}) {
       faultCounts[err.startsWith('SIG') ? err : `SIG${sig}`] = (faultCounts[err.startsWith('SIG') ? err : `SIG${sig}`] ?? 0) + 1;
     }
 
-    // Run-queue starvation: THREADY -> THRUNNING wait per (pid, tid)
-    if (proto === 'SCHED' && /THREAD:TH(READY|RUNNING)/.test(op)) {
+    // Collect scheduler & buffer-drop events to sort chronologically across CPUs
+    if (op === 'CONTROL:DROPPED' || (proto === 'SCHED' && op.startsWith('THREAD:TH'))) {
+      const schedUs = Number(p.kevTUs ?? p.tUs ?? Number(p.tSec ?? 0) * 1e6) || 0;
+      schedEvents.push({ p, op, tUs: schedUs, idx: i });
+    }
+  }
+
+  // Chronological multi-CPU run-queue starvation tracker:
+  // Sort by microsecond timestamp across CPUs, invalidate open waits across CONTROL:DROPPED,
+  // and clear pending readySince on EVERY non-THREADY transition (THRUNNING, THRECEIVE, THREPLY,
+  // THSLEEP/THNANOSLEEP, THWAIT*, THDEAD, THMUTEX, etc.) so sleep cycles never count as READY wait.
+  schedEvents.sort((a, b) => (a.tUs - b.tUs) || (a.idx - b.idx));
+  const readySince = new Map();
+  for (let i = 0; i < schedEvents.length; i += 1) {
+    const { p, op, tUs } = schedEvents[i];
+    if (op === 'CONTROL:DROPPED') {
+      readySince.clear();
+      continue;
+    }
+    const pid = Number(p.srcPid ?? 0);
+    if (pid <= 1) continue; // pid 1 is procnto kernel/idle, not a schedulable workload
+    let tid = p.threadId !== undefined && p.threadId !== null ? String(p.threadId) : '';
+    if (!tid) {
       const tidMatch = String(p.info ?? '').match(/tid=(\d+)/);
-      const key = `${Number(p.srcPid ?? 0)}:${tidMatch ? tidMatch[1] : '1'}`;
-      if (Number(p.srcPid ?? 0) === 1) {
-        // pid 1 is always the procnto microkernel itself (idle/kernel threads), not a schedulable workload
-      } else if (op.includes('THREADY')) {
-        if (!readySince.has(key)) readySince.set(key, { tUs, name: src });
-      } else {
-        const r = readySince.get(key);
-        if (r) {
-          readySince.delete(key);
-          const wait = Math.max(0, tUs - r.tUs);
-          let w = waits.get(r.name);
-          if (!w) {
-            w = [];
-            waits.set(r.name, w);
-          }
-          w.push(wait);
+      tid = tidMatch ? tidMatch[1] : '1';
+    }
+    const key = `${pid}:${tid}`;
+    if (op === 'THREAD:THREADY') {
+      if (!readySince.has(key)) readySince.set(key, { tUs, name: String(p.src ?? '') });
+    } else if (op === 'THREAD:THRUNNING') {
+      const r = readySince.get(key);
+      if (r) {
+        readySince.delete(key);
+        const wait = Math.max(0, tUs - r.tUs);
+        let w = waits.get(r.name);
+        if (!w) {
+          w = [];
+          waits.set(r.name, w);
         }
+        w.push(wait);
       }
+    } else {
+      readySince.delete(key);
     }
   }
 
@@ -865,6 +1150,7 @@ export function discoverTraceTopology(packets, opts = {}) {
 
   return {
     schemaVersion: '1.0.0',
+    isGenericTrace: list.length > 0 && !hasNamedReferenceSystem,
     packetCount: list.length,
     durationUs: Number(durationUs.toFixed(1)),
     processCount: processes.length,

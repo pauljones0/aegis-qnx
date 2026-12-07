@@ -618,31 +618,34 @@ export class FsdOverlays {
     const sev =
       t.mode === 'lost' || t.mode === 'impact' ? 'crit' : t.mode === 'stopped' ? 'ok' : t.ttcSec !== null && t.ttcSec < 2.0 ? 'crit' : t.ttcSec !== null && t.ttcSec < 4.0 ? 'warn' : 'ok';
     const accent = sev === 'crit' ? '#f87171' : sev === 'warn' ? '#fbbf24' : '#2dd4bf';
-    const accentLight = sev === 'crit' ? '#b91c1c' : sev === 'warn' ? '#b45309' : '#0f766e';
+    const accentLightBorder = sev === 'crit' ? '#ef4444' : sev === 'warn' ? '#f59e0b' : '#14b8a6';
+    const accentLightText = sev === 'crit' ? '#fca5a5' : sev === 'warn' ? '#fde047' : '#5eead4';
+    const boxLightHex = sev === 'crit' ? '#b91c1c' : sev === 'warn' ? '#b45309' : '#0f766e';
     ctx.clearRect(0, 0, 512, 132);
     const r = 22;
     ctx.beginPath();
-    ctx.moveTo(r, 4);
-    ctx.arcTo(508, 4, 508, 128, r);
-    ctx.arcTo(508, 112, 4, 112, r);
-    ctx.arcTo(4, 112, 4, 4, r);
-    ctx.arcTo(4, 4, 508, 4, r);
+    ctx.moveTo(r, 5);
+    ctx.arcTo(507, 5, 507, 118, r);
+    ctx.arcTo(507, 118, 5, 118, r);
+    ctx.arcTo(5, 118, 5, 5, r);
+    ctx.arcTo(5, 5, 507, 5, r);
     ctx.closePath();
-    ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(10,14,20,0.82)';
+    // High-contrast dark-slate pill in Light mode (>= 9:1 contrast against bright studio sky)
+    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.96)' : 'rgba(10, 14, 20, 0.86)';
     ctx.fill();
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = isLight ? accentLight : accent;
+    ctx.lineWidth = isLight ? 5 : 4;
+    ctx.strokeStyle = isLight ? accentLightBorder : accent;
     ctx.stroke();
-    ctx.fillStyle = isLight ? accentLight : accent;
+    ctx.fillStyle = isLight ? accentLightText : accent;
     ctx.font = '700 44px "JetBrains Mono", ui-monospace, Menlo, monospace';
     ctx.textBaseline = 'middle';
-    ctx.fillText(ttcTxt, 24, 40);
-    ctx.fillStyle = isLight ? '#334155' : '#cbd5e1';
+    ctx.fillText(ttcTxt, 24, 42);
+    ctx.fillStyle = isLight ? '#f1f5f9' : '#cbd5e1';
     ctx.font = '600 30px "JetBrains Mono", ui-monospace, Menlo, monospace';
     const closing = t.closingMps > 0.05 ? `closing ${t.closingMps.toFixed(1)} m/s` : 'opening';
-    ctx.fillText(`${t.distM.toFixed(1)} m · ${closing}`, 24, 86);
+    ctx.fillText(`${t.distM.toFixed(1)} m · ${closing}`, 24, 88);
     this.ttcTex.needsUpdate = true;
-    this.targetBoxMat.color.set(isLight ? accentLight : accent);
+    this.targetBoxMat.color.set(isLight ? boxLightHex : accent);
   }
 
   updatePerceptionTarget(t: PerceptionTarget): void {
@@ -729,12 +732,16 @@ export class FsdOverlays {
     if (!visible) return;
     this.rangeRingMesh.position.x = egoX;
     const isLight = this.theme === 'light';
-    this.rangeRingMat.uniforms.uColor.value.setHex(isLight ? 0x0f766e : 0x2dd4bf);
-    this.rangeRingMat.uniforms.uOpacity.value = isLight ? 0.4 : 0.24;
+    this.rangeRingMat.uniforms.uColor.value.setHex(isLight ? 0x0b5d56 : 0x2dd4bf);
+    this.rangeRingMat.uniforms.uOpacity.value = isLight ? 0.68 : 0.24;
   }
 
   setTheme(theme: 'dark' | 'light'): void {
     this.theme = theme;
+    if (this.lidarCloudMat) {
+      this.lidarCloudMat.size = theme === 'light' ? 0.22 : 0.17;
+      this.lidarCloudMat.needsUpdate = true;
+    }
     const blend = theme === 'light' ? THREE.NormalBlending : THREE.AdditiveBlending;
     for (const m of [
       this.corridorMat,
@@ -788,22 +795,22 @@ export class FsdOverlays {
     posAttr.needsUpdate = true;
 
     const isLight = this.theme === 'light';
-    let mainHex = this.isQnx ? (isLight ? 0x0f766e : 0x14b8a6) : (isLight ? 0x2563eb : 0x60a5fa);
-    let edgeHex = this.isQnx ? (isLight ? 0x0d9488 : 0x5eead4) : (isLight ? 0x3b82f6 : 0x93c5fd);
-    let opacity = isLight ? 0.78 : 0.68;
+    let mainHex = this.isQnx ? (isLight ? 0x0d7a70 : 0x14b8a6) : (isLight ? 0x1d4ed8 : 0x60a5fa);
+    let edgeHex = this.isQnx ? (isLight ? 0x0f9f92 : 0x5eead4) : (isLight ? 0x2563eb : 0x93c5fd);
+    let opacity = isLight ? 0.92 : 0.68;
 
     if (collided || !alive || (!this.isQnx && brakePct === 0 && distM < 32)) {
-      mainHex = isLight ? 0xdc2626 : 0xef4444;
-      edgeHex = isLight ? 0xb91c1c : 0xfca5a5;
-      opacity = collided ? (isLight ? 0.52 : 0.36) : 0.78;
+      mainHex = isLight ? 0xb91c1c : 0xef4444;
+      edgeHex = isLight ? 0x991b1b : 0xfca5a5;
+      opacity = collided ? (isLight ? 0.68 : 0.36) : isLight ? 0.92 : 0.78;
     } else if (watchdogTripped) {
-      mainHex = isLight ? 0xd97706 : 0xf59e0b;
-      edgeHex = isLight ? 0xb45309 : 0xfde68a;
-      opacity = 0.88;
+      mainHex = isLight ? 0xb45309 : 0xf59e0b;
+      edgeHex = isLight ? 0x92400e : 0xfde68a;
+      opacity = isLight ? 0.94 : 0.88;
     } else if (brakePct >= 80) {
-      mainHex = isLight ? 0x0f766e : 0x14b8a6;
-      edgeHex = isLight ? 0x0d9488 : 0x99f6e4;
-      opacity = isLight ? 0.88 : 0.84;
+      mainHex = isLight ? 0x0d7a70 : 0x14b8a6;
+      edgeHex = isLight ? 0x0f9f92 : 0x99f6e4;
+      opacity = isLight ? 0.95 : 0.84;
     }
 
     this.corridorMat.uniforms.uColor.value.setHex(mainHex);
@@ -878,15 +885,15 @@ export class FsdOverlays {
 
     const flash = respawnFlash > 0.05;
     const isLight = this.theme === 'light';
-    const baseTeal = isLight ? 0x0f766e : 0x14b8a6;
-    const brightTeal = isLight ? 0x0d9488 : 0x2dd4bf;
+    const baseTeal = isLight ? 0x0b5d56 : 0x14b8a6;
+    const brightTeal = isLight ? 0x0d7a70 : 0x2dd4bf;
     this.scanPlaneMat.uniforms.uPhase.value = nowSec * 0.48;
-    this.scanPlaneMat.uniforms.uOpacity.value = flash ? 0.72 : (isLight ? 0.62 : 0.46);
-    this.scanPlaneMat.uniforms.uColor.value.setHex(flash ? 0xd97706 : baseTeal);
+    this.scanPlaneMat.uniforms.uOpacity.value = flash ? 0.82 : (isLight ? 0.80 : 0.46);
+    this.scanPlaneMat.uniforms.uColor.value.setHex(flash ? 0xb45309 : baseTeal);
 
     this.targetArcMesh.position.set(hazardX, 0.82, hazardZ - 2.45);
-    this.targetArcMat.uniforms.uColor.value.setHex(flash ? 0xd97706 : brightTeal);
-    this.targetArcMat.uniforms.uOpacity.value = flash ? 0.85 : (isLight ? 0.68 : 0.45);
+    this.targetArcMat.uniforms.uColor.value.setHex(flash ? 0xb45309 : brightTeal);
+    this.targetArcMat.uniforms.uOpacity.value = flash ? 0.90 : (isLight ? 0.84 : 0.45);
   }
 
   updateLidarPointCloud(
@@ -918,7 +925,7 @@ export class FsdOverlays {
     this.lidarCloudMat.opacity = !lidarAlive
       ? 0.45 + 0.35 * Math.abs(Math.sin(nowSec * 6.0))
       : this.theme === 'light'
-        ? 0.92
+        ? 0.98
         : 0.86;
     const posAttr = this.lidarCloudGeo.getAttribute('position') as THREE.BufferAttribute;
     const posArr = posAttr.array as Float32Array;
@@ -995,29 +1002,29 @@ export class FsdOverlays {
 
         const isLight = this.theme === 'light';
         if (!lidarAlive) {
-          colArr[ptIdx * 3 + 0] = isLight ? 0.78 : 0.94;
-          colArr[ptIdx * 3 + 1] = isLight ? 0.15 : 0.28;
-          colArr[ptIdx * 3 + 2] = isLight ? 0.15 : 0.24;
+          colArr[ptIdx * 3 + 0] = isLight ? 0.72 : 0.94;
+          colArr[ptIdx * 3 + 1] = isLight ? 0.10 : 0.28;
+          colArr[ptIdx * 3 + 2] = isLight ? 0.10 : 0.24;
         } else if (hitKind === 3) {
           if (bestT < 18) {
-            colArr[ptIdx * 3 + 0] = isLight ? 0.82 : 0.98;
-            colArr[ptIdx * 3 + 1] = isLight ? 0.30 : 0.42;
-            colArr[ptIdx * 3 + 2] = isLight ? 0.05 : 0.16;
+            colArr[ptIdx * 3 + 0] = isLight ? 0.78 : 0.98;
+            colArr[ptIdx * 3 + 1] = isLight ? 0.24 : 0.42;
+            colArr[ptIdx * 3 + 2] = isLight ? 0.03 : 0.16;
           } else {
-            colArr[ptIdx * 3 + 0] = isLight ? 0.04 : 0.22;
-            colArr[ptIdx * 3 + 1] = isLight ? 0.56 : 0.95;
-            colArr[ptIdx * 3 + 2] = isLight ? 0.50 : 0.85;
+            colArr[ptIdx * 3 + 0] = isLight ? 0.02 : 0.22;
+            colArr[ptIdx * 3 + 1] = isLight ? 0.44 : 0.95;
+            colArr[ptIdx * 3 + 2] = isLight ? 0.40 : 0.85;
           }
         } else if (hitKind === 2) {
           colArr[ptIdx * 3 + 0] = isLight ? 0.04 : 0.28;
-          colArr[ptIdx * 3 + 1] = isLight ? 0.42 : 0.65;
-          colArr[ptIdx * 3 + 2] = isLight ? 0.74 : 0.94;
+          colArr[ptIdx * 3 + 1] = isLight ? 0.30 : 0.65;
+          colArr[ptIdx * 3 + 2] = isLight ? 0.68 : 0.94;
         } else {
-          // Ground returns: intensity falls off with range (near = bright cyan, far = deep teal)
+          // Ground returns: deep saturated teal in light mode, luminous cyan-teal in dark mode
           const k = Math.max(0, Math.min(1, 1 - bestT / maxRange));
-          colArr[ptIdx * 3 + 0] = isLight ? 0.04 + 0.04 * k : 0.05 + 0.10 * k;
-          colArr[ptIdx * 3 + 1] = isLight ? 0.36 + 0.16 * k : 0.42 + 0.40 * k;
-          colArr[ptIdx * 3 + 2] = isLight ? 0.36 + 0.12 * k : 0.44 + 0.34 * k;
+          colArr[ptIdx * 3 + 0] = isLight ? 0.02 + 0.02 * k : 0.05 + 0.10 * k;
+          colArr[ptIdx * 3 + 1] = isLight ? 0.28 + 0.14 * k : 0.42 + 0.40 * k;
+          colArr[ptIdx * 3 + 2] = isLight ? 0.28 + 0.12 * k : 0.44 + 0.34 * k;
         }
         ptIdx += 1;
       }

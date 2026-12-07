@@ -924,7 +924,14 @@ export function App() {
           sessionMode={sessionMode}
           policyExperimentLabel={policyExperimentLabel}
           onRunPolicyExperiment={async (evaluation) => {
-            await executeCommand({ action: 'reset', summary: 'Policy experiment: reset to clean cruise' });
+            pressedKeysRef.current.clear();
+            setManualDriveEnabled(false);
+            setManualDrive({ active: false, throttle: 0, brake: 0, steer: 0 });
+            setDropHazardMode(false);
+            setStagedFaults([]);
+            setBrushedRange(null);
+            setFilterExpr('');
+            setCameraMenuOpen(false);
             const msg = await runPolicyExperiment(evaluation);
             setXrayOpen(true);
             return msg;

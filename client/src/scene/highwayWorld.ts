@@ -174,14 +174,14 @@ export class HighwayWorld {
       this.skyMat.uniforms.uMid.value.setHex(0xd4dce6);
       this.skyMat.uniforms.uZenith.value.setHex(0xc4cfdc);
       this.roadMat.map = this.asphalt.map;
-      this.roadMat.color.setHex(0x94a3b8);
+      this.roadMat.color.setHex(0x76859b);
       this.roadMat.needsUpdate = true;
       this.apronMat.color.setHex(0xcbd5e1);
-      this.edgeLineMat.color.setHex(0xf8fafc);
-      this.edgeLineMat.opacity = 0.95;
+      this.edgeLineMat.color.setHex(0xffffff);
+      this.edgeLineMat.opacity = 0.98;
       this.dashMat.color.setHex(0xffffff);
-      this.dashMat.opacity = 0.92;
-      for (const tm of this.tickMats) tm.opacity = 0.86;
+      this.dashMat.opacity = 0.98;
+      for (const tm of this.tickMats) tm.opacity = 0.96;
     } else {
       this.scene.background = new THREE.Color(0x12151c);
       this.scene.fog = new THREE.FogExp2(0x12151c, 0.0135);

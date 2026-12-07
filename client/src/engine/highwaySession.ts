@@ -614,10 +614,11 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
 
       if (plannerAlive && motorAlive) {
+        const iviMotorSpoofActive = Boolean(pol?.iviMotorWrite && sb.activeFaults.has('rogue_motor'));
         const mcmdSer = serializeAegisMotorCmd({
           tick: info.tick,
           torqueCut: effAebActive ? 1 : 0,
-          sourcePid: sb.plannerPid,
+          sourcePid: iviMotorSpoofActive ? sb.iviPid : sb.plannerPid,
           torqueNm: effAebActive ? 0 : effQnxTq,
           regenPct: effQnxTq < 0 ? 35 : 0,
           targetSpeedMps: effAebActive ? 0 : 25.6,
@@ -628,14 +629,16 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           err: 0,
           corr_id: corrBase + 2,
           hex: bytesToHexString(mcmdSer.bytes),
+          ...(iviMotorSpoofActive ? { simulated: true, source_role: 'infotainment' as const } : {}),
         });
       }
 
       if (plannerAlive) {
+        const iviBrakeSpoofActive = Boolean(pol?.iviBrakeWrite && sb.activeFaults.has('rogue_brake'));
         const bcmdSer = serializeAegisCmd({
           tick: info.tick,
           aebActive: effAebActive ? 1 : 0,
-          sourcePid: sb.plannerPid,
+          sourcePid: iviBrakeSpoofActive ? sb.iviPid : sb.plannerPid,
           brakePct: effQnxBrake,
           motorTorqueNm: effAebActive ? 0 : effQnxTq,
           steerRad: qnxSteer,
@@ -646,6 +649,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           err: 0,
           corr_id: corrBase + 3,
           hex: bytesToHexString(bcmdSer.bytes),
+          ...(iviBrakeSpoofActive ? { simulated: true, source_role: 'infotainment' as const } : {}),
         });
       }
 
@@ -1081,6 +1085,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           err: granted ? 0 : 1,
           corr_id: curTick * 10 + 8,
           hex: bytesToHexString(serializeAegisCmd({ tick: curTick, aebActive: 0, sourcePid: sb.iviPid, brakePct: 0, motorTorqueNm: 0, steerRad: 0 }).bytes),
+          source_role: 'infotainment',
+          ...(sb.policy ? { simulated: true } : {}),
         });
       } else if (f === 'rogue_motor') {
         const motorGranted = Boolean(sb.policy?.iviMotorWrite);
@@ -1110,6 +1116,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
             err: motorGranted ? 0 : 1,
             corr_id: curTick * 10 + 9,
             hex: bytesToHexString(serializeAegisMotorCmd({ tick: curTick, torqueCut: 0, sourcePid: sb.iviPid, torqueNm: 350.0, regenPct: 0, targetSpeedMps: 30.5 }).bytes),
+            source_role: 'infotainment',
+            ...(sb.policy ? { simulated: true } : {}),
           },
           {
             op: shmScoped ? 'SHM_OPEN_HANDLE_DENY' : 'SHM_OPEN_HANDLE',
@@ -1117,6 +1125,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
             err: shmScoped ? 3 : 0,
             corr_id: curTick * 10 + 10,
             hex: '050000000100000003000000040000000a00000000000000',
+            source_role: 'infotainment',
+            ...(sb.policy ? { simulated: true } : {}),
           },
         );
       }
@@ -1492,8 +1502,28 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         return 'Policy experiments run in the Interactive Sandbox — the live QNX target keeps its immutable compiled secpol (detach to Offline Sandbox first).';
       }
-      // Caller has just issued a full reset; arm the policy before injecting the probe faults
+      // Self-contained reset to clean cruise before arming the what-if policy overrides
+      presetSeqRef.current += 1;
+      traceSeqRef.current += 1;
+      setTraceLoading(false);
+      faultPlaybackRef.current.active = false;
+      const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
+      clearRoadHazards(fresh);
+      worldRef.current = fresh;
+      sandboxRef.current = createInitialSandboxEngine();
       sandboxRef.current.policy = { ...evaluation.overrides };
+      setCraftedPackets([]);
+      setExternalPackets(null);
+      setKevOverlayPackets(null);
+      setTraceSource('live_ipc');
+      setTraceSourceLabel('C11 Wire IPC Pipeline');
+      const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 14);
+      sandboxRef.current.lastCmdTick = fresh.tick;
+      setFrames(seeded);
+      const lastIdx = Math.max(0, seeded.length - 1);
+      cursorRef.current = lastIdx;
+      setCursor(lastIdx);
+      bumpTraceEpoch();
       setEvasiveEnabledState(false);
       evasiveRef.current = false;
       applyFaultsToSandbox(evaluation.experimentFaults as FaultChipId[]);
@@ -1503,7 +1533,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       setStatusBanner(`Policy Experiment (${label}) · predicted ${evaluation.vehicleOutcome.label} · Swerve off for deterministic AEB`);
       return `Policy experiment running: ${label} → ${evaluation.experimentFaults.join(' + ')} (predicted ${evaluation.vehicleOutcome.label})`;
     },
-    [applyFaultsToSandbox],
+    [applyFaultsToSandbox, bumpTraceEpoch],
   );
 
   // Import local .kev or .pcapng file completely in browser (and optionally cross-check via server)

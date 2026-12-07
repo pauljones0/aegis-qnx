@@ -458,7 +458,7 @@ async function assertCockpitLayout(cdp, label, minRows) {
         for (const el of root.querySelectorAll('button, input, select')) {
           const r = el.getBoundingClientRect();
           if (r.width === 0 || r.height === 0) continue;
-          if (el.closest('.ws-cli-hints, .camera-menu, .ws-ac-dropdown')) continue;
+          if (el.closest('.ws-cli-hints, .ws-fault-overflow-menu, .camera-menu, .ws-ac-dropdown')) continue;
           const tag = scope + ' ' + (el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24) || el.className);
           if (r.left < -0.5 || r.top < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5) {
             clipped.push('viewport:' + tag);
@@ -516,6 +516,8 @@ async function installDownloadHook(cdp) {
 }
 
 async function openReady(cdp, url) {
+  await cdp.call('Page.navigate', { url: 'about:blank' });
+  await delay(150);
   await cdp.call('Emulation.setDeviceMetricsOverride', {
     width: 1920,
     height: 1080,
@@ -585,6 +587,11 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   await setViewport(cdp, 1280, 800);
   await assertNoOverflow(cdp, `${tag} light 1280x800`);
   await assertCockpitLayout(cdp, `${tag} light 1280x800`, 3);
+  const cliWidth1280 = await evalJs(cdp, `Math.round(document.querySelector('.ws-cli-input')?.getBoundingClientRect().width || 0)`);
+  assert(cliWidth1280 >= 240, `${tag} 1280x800 qnx> CLI input must be >= 240px wide, got ${cliWidth1280}px`);
+  await evalJs(cdp, `document.querySelector('.ws-overflow-btn')?.click()`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.ws-fault-overflow-menu'))`, '1280px fault overflow menu opened');
+  await evalJs(cdp, `document.querySelector('.ws-overflow-btn')?.click()`);
   await evalJs(cdp, `document.querySelector('button[title*="Studio lighting"]')?.click()`);
   await delay(200);
   await assertNoOverflow(cdp, `${tag} dark 1280x800`);
@@ -1215,8 +1222,9 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
     `(() => ({
       labels: Array.from(document.querySelectorAll('.sched-label-row .sched-proc-name')).map((e) => e.textContent.trim()),
       labelPx: parseFloat(getComputedStyle(document.querySelector('.sched-label-row .sched-proc-name')).fontSize),
-      charts: Array.from(document.querySelectorAll('.chart-svg')).map((c) => { const r = c.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, h: r.height }; }),
+      charts: Array.from(document.querySelectorAll('.chart-svg')).map((c) => { const r = c.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, h: r.height }; }),
       vh: innerHeight,
+      matrixCardBottom: document.querySelector('.sched-matrix-card').getBoundingClientRect().bottom,
       matrixBottom: document.querySelector('.ws-sched-svg').getBoundingClientRect().bottom,
     }))()`,
   );
@@ -1224,6 +1232,12 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   assert(schedLayout.labelPx >= 10 && schedLayout.labelPx <= 13, `Scheduler labels crisp fixed-size text (${schedLayout.labelPx}px)`);
   assert(schedLayout.charts.length === 2 && schedLayout.charts.every((c) => c.h >= 70 && c.bottom <= schedLayout.vh), `Velocity/AEB + Torque curves above the fold: ${JSON.stringify(schedLayout.charts)}`);
   assert(schedLayout.matrixBottom <= schedLayout.vh, 'Thread state matrix above the fold');
+  assert(
+    schedLayout.charts[0].top >= schedLayout.matrixCardBottom - 2 &&
+      Math.abs(schedLayout.charts[0].top - schedLayout.charts[1].top) <= 8 &&
+      schedLayout.charts[1].left >= schedLayout.charts[0].right - 2,
+    `Scheduler full-width matrix must span above side-by-side EV curves: ${JSON.stringify(schedLayout.charts)}`,
+  );
   const schedPt = await evalJs(cdp, `(() => { const r = document.querySelector('.ws-sched-svg').getBoundingClientRect(); return { x1: r.left + r.width * 0.35, x2: r.left + r.width * 0.55, y: r.top + r.height * 0.4 }; })()`);
   await cdpDrag(cdp, schedPt.x1, schedPt.y, schedPt.x2, schedPt.y, 6);
   await waitUntil(
@@ -1248,6 +1262,10 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   await waitUntil(cdp, `Boolean(document.querySelector('.discovery-card')) && document.querySelectorAll('.discovery-edge').length >= 3`, 'Zero-config Trace Auto-Discovery card rendered');
   const discProcs = await evalJs(cdp, `Number((document.querySelector('.discovery-stats b')?.textContent || '0'))`);
   assert(discProcs >= 10, `Discovery found >=10 processes in fused chaos_storm (${discProcs})`);
+  const discText = await evalJs(cdp, `document.querySelector('.discovery-card')?.textContent || ''`);
+  assert(!/HIGH\s+aegis-brake|MEDIUM\s+aegis-brake/.test(discText), `AI Forensics must not show false starvation on aegis-brake: ${discText}`);
+  const secpolPreText = await evalJs(cdp, `document.querySelector('.copilot-patch-pre')?.textContent || ''`);
+  assert(secpolPreText.includes('allow aegis_ivi_t self:ability') && !secpolPreText.includes('deny aegis_ivi_t'), `Valid QNX allow-list secpol syntax required: ${secpolPreText}`);
   await evalJs(cdp, `document.querySelector('.copilot-prompt-row button')?.click()`);
   await waitUntil(cdp, `Boolean(document.querySelector('.copilot-answer-box'))`, 'AI Copilot answered sample prompt');
   await evalJs(cdp, `document.querySelector('.copilot-patch-card button')?.click()`);
@@ -1362,8 +1380,28 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
     15000,
   );
   assert(!(await evalJs(cdp, `(document.querySelector('.xray-overlay')?.textContent || '').includes('Motor EPERM')`)), 'Weakened policy: motor no longer reports EPERM');
+  assert(await hasEl(cdp, '.policy-compare-table'), 'Policy Sandbox renders Monolithic vs QNX telemetry comparison table');
   await evalJs(cdp, `document.querySelector('[data-rule-id="deny_ivi_motor_write"]')?.click()`);
   await waitUntil(cdp, `(document.querySelector('.policy-verdict-label')?.textContent || '').includes('4/4')`, 'Restored secure policy verdict');
+  // Verify simulated EOK spoof probe from the live trial is attributed to aegis-infotainment (u200) & stamped [Simulated Policy Trial]
+  await evalJs(cdp, `Array.from(document.querySelectorAll('.policy-actions button')).find((b) => b.textContent?.includes('Inspect UID-200 IPC'))?.click()`);
+  await waitUntil(
+    cdp,
+    `(() => {
+      const rows = Array.from(document.querySelectorAll('tr.ws-pkt-row'));
+      const hit = rows.find((r) => (r.textContent || '').includes('DCMD_AEGIS_SET_TORQUE') && (r.textContent || '').includes('aegis-infotainment') && (r.textContent || '').includes('EOK'));
+      if (!hit) return false;
+      hit.click();
+      return true;
+    })()`,
+    'Simulated EOK +350 N·m probe attributed to aegis-infotainment (u200)',
+    15000,
+  );
+  await waitUntil(
+    cdp,
+    `(document.querySelector('.ws-proto-scroll')?.textContent || '').includes('[Simulated Policy Trial]')`,
+    'Simulated EOK probe stamped [Simulated Policy Trial]',
+  );
   await evalJs(cdp, `document.activeElement?.blur()`);
   await cdpKey(cdp, 'r');
   await waitUntil(cdp, `(document.querySelector('.phase-pill')?.textContent || '').includes('CRUISING')`, 'R restores immutable secure policy & cruise');
@@ -1373,6 +1411,14 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   console.log(`[ui-e2e] [${tag}] 7. Judge Tour: 5 steps drive the live cockpit, Prev/Next/Exit + Escape`);
   await evalJs(cdp, `document.querySelector('.judge-tour-trigger')?.click()`);
   await waitUntil(cdp, `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '1/5' && Boolean(document.querySelector('.xray-overlay')) && Boolean(document.querySelector('.judge-tour-spotlight'))`, 'Tour step 1/5: architecture + X-Ray + spotlight');
+  const tourBox = await evalJs(
+    cdp,
+    `(() => { const r = document.querySelector('.judge-tour-card').getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, mid: innerWidth / 2 }; })()`,
+  );
+  assert(
+    tourBox.left >= tourBox.mid + 4 || tourBox.right <= tourBox.mid - 4,
+    `Judge Tour card must NEVER straddle the 3D split divider (mid=${tourBox.mid}): ${JSON.stringify(tourBox)}`,
+  );
   assert((await evalJs(cdp, `document.querySelector('.judge-tour-prev')?.disabled`)) === true, 'Prev disabled on step 1');
   await evalJs(cdp, `document.querySelector('.judge-tour-next')?.click()`);
   await waitUntil(

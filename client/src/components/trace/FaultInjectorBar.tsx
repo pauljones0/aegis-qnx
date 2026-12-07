@@ -1,7 +1,9 @@
-import { useState } from 'react';
-import { Flame, GripVertical, Plus, RotateCcw, Zap } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Flame, GripVertical, Plus, RotateCcw, Zap } from 'lucide-react';
 import { FAULT_CHIPS } from '../../data/scenarios';
 import type { FaultChipId, ScenarioId } from '../../types';
+
+const PRIMARY_INLINE_FAULTS = new Set<FaultChipId>(['kill_lidar', 'rogue_motor']);
 
 interface FaultInjectorBarProps {
   stagedFaults: FaultChipId[];
@@ -57,6 +59,21 @@ export function FaultInjectorBar({
   onSwitchTraceSource,
 }: FaultInjectorBarProps) {
   const [trayHover, setTrayHover] = useState(false);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const overflowRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!overflowOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (overflowRef.current && !overflowRef.current.contains(ev.target as Node)) {
+        setOverflowOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [overflowOpen]);
+
+  const secondaryChips = FAULT_CHIPS.filter((c) => !PRIMARY_INLINE_FAULTS.has(c.id));
 
   return (
     <div className="ws-injector-bar" role="toolbar" aria-label="Debugger fault injection palette">
@@ -64,6 +81,7 @@ export function FaultInjectorBar({
         <span className="ws-injector-label mono">INJECT</span>
         {FAULT_CHIPS.map((chip) => {
           const isStaged = stagedFaults.includes(chip.id);
+          const isSecondary = !PRIMARY_INLINE_FAULTS.has(chip.id);
           const isActive =
             (activeScenario === 'kill_lidar' && chip.id === 'kill_lidar') ||
             (activeScenario === 'segv_planner' && chip.id === 'segv_planner') ||
@@ -74,7 +92,7 @@ export function FaultInjectorBar({
           return (
             <div
               key={chip.id}
-              className={`ws-fault-chip-wrap tone-${chip.tone} ${isActive ? 'active' : ''} ${draggingFault === chip.id ? 'dragging' : ''}`}
+              className={`ws-fault-chip-wrap tone-${chip.tone} ${isSecondary ? 'ws-fault-secondary' : ''} ${isActive ? 'active' : ''} ${draggingFault === chip.id ? 'dragging' : ''}`}
               draggable
               onDragStart={(e) => {
                 e.dataTransfer.setData('text/aegis-fault', chip.id);
@@ -106,12 +124,78 @@ export function FaultInjectorBar({
             </div>
           );
         })}
+
+        {/* Compact overflow menu at narrower viewports (<= 1480px) so qnx> CLI keeps >=240px */}
+        <div className="ws-fault-overflow" ref={overflowRef}>
+          <button
+            type="button"
+            className={`ws-action-btn ws-overflow-btn ${overflowOpen || stagedFaults.length > 0 ? 'active' : ''}`}
+            onClick={() => setOverflowOpen((v) => !v)}
+            aria-expanded={overflowOpen}
+            aria-label="More fault actions and storm staging"
+            title="More faults & Chaos Storm staging tray"
+          >
+            <span>{stagedFaults.length > 0 ? `Faults (${stagedFaults.length})` : '+4 Faults'}</span>
+            <ChevronDown size={11} />
+          </button>
+          {overflowOpen && (
+            <div className="ws-fault-overflow-menu" role="menu" aria-label="Secondary fault injections">
+              <div className="ws-overflow-head mono">Fault Injection &amp; Storm Staging</div>
+              <div className="ws-overflow-list">
+                {secondaryChips.map((chip) => {
+                  const isStaged = stagedFaults.includes(chip.id);
+                  return (
+                    <div key={chip.id} className={`ws-fault-chip-wrap tone-${chip.tone}`}>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ws-fault-chip-btn"
+                        onClick={() => {
+                          setOverflowOpen(false);
+                          onTriggerSingle(chip.id);
+                        }}
+                      >
+                        <span>{CHIP_SHORT_LABELS[chip.id] ?? chip.label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`ws-fault-stage-btn ${isStaged ? 'staged' : ''}`}
+                        onClick={() => (isStaged ? onRemoveStagedFault(chip.id) : onAddStagedFault(chip.id))}
+                        aria-label={`${isStaged ? 'Remove' : 'Stage'} ${chip.label}`}
+                      >
+                        {isStaged ? '✓' : <Plus size={10} />}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              {stagedFaults.length > 0 && (
+                <div className="ws-overflow-stage-row">
+                  <button
+                    type="button"
+                    className="ws-tray-ignite"
+                    onClick={() => {
+                      setOverflowOpen(false);
+                      onIgniteStage();
+                    }}
+                  >
+                    <Zap size={11} />
+                    <span>Ignite Staged ({stagedFaults.length})</span>
+                  </button>
+                  <button type="button" className="ws-tray-clear mono" onClick={onClearStage}>
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Storm Staging Tray + Action Controls */}
       <div className="ws-injector-actions">
         <div
-          className={`ws-storm-tray ${trayHover ? 'hover' : ''} ${stagedFaults.length > 0 ? 'armed' : ''}`}
+          className={`ws-storm-tray ws-fault-secondary ${trayHover ? 'hover' : ''} ${stagedFaults.length > 0 ? 'armed' : ''}`}
           onDragOver={(e) => {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
