@@ -49,7 +49,7 @@ const VALID_SCENARIOS: ScenarioId[] = [
   'rogue_motor',
   'chaos_storm',
 ];
-const CAMERA_ORDER: CameraPreset[] = ['chase', 'topdown', 'side', 'studio'];
+const CAMERA_ORDER: CameraPreset[] = ['chase', 'topdown', 'side', 'studio', 'wheel'];
 const TRACE_VIEWS: TraceViewId[] = ['packets', 'flow', 'sched', 'copilot', 'policy', 'proof'];
 const VALID_TRACE_SOURCES: TraceSourceKind[] = ['fused', 'live_ipc', 'raw_kev'];
 

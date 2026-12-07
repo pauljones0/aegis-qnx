@@ -341,6 +341,7 @@ function buildGenericTraceReport(list, discovery, meta = {}) {
     schemaVersion: '1.0.0',
     confidence: 'deterministic',
     isGenericTrace: true,
+    discovery,
     quickPrompts: genericQuickPrompts(discovery, causalChain, offenderName, remediationPatches[0],
       epermPkts.find((p) => p.src === offenderName) ?? list.find((p) => p.src === offenderName || p.dst === offenderName)),
     sourceLabel: cleanLabel,
@@ -371,7 +372,7 @@ function buildGenericTraceReport(list, discovery, meta = {}) {
  */
 export function analyzeQnxTrace(packets, meta = {}) {
   const list = Array.isArray(packets) ? packets : [];
-  const discovery = discoverTraceTopology(list);
+  const discovery = discoverTraceTopology(list, { maxProcesses: Infinity });
   if (discovery.isGenericTrace) {
     return buildGenericTraceReport(list, discovery, meta);
   }
@@ -681,6 +682,7 @@ export function analyzeQnxTrace(packets, meta = {}) {
     schemaVersion: '1.0.0',
     confidence: 'deterministic',
     isGenericTrace: false,
+    discovery,
     sourceLabel: meta.sourceLabel ?? meta.scenario ?? 'trace',
     verdict,
     counts,
@@ -688,6 +690,68 @@ export function analyzeQnxTrace(packets, meta = {}) {
     causalChain,
     remediationPatches,
   };
+}
+
+function genericQueryFilter(query, report) {
+  const lower = query.toLowerCase();
+  const terms = new Set(lower.match(/[a-z0-9_]+/g) ?? []);
+  const has = (...words) => words.some((word) => terms.has(word));
+  const names = new Set([
+    ...report.discovery.processes.map((process) => process.name),
+    ...report.discovery.hotEdges.flatMap(({ src, dst }) => [src, dst]),
+  ]);
+  const endpoints = [...names].filter((name) => {
+    const escaped = name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[^a-z0-9_./:-])${escaped}(?![a-z0-9_-]|[./:][a-z0-9_])`).test(lower);
+  }).map((name) => ({ name, src: processSelector('src', name), dst: processSelector('dst', name) }))
+    .filter(({ src, dst }) => src && dst);
+
+  const clauses = [];
+  const reasons = [];
+  if (endpoints.length === 2) {
+    const [a, b] = endpoints;
+    clauses.push(`((${a.src} && ${b.dst}) || (${b.src} && ${a.dst}))`);
+    reasons.push(`IPC between ${a.name} and ${b.name}`);
+  } else if (endpoints.length) {
+    clauses.push(`(${endpoints.map(({ src, dst }) => `${src} || ${dst}`).join(' || ')})`);
+    reasons.push(endpoints.map(({ name }) => name).join(', '));
+  }
+
+  const events = [];
+  const errnos = ['EPERM', 'ESRCH', 'ENOENT', 'EACCES', 'EINVAL'];
+  for (const code of errnos) {
+    if (has(code.toLowerCase())) events.push(`err == ${code}`);
+  }
+  for (const [signal, number] of Object.entries({ SIGKILL: 9, SIGSEGV: 11, SIGTERM: 15 })) {
+    if (has(signal.toLowerCase())) events.push(`(err == ${signal} || (proto == SIGNAL && sig == ${number}))`);
+  }
+  if (!events.length) {
+    if (has('secpol', 'security', 'policy', 'ability', 'abilities', 'denied', 'denial', 'denials')) {
+      events.push('proto == SEC', 'proto == ABILITY', 'err == EPERM', 'err == EACCES');
+      reasons.push('security policy and access denials');
+    } else if (has('error', 'errors', 'errno')) {
+      events.push(...errnos.map((code) => `err == ${code}`));
+      reasons.push('kernel errors');
+    } else if (has('signal', 'signals', 'burst', 'bursts')) {
+      events.push('proto == SIGNAL');
+      reasons.push('signals');
+    } else if (has('starvation', 'starved', 'starve') || /\brun[- ]queue\b/i.test(query)) {
+      if (endpoints.length === 2) {
+        reasons.push('run-queue waits are measured per thread');
+      } else {
+        events.push('op == THREAD:THREADY', 'op == THREAD:THRUNNING');
+        reasons.push('run-queue READY and RUNNING events');
+      }
+    } else if (has('scheduler', 'scheduling', 'sched', 'priority', 'priorities', 'sporadic')) {
+      events.push('proto == SCHED');
+      reasons.push('scheduler events');
+    }
+  } else {
+    reasons.push('requested errno and signal codes');
+  }
+  if (events.length) clauses.push(`(${events.join(' || ')})`);
+
+  return clauses.length ? { filter: clauses.join(' && '), explanation: reasons.join(' · ') } : null;
 }
 
 /**
@@ -707,15 +771,24 @@ export function compileNaturalLanguageToFilter(query, packets = [], report) {
     };
   }
 
+  if (!report && packets.length) {
+    const discovery = discoverTraceTopology(packets, { maxProcesses: Infinity });
+    if (discovery.isGenericTrace) report = buildGenericTraceReport(packets, discovery, {});
+  }
   if (report?.isGenericTrace) {
     const prompt = report.quickPrompts.find((item) => item.label.toLowerCase() === q.toLowerCase());
     const displayFilter = compileDisplayFilter(q);
-    const filter = prompt?.filter ?? (displayFilter.valid ? q : '');
+    const explicitFilter = displayFilter.valid && /[=!<>~&|()]|\b(?:contains|matches)\b/i.test(q);
+    const translated = !prompt && !explicitFilter ? genericQueryFilter(q, report) : null;
+    const keyword = q.replace(/[^a-z0-9_./ -]+/gi, '').trim();
+    const textFilter = keyword ? `info contains "${keyword}"` : 'no < 0';
+    const filter = prompt?.filter ?? translated?.filter ?? (displayFilter.valid ? q : textFilter);
+    const compiled = compileDisplayFilter(filter);
     return {
       filter,
-      valid: true,
-      explanation: filter ? 'Filter for the selected trace evidence.' : 'Showing all observed trace events.',
-      matchedCount: filter ? packets.filter(compileDisplayFilter(filter).predicate).length : packets.length,
+      explanation: translated?.explanation || 'Filter for the selected trace evidence.',
+      valid: compiled.valid,
+      matchedCount: packets.filter(compiled.predicate).length,
     };
   }
 
@@ -887,7 +960,10 @@ export function answerDeterministicQuestion(question, packets, meta = {}) {
     const evidence = prompt && packets.find((p) => p.no === prompt.packetNo);
     if (evidence) finalCited = [makeSnippet(evidence), ...cited.filter((c) => c.packetNo !== evidence.no)].slice(0, 6);
     const packetRefs = finalCited.map((c) => c.citation).join(', ');
-    answer = `${prompt?.detail ?? report.verdict}${packetRefs ? `\n\nEvidence ${packetRefs}.` : ''}`;
+    const summary = prompt?.detail ?? (nl.filter
+      ? `${matching.length.toLocaleString()} matching packet(s). ${nl.explanation}`
+      : report.verdict);
+    answer = `${summary}${packetRefs ? `\n\nEvidence ${packetRefs}.` : ''}`;
   } else if (lower.includes('shm') || lower.includes('hijack')) {
     const denyOnly = matching.filter((p) => String(p.errCode ?? '').toUpperCase() === 'ESRCH' || String(p.op ?? '').toUpperCase().includes('SHM_HIJACK') || String(p.op ?? '').toUpperCase().includes('SHM_OPEN_HANDLE_DENY'));
     if (denyOnly.length > 0) finalCited = denyOnly.slice(0, 6).map(makeSnippet);
@@ -908,7 +984,7 @@ export function answerDeterministicQuestion(question, packets, meta = {}) {
     suggestedFilter: nl.filter,
     filterExplanation: nl.explanation,
     matchedCount: matching.length,
-    citedPackets: finalCited.length > 0 ? finalCited : report.causalChain.slice(0, 4).map((c) => ({
+    citedPackets: finalCited.length > 0 || report.isGenericTrace ? finalCited : report.causalChain.slice(0, 4).map((c) => ({
       packetNo: c.packetNo,
       citation: c.citation,
       tick: c.tick,
@@ -981,6 +1057,7 @@ export async function askByokCopilot({ endpoint, apiKey, model, question, packet
 }
 
 const PSEUDO_NODES = new Set(['', 'kernel', 'irq', 'procnto-8.0']);
+const isProcessNode = (name) => !PSEUDO_NODES.has(name) && !name.startsWith('/');
 const IPC_PROTOS = new Set(['COMM', 'RESMGR', 'PULSE', 'SIGNAL', 'ABILITY', 'SEC']);
 
 function percentile(sortedVals, q) {
@@ -1046,7 +1123,7 @@ export function discoverTraceTopology(packets, opts = {}) {
       hasNamedReferenceSystem = true;
     }
 
-    if (!PSEUDO_NODES.has(src) && op !== 'CONTROL:TIME') {
+    if (isProcessNode(src) && op !== 'CONTROL:TIME') {
       const rec = procFor(src);
       rec.events += 1;
       if (p.kevClass != null || p.sourceTag === 'kev') kernelProcesses.add(src);
@@ -1078,11 +1155,15 @@ export function discoverTraceTopology(packets, opts = {}) {
       e.kinds[kind] = (e.kinds[kind] ?? 0) + 1;
       if (kind !== 'reply') e.initiated[src] = (e.initiated[src] ?? 0) + 1;
       if (err !== 'EOK' && err !== '') e.errors += 1;
-      procFor(src).ipcOut += 1;
-      procFor(src).peers.add(dst);
-      if (!dst.startsWith('/')) {
-        procFor(dst).ipcIn += 1;
-        procFor(dst).peers.add(src);
+      if (isProcessNode(src)) {
+        const rec = procFor(src);
+        rec.ipcOut += 1;
+        rec.peers.add(dst);
+      }
+      if (isProcessNode(dst)) {
+        const rec = procFor(dst);
+        rec.ipcIn += 1;
+        rec.peers.add(src);
       }
     }
 
@@ -1115,7 +1196,7 @@ export function discoverTraceTopology(packets, opts = {}) {
       continue;
     }
     const pid = Number(p.srcPid ?? 0);
-    if (pid <= 1) continue; // pid 1 is procnto kernel/idle, not a schedulable workload
+    if (pid <= 1 || !isProcessNode(String(p.src ?? ''))) continue;
     let tid = p.threadId !== undefined && p.threadId !== null ? String(p.threadId) : '';
     if (!tid) {
       const tidMatch = String(p.info ?? '').match(/tid=(\d+)/);

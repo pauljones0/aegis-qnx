@@ -1343,7 +1343,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
             tUs: baseUs + 190,
             arch: 'qnx',
             proto: 'SCHED',
-            severity: isSporadicTransition ? 'allow' : 'nominal',
+            severity: isSporadicDemote ? 'allow' : 'nominal',
             src: 'aegis-guardian',
             srcPid: guardianPid,
             srcUid: 0,

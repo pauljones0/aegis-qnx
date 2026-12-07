@@ -598,7 +598,7 @@ export function CryptographicProofView({
                   {ln.time ? (
                     <>
                       <span className="slog-time">{ln.time.replace(/^\w{3}\s+\d{1,2}\s+/, '')}</span>
-                      <span className="slog-buf">{ln.buffer.replace(/\.\d+$/, '')}</span>
+                      <span className="slog-process">{ln.buffer.replace(/\.\d+$/, '')}</span>
                       <span className="slog-msg">{ln.message}</span>
                     </>
                   ) : (

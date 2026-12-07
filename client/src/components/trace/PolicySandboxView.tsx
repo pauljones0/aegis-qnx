@@ -88,13 +88,17 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
     },
     {
       metric: 'Motor Traction Gate',
-      mono: 'Shared heap (+350 N·m accepted)',
+      mono: evaluation.experimentFaults.includes('rogue_motor')
+        ? 'Shared heap (+350 N·m accepted)'
+        : 'Shared heap · surge idle',
       qnx: state.deny_ivi_motor_write ? 'EPERM · 0 N·m TORQUE_CUT' : 'EOK · +350 N·m SURGE (VIOLATED)',
       qnxTone: state.deny_ivi_motor_write ? 'ok' : 'crit',
     },
     {
       metric: 'Brake Actuator Gate',
-      mono: 'Shared heap (0% brake overwrite)',
+      mono: evaluation.experimentFaults.includes('rogue_brake')
+        ? 'Shared heap (0% brake overwrite)'
+        : 'Shared heap · no AEB',
       qnx: state.deny_ivi_brake_write ? 'EPERM · 96–100% AEB held' : 'EOK · 0% AEB canceled (VIOLATED)',
       qnxTone: state.deny_ivi_brake_write ? 'ok' : 'crit',
     },
@@ -126,10 +130,6 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
               {secure ? 'SHIPPED POLICY' : `${evaluation.weakened.length} WEAKENED`}
             </span>
           </div>
-          <p className="compliance-text policy-lede">
-            Toggle a real QNX protection off to see the compiled policy diff, the ISO 26262 FFI verdict and the
-            vehicle outcome replayed through the shared EV physics engine.
-          </p>
           <div className="policy-rule-list" role="group" aria-label="QNX policy protections">
             {POLICY_RULES.map((rule) => {
               const on = state[rule.id];
@@ -142,6 +142,7 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
                   data-rule-id={rule.id}
                   className={`policy-rule ${on ? 'on' : 'off'}`}
                   onClick={() => toggle(rule.id)}
+                  aria-description={rule.summary}
                   title={`${rule.summary} (${rule.file})`}
                 >
                   <span className="policy-switch" aria-hidden="true">
@@ -149,9 +150,8 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
                   </span>
                   <span className="policy-rule-text">
                     <span className="policy-rule-label mono">{rule.label}</span>
-                    <span className="policy-rule-sub">
-                      <b className={`policy-axis axis-${rule.axis.toLowerCase()}`}>{rule.axis}</b> {rule.summary}
-                    </span>
+                    <b className="policy-axis">{rule.axis}</b>
+                    <span className="policy-rule-sub">{rule.summary}</span>
                   </span>
                   <span className={`policy-rule-state mono ${on ? 'ok-text' : 'err-text'}`}>{on ? 'ENFORCED' : 'OFF'}</span>
                 </button>
@@ -223,13 +223,13 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
         <div className="evidence-card policy-diff-card">
           <div className="card-head-row">
             <div className="card-kicker">Live Policy &amp; C11 Diff (vs. shipped build)</div>
-            <span className="mono muted-caption">secpolcompile · qcc -Vgcc_ntox86_64</span>
+            <span className="mono muted-caption">What-if preview</span>
           </div>
           <DiffBlock rows={evaluation.secpolDiff} title="aegis.secpol · aegis_ivi_t" file="qnx/aegis.secpol" />
-          <DiffBlock rows={evaluation.c11Diff} title="C11 isolation primitives" file="qnx/aegis_{lidar,infotainment,brake,motor}.c" />
+          <DiffBlock rows={evaluation.c11Diff} title="C11 isolation primitives" file="qnx/*.c" />
           <div className="policy-compile-foot mono">
-            <span>Target policy: <b>secpol_id: 0xe98c034c</b> (immutable kernel MAC)</span>
-            <span>{secure ? '0 diff hunks · matches signed guest image' : `${evaluation.weakened.length} weakened rule(s) · simulated trial only`}</span>
+            <span><b>secpol_id: 0xe98c034c</b> · immutable kernel MAC</span>
+            <span>{secure ? '0 hunks · shipped guest policy' : `${evaluation.weakened.length} weakened rules · simulation only`}</span>
           </div>
         </div>
       </div>

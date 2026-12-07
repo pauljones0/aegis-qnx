@@ -31,7 +31,8 @@ export interface RemediationPatch {
 export interface TraceForensicsReport {
   schemaVersion: string;
   confidence: string;
-  isGenericTrace?: boolean;
+  isGenericTrace: boolean;
+  discovery: TraceTopologyDiscovery;
   quickPrompts?: Array<{ label: string; filter: string; packetNo: number; detail: string }>;
   sourceLabel: string;
   verdict: string;

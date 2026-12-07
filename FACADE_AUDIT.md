@@ -29,3 +29,13 @@ Every audit item starts `OPEN` and transitions to `CLOSED` ONLY after independen
 | `S2-7` | Faint peripheral LiDAR in light mode | The inspected 1280×800 light capture showed high-contrast returns and corridor rails. Chromium verified the CLI input stayed at least 240 px wide with zero clipped controls. | CLOSED |
 | `S2-8` | Fifth policy outcome could clip and diff panels stretched | Chromium verified five fully visible outcomes even in the split layout and measured the diff panels against their content height. | CLOSED |
 | `S2-9` | Dense scheduler, forensics and proof typography | The inspected captures showed readable scheduler and forensics labels, wrapped SLOG2INFO and ability annotations. Chromium counted 13 fully visible packet rows in the default 1920×1080 split. | CLOSED |
+
+## Season 2 final championship
+
+| ID | Gap | Executed verification | Status |
+| --- | --- | --- | --- |
+| `S2-F1` | Device paths counted as processes and generic English queries matched the entire trace | `test:ai` checked all three device endpoints, preserved bidirectional IPC edges, and verified packet-exact free-form queries through the generic binary fixture. Chromium showed 34 processes and 46 IPC channels across 50,661 fused frames. | CLOSED |
+| `S2-F2` | Monolithic replay omitted the traction surge and sporadic replenishment used demotion styling | `test:ai` matched independent Monolithic telemetry against reference physics with and without the fault. The all-fault impact was 72.6 mph. Chromium verified nominal replenishment and allow severity on demotion. | CLOSED |
+| `S2-F3` | Policy evidence exceeded the Split viewport | Chromium verified five weakened switches, six telemetry rows, two diffs, four FFI axes, five attack cards, and zero scroll overflow at 1920×1080 with the highway visible. | CLOSED |
+| `S2-F4` | Causal steps and run-queue evidence clipped in Split, and audit names truncated | Chromium verified four fully visible causal cards and the complete discovery panel in the 50,661-frame Split capture. Target & Proof opened at the top with a 146 px process column and the full `aegis_infotainment` name. | CLOSED |
+| `S2-F5` | Highway haze, weak wheel definition, and small curve labels | Visual inspection of captures 01–04 and 08 verified the clearer gantries, saturated light-theme LiDAR, 12 px curve labels, and front-quarter wheel detail. The Wheel & Brake Detail preset showed the flared arch, alloy spokes, drilled rotor, and emissive caliper at 100% captured AEB. | CLOSED |

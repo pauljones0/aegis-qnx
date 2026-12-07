@@ -385,7 +385,7 @@ export function SchedulerTimelineView({
             <div className="ws-chart-yaxis mono">
               <span style={{ top: `${(mapY(30) / chartH) * 100}%` }}>30 m/s</span>
               <span style={{ top: `${(mapY(15) / chartH) * 100}%` }}>15 m/s</span>
-              <span style={{ top: `${(mapY(0) / chartH) * 100}%` }}>0</span>
+              <span style={{ top: `${(mapY(0) / chartH) * 100}%` }}>0 m/s</span>
             </div>
             <svg
               className="chart-svg"
@@ -416,10 +416,9 @@ export function SchedulerTimelineView({
                   x2={chartW - padR}
                   y1={mapY(val)}
                   y2={mapY(val)}
-                  stroke="currentColor"
-                  strokeOpacity={0.14}
-                  strokeDasharray="3 3"
-                  strokeWidth="1"
+                  className="curve-gridline"
+                  strokeDasharray={val === 0 ? undefined : '3 3'}
+                  vectorEffect="non-scaling-stroke"
                 />
               ))}
               {qnxBrakeArea && <polygon fill="rgba(20, 184, 166, 0.16)" points={qnxBrakeArea} />}
@@ -452,9 +451,9 @@ export function SchedulerTimelineView({
           </div>
           <div className="ws-decel-box ws-chart-frame">
             <div className="ws-chart-yaxis mono">
-              <span style={{ top: `${(mapTorqueY(350) / chartH) * 100}%` }}>+350Nm</span>
-              <span style={{ top: `${(mapTorqueY(0) / chartH) * 100}%` }}>0 Nm</span>
-              <span style={{ top: `${(mapTorqueY(-150) / chartH) * 100}%` }}>-150Nm</span>
+              <span style={{ top: `${(mapTorqueY(350) / chartH) * 100}%` }}>+350 N·m</span>
+              <span style={{ top: `${(mapTorqueY(0) / chartH) * 100}%` }}>0 N·m</span>
+              <span style={{ top: `${(mapTorqueY(-150) / chartH) * 100}%` }}>−150 N·m</span>
             </div>
             <svg
               className="chart-svg"
@@ -485,10 +484,9 @@ export function SchedulerTimelineView({
                   x2={chartW - padR}
                   y1={mapTorqueY(val)}
                   y2={mapTorqueY(val)}
-                  stroke="currentColor"
-                  strokeOpacity={val === 0 ? 0.30 : 0.14}
+                  className="curve-gridline"
                   strokeDasharray={val === 0 ? undefined : '3 3'}
-                  strokeWidth="1"
+                  vectorEffect="non-scaling-stroke"
                 />
               ))}
               {hazardIdx >= 0 && (

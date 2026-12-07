@@ -13,7 +13,7 @@ import {
 import { HighwayWorld } from './highwayWorld';
 import { FsdOverlays, type GroundHaloMode, type LidarObstacleBox, type PerceptionTarget } from './fsdOverlays';
 
-export type CameraPreset = 'chase' | 'topdown' | 'side' | 'studio';
+export type CameraPreset = 'chase' | 'topdown' | 'side' | 'studio' | 'wheel';
 
 export interface LaneVisualState {
   isQnx: boolean;
@@ -47,10 +47,11 @@ export const CAMERA_PRESETS: Record<
   CameraPreset,
   { pos: [number, number, number]; target: [number, number, number]; fov: number; label: string }
 > = {
-  chase: { pos: [0.6, 3.55, -11.7], target: [0, 0.32, 7.4], fov: 42, label: 'Vector Chase' },
+  chase: { pos: [3.16, 3.15, -11.2], target: [0, 0.32, 7.4], fov: 42, label: 'Vector Chase' },
   topdown: { pos: [0, 31.0, 7.6], target: [0, 0.0, 8.2], fov: 44, label: 'Top-Down' },
   side: { pos: [34.5, 4.6, 6.8], target: [0, 0.75, 6.8], fov: 44, label: 'Side Profile' },
   studio: { pos: [4.8, 1.85, -5.8], target: [0, 0.70, 3.4], fov: 40, label: 'Studio 3/4' },
+  wheel: { pos: [5.1, 1.45, 3.65], target: [0.59, 0.62, 1.53], fov: 31, label: 'Wheel & Brake Detail' },
 };
 
 export class FsdLaneWorld {
@@ -300,7 +301,9 @@ export class FsdLaneWorld {
       // 100% AEB: emergency strobe (4 Hz) on the emissive lightbar + flare sprites
       const strobe = fullAeb && !state.staticScrub ? 0.72 + 0.28 * (Math.sin(nowSec * Math.PI * 8) > 0 ? 1 : 0) : 1;
       this.ego.taillightMat.emissiveIntensity = (braking ? 1.8 + brakeFrac * 2.4 : 0.65) * strobe;
-      this.ego.caliperMat.emissiveIntensity = braking ? 0.2 + brakeFrac * 1.75 : 0.08;
+      const calipersActive = state.aebActive && braking;
+      this.ego.caliperMat.emissiveIntensity = calipersActive ? 0.28 + brakeFrac * 2.45 : 0.06;
+      this.ego.caliperGlowMat.opacity = calipersActive ? 0.62 * brakeFrac : 0;
       this.ego.chmslMat.emissiveIntensity = (braking ? 1.4 + brakeFrac * 2.4 : 0.25) * strobe;
       this.ego.brakePoolMat.opacity = braking ? 0.06 + brakeFrac * (fullAeb ? 0.22 : 0.12) : 0.02;
       const isLight = this.theme === 'light';
@@ -519,6 +522,7 @@ export class FsdLaneWorld {
       this.ego.taillightMat.emissiveIntensity = 2.8;
       this.ego.chmslMat.emissiveIntensity = 2.4;
       this.ego.caliperMat.emissiveIntensity = 1.5;
+      this.ego.caliperGlowMat.opacity = 0.4;
       this.ego.brakePoolMat.opacity = 0.28;
       for (const m of this.ego.modelMaterials) {
         m.color.setHex(0xd6dde6);

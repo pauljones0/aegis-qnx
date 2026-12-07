@@ -14,7 +14,6 @@ import {
   analyzeQnxTrace,
   askByokCopilot,
   compileNaturalLanguageToFilter,
-  discoverTraceTopology,
   type CopilotAnswerResult,
 } from '../../../../shared/aiForensics';
 import { buildGenericKev } from '../../../../shared/kevSynth';
@@ -97,7 +96,7 @@ export function AiForensicsView({
     [pktList, traceSourceLabel, scenario],
   );
 
-  const discovery = useMemo(() => discoverTraceTopology(pktList), [pktList]);
+  const { discovery } = report;
   const [genericMsg, setGenericMsg] = useState('');
   const loadGenericTrace = async () => {
     if (!onImportTraceFile) return;
@@ -293,10 +292,10 @@ export function AiForensicsView({
           </details>
         </div>
 
-        <div className="evidence-card">
+        <div className="evidence-card copilot-timeline-card">
           <div className="card-head-row">
-            <div className="card-kicker">Causal Root-Cause Timeline (Click Citation to Inspect Bytes)</div>
-            <span className="mono muted-caption">{report.causalChain.length} causal step(s)</span>
+            <div className="card-kicker">Causal Root-Cause Timeline</div>
+            <span className="mono muted-caption">{report.causalChain.length} steps · Select a citation to inspect</span>
           </div>
           <div className="copilot-chain-list">
             {report.causalChain.map((step) => (
@@ -319,34 +318,8 @@ export function AiForensicsView({
         </div>
       </div>
 
-      {/* Right Column: ISO 26262 FFI Scorecard & Copyable QNX Remediation Patches */}
+      {/* Right Column: discovery, FFI scorecard and remediation */}
       <div className="ws-copilot-col">
-        <div className="evidence-card">
-          <div className="card-head-row">
-            <div className="card-kicker">ISO 26262 4-Axis Freedom From Interference Assessment</div>
-            <span className="mono muted-caption">Architectural Isolation Only · §4.6(i)</span>
-          </div>
-          <div className="copilot-ffi-grid">
-            {report.ffiAxes.map((ax) => (
-              <div key={ax.axis} className="copilot-ffi-card">
-                <div className="copilot-ffi-head">
-                  <strong>{ax.axis}</strong>
-                  <span className={`verified-badge mono ${ax.tone === 'allow' ? '' : 'muted-badge'}`}>
-                    {ax.status}
-                  </span>
-                </div>
-                <p className="copilot-ffi-ev">{ax.evidence}</p>
-              </div>
-            ))}
-          </div>
-          {onOpenPolicySandbox && (
-            <button type="button" className="pill-btn subtle copilot-policy-link" onClick={onOpenPolicySandbox}>
-              <FlaskConical size={11} />
-              <span>What-if: weaken a protection in the Policy Sandbox</span>
-            </button>
-          )}
-        </div>
-
         <div className="evidence-card discovery-card">
           <div className="card-head-row">
             <div className="card-kicker">
@@ -412,7 +385,7 @@ export function AiForensicsView({
                   <span className="muted-caption"> @{fmtUs(b.startUs)}</span>
                 </div>
               ))}
-              <div className="discovery-sub mono">Run-queue starvation risk</div>
+              <div className="discovery-sub mono" id="discovery-starvation">Run-queue starvation risk</div>
               {discovery.starvation.slice(0, 2).map((st) => (
                 <div key={st.name} className="discovery-line mono">
                   <span className={`discovery-risk r-${st.risk.toLowerCase()}`}>{st.risk}</span> {st.name}
@@ -422,6 +395,32 @@ export function AiForensicsView({
               {discovery.starvation.length === 0 && <div className="muted-caption">No THREADY→THRUNNING samples.</div>}
             </div>
           </div>
+        </div>
+
+        <div className="evidence-card">
+          <div className="card-head-row">
+            <div className="card-kicker">ISO 26262 4-Axis Freedom From Interference Assessment</div>
+            <span className="mono muted-caption">Architectural Isolation Only · §4.6(i)</span>
+          </div>
+          <div className="copilot-ffi-grid">
+            {report.ffiAxes.map((ax) => (
+              <div key={ax.axis} className="copilot-ffi-card">
+                <div className="copilot-ffi-head">
+                  <strong>{ax.axis}</strong>
+                  <span className={`verified-badge mono ${ax.tone === 'allow' ? '' : 'muted-badge'}`}>
+                    {ax.status}
+                  </span>
+                </div>
+                <p className="copilot-ffi-ev">{ax.evidence}</p>
+              </div>
+            ))}
+          </div>
+          {onOpenPolicySandbox && (
+            <button type="button" className="pill-btn subtle copilot-policy-link" onClick={onOpenPolicySandbox}>
+              <FlaskConical size={11} />
+              <span>What-if: weaken a protection in the Policy Sandbox</span>
+            </button>
+          )}
         </div>
 
         <div className="evidence-card">

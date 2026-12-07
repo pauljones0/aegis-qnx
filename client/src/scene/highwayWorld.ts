@@ -67,7 +67,7 @@ export class HighwayWorld {
   constructor(scene: THREE.Scene, maxAnisotropy = 4) {
     this.scene = scene;
     this.scene.background = new THREE.Color();
-    this.scene.fog = new THREE.FogExp2(0x607d8d, 0.018);
+    this.scene.fog = new THREE.FogExp2(0x607d8d, 0.010);
 
     // Architectural studio gradient dome
     const skyGeo = new THREE.SphereGeometry(190, 40, 24);
@@ -207,7 +207,7 @@ export class HighwayWorld {
     (this.scene.background as THREE.Color).setHex(horizon);
     const fog = this.scene.fog as THREE.FogExp2;
     fog.color.setHex(horizon);
-    fog.density = light ? 0.0165 : 0.0175;
+    fog.density = light ? 0.0085 : 0.010;
     this.roadMat.map = light ? this.asphalt.lightMap : this.asphalt.map;
     this.roadMat.color.setHex(light ? 0xb7c5d2 : 0xc2cbd5);
     this.apronMat.color.setHex(light ? 0xb6c8d8 : 0x3d4d62);

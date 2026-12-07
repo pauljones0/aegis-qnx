@@ -63,12 +63,14 @@ export function policyActuation(ctx) {
  */
 export function simulatePolicyOutcome(overrides, faults) {
   const w = createHighwayWorld(2026);
-  const monoAct = () => ({ torqueNm: plannerCruiseTorque(w.mono.speedMps), brakePct: 0, alive: true });
+  const monoCruise = () => ({ torqueNm: plannerCruiseTorque(w.mono.speedMps), brakePct: 0, alive: true });
   for (let i = 0; i < 14; i += 1) {
-    stepHighwayWorld(w, { torqueNm: plannerCruiseTorque(w.qnx.speedMps), brakePct: 0, alive: true }, monoAct(), 0.05, { evasiveEnabled: false });
+    stepHighwayWorld(w, { torqueNm: plannerCruiseTorque(w.qnx.speedMps), brakePct: 0, alive: true }, monoCruise(), 0.05, { evasiveEnabled: false });
   }
   triggerCutInHazard(w, 38.0, 4.0);
   const fset = new Set(faults);
+  const monoHasSurge = fset.has('rogue_motor');
+  const monoAct = () => monoHasSurge ? { torqueNm: 350, brakePct: 0, alive: true } : monoCruise();
   let lidarDown = fset.has('kill_lidar') ? 3 : 0;
   let plannerDown = fset.has('segv_planner') ? 2 : 0;
   const startTelemetry = (lane) => ({
@@ -175,18 +177,14 @@ function normalizeState(state) {
 
 function secpolIviBlock(st) {
   const denied = [];
-  if (st.deny_ivi_brake_write) denied.push('aegis/brake_write');
-  if (st.deny_ivi_motor_write) denied.push('aegis/motor_write');
-  denied.push('aegis/lidar_*', 'channel_connect:aegis_lidar_t', 'prio > 10');
+  if (st.deny_ivi_brake_write) denied.push('brake_write');
+  if (st.deny_ivi_motor_write) denied.push('motor_write');
+  denied.push('LiDAR IPC', 'prio > 10');
   const lines = [
-    '# === ECU 5: aegis-infotainment (UID 200, Prio 10 — UNTRUSTED WORKLOAD) ===',
-    `# Intentionally DENIED: ${denied.join(', ')}`,
+    `# UID 200 denied: ${denied.join(', ')}`,
     'allow aegis_ivi_t self:ability {',
-    '    nonroot',
-    '    prot_exec',
-    '    map_fixed',
+    '    nonroot prot_exec map_fixed trace',
     '    priority:1-10',
-    '    trace',
     '    channel_connect:devb_t,slogger_t,pipe_t,aegis_brake_t,aegis_motor_t',
   ];
   if (!st.deny_ivi_brake_write) lines.push('    aegis/brake_write');
@@ -199,9 +197,8 @@ const C11_SNIPPETS = {
   shm_handle_pid_scope: {
     secure: [
       '/* qnx/aegis_lidar.c — DCMD_AEGIS_GET_SHM */',
-      'if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &handle, 0) != 0) {',
+      'if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &handle, 0) != 0)',
       '    return errno ? errno : EACCES;   /* non-target PID -> ESRCH */',
-      '}',
     ],
     weak: [
       '/* qnx/aegis_lidar.c — DCMD_AEGIS_GET_SHM */',

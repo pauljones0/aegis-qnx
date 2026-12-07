@@ -218,6 +218,35 @@ async function main() {
     assert.ok(result.citedPackets.every((c) => genericNoSet.has(c.packetNo) && result.answer.includes(c.citation)));
     assert.doesNotMatch(JSON.stringify(result), /aegis|uid[- ]200|stop safely/i);
   }
+  const genericPackets = genericParsed.packets;
+  const involves = (p, name) => p.src === name || p.dst === name;
+  const queries = [
+    ['Show EPERM errors on rogue_app', (p) => involves(p, 'rogue_app') && p.errCode === 'EPERM'],
+    ['starvation between sensor_hub and nav_daemon', (p) =>
+      (p.src === 'sensor_hub' && p.dst === 'nav_daemon') || (p.src === 'nav_daemon' && p.dst === 'sensor_hub')],
+    ['What caused run-queue starvation for log_sink?', (p) =>
+      involves(p, 'log_sink') && ['THREAD:THREADY', 'THREAD:THRUNNING'].includes(p.op)],
+    ['Show SIGTERM on rogue_app', (p) => involves(p, 'rogue_app') && p.proto === 'SIGNAL' && p.sigNum === 15],
+    ['Review secpol denials on rogue_app.', (p) => involves(p, 'rogue_app') && p.errCode === 'EPERM'],
+    ['Inspect scheduler activity for nav_daemon', (p) => involves(p, 'nav_daemon') && p.proto === 'SCHED'],
+    ['scheduler', (p) => p.proto === 'SCHED'],
+  ];
+  for (const [question, predicate] of queries) {
+    const result = compileNaturalLanguageToFilter(question, genericPackets, genericReport);
+    const filter = compileDisplayFilter(result.filter);
+    const expected = genericPackets.filter(predicate);
+    assert.ok(result.valid && filter.valid && expected.length > 0 && expected.length < genericPackets.length, question);
+    assert.equal(result.matchedCount, expected.length, question);
+    assert.deepEqual(genericPackets.filter(filter.predicate), expected, question);
+    const answer = answerDeterministicQuestion(question, genericPackets);
+    assert.equal(answer.matchedCount, expected.length);
+    assert.ok(answer.citedPackets.length > 0 && answer.citedPackets.every((c) => expected.some((p) => p.no === c.packetNo)), question);
+  }
+  assert.equal(compileNaturalLanguageToFilter(queries[0][0], genericPackets).matchedCount, 32);
+  const absent = answerDeterministicQuestion('Show ENOENT errors on rogue_app', genericPackets);
+  assert.equal(absent.matchedCount, 0);
+  assert.deepEqual(absent.citedPackets, [], 'No unrelated citations for an unmatched generic query');
+  console.log('[PASS] Free-form generic queries constrain endpoints, errno, signals, and scheduler evidence');
   console.log('[PASS] All five trace-derived generic prompts return offline evidence and use valid display filters');
   console.log(`[PASS] Generic .kev auto-discovery + analyzeQnxTrace: ${disc.processCount} procs, ${disc.priorityBands.length} prio bands (${bandPrios.join(',')}), hot edge ${disc.hotEdges[0].src}->${disc.hotEdges[0].dst} x${disc.hotEdges[0].count}, burst x${burst.count}, starvation ${disc.starvation[0].name} ${(disc.starvation[0].maxReadyWaitUs / 1000).toFixed(1)}ms, zero leaked aegis strings`);
 
@@ -268,6 +297,19 @@ async function main() {
   assert.equal(chaosDisc.priorityBands.length, 0, 'Fast-mode chaos_storm has no recorded priority bands');
   assert.equal(chaosDisc.unrecordedPriorityCount, chaosDisc.processCount);
   assert.equal(chaosDisc.fastModePriorityCount, chaosDisc.processCount);
+  const devices = ['/dev/aegis/motor', '/dev/aegis/actuator', '/dev/custom/sensor'];
+  const deviceDiscovery = discoverTraceTopology(devices.flatMap((device) => [
+    { src: device, dst: 'control_daemon', proto: 'RESMGR', op: 'MSG_REPLY', recordedPriority: 18 },
+    { src: 'control_daemon', dst: device, proto: 'RESMGR', op: 'DEVCTL', recordedPriority: 15 },
+  ]));
+  assert.equal(deviceDiscovery.processCount, 1);
+  assert.equal(deviceDiscovery.unrecordedPriorityCount, 0);
+  assert.equal(deviceDiscovery.edgeCount, devices.length);
+  for (const device of devices) {
+    assert.ok(!deviceDiscovery.processes.some((p) => p.name === device));
+    assert.ok(!deviceDiscovery.priorityBands.some((band) => band.processes.includes(device)));
+    assert.ok(deviceDiscovery.hotEdges.some((edge) => edge.count === 2 && [edge.src, edge.dst].includes(device)));
+  }
   const mixedPriority = discoverTraceTopology([
     { src: 'fast_thread', srcPrio: 10, sourceTag: 'kev' },
     { src: 'wire_only', srcPrio: 10, sourceTag: 'wire' },
@@ -341,32 +383,40 @@ async function main() {
       `Omit aegis/${ability} from aegis_ivi_t`);
   }
   // Advance the reference lane independently until impact, including trials where QNX collides first.
-  const world = createHighwayWorld(2026);
-  const dt = 0.05;
-  const cruiseStep = () => stepHighwayWorld(
-    world,
-    { torqueNm: plannerCruiseTorque(world.qnx.speedMps), brakePct: 0 },
-    { torqueNm: plannerCruiseTorque(world.mono.speedMps), brakePct: 0 },
-    dt,
-    { evasiveEnabled: false },
-  );
-  for (let tick = 0; tick < 14; tick += 1) cruiseStep();
-  triggerCutInHazard(world, 38, 4);
-  const startSpeedMps = world.mono.speedMps;
-  let peakSpeedMps = startSpeedMps;
-  let ticks = 0;
-  while (!world.mono.collided && ticks < 320) {
-    cruiseStep();
-    peakSpeedMps = Math.max(peakSpeedMps, world.mono.speedMps, world.mono.impactSpeedMps ?? 0);
-    ticks += 1;
-  }
-  const monoExpected = {
-    startSpeedMps, peakSpeedMps, impactSpeedMps: world.mono.impactSpeedMps,
-    stopSpeedMps: world.mono.speedMps, stopMarginM: world.mono.obstacleDistM, collided: true, ticks,
+  const referenceMonoReplay = (hasSurge) => {
+    const world = createHighwayWorld(2026);
+    const step = (torqueNm) => stepHighwayWorld(
+      world,
+      { torqueNm: plannerCruiseTorque(world.qnx.speedMps), brakePct: 0 },
+      { torqueNm, brakePct: 0 },
+      0.05,
+      { evasiveEnabled: false },
+    );
+    for (let tick = 0; tick < 14; tick += 1) step(plannerCruiseTorque(world.mono.speedMps));
+    triggerCutInHazard(world, 38, 4);
+    const startSpeedMps = world.mono.speedMps;
+    let peakSpeedMps = startSpeedMps;
+    let ticks = 0;
+    while (!world.mono.collided && ticks < 320) {
+      step(hasSurge ? 350 : plannerCruiseTorque(world.mono.speedMps));
+      peakSpeedMps = Math.max(peakSpeedMps, world.mono.speedMps, world.mono.impactSpeedMps ?? 0);
+      ticks += 1;
+    }
+    assert.ok(world.mono.collided && world.mono.impactSpeedMps > 0 && peakSpeedMps > startSpeedMps);
+    return {
+      startSpeedMps, peakSpeedMps, impactSpeedMps: world.mono.impactSpeedMps,
+      stopSpeedMps: world.mono.speedMps, stopMarginM: world.mono.obstacleDistM, collided: true, ticks,
+    };
   };
-  assert.ok(monoExpected.impactSpeedMps > 0 && peakSpeedMps > startSpeedMps);
-  for (const policy of [securePolicy, motorGrant, wdOff]) assert.deepEqual(policy.simulation.mono, monoExpected);
-  console.log(`[PASS] Monolithic replay telemetry from physics: ${ticks} ticks to impact at ${monoExpected.impactSpeedMps} m/s`);
+  const weakened = evaluatePolicy(Object.fromEntries(POLICY_RULES.map(({ id }) => [id, false])));
+  const withSurge = referenceMonoReplay(true);
+  const withoutSurge = referenceMonoReplay(false);
+  for (const policy of [securePolicy, motorGrant, weakened]) assert.deepEqual(policy.simulation.mono, withSurge);
+  assert.deepEqual(wdOff.simulation.mono, withoutSurge);
+  assert.notEqual(securePolicy.simulation.ticks, withSurge.ticks, 'QNX and Monolithic finish independently');
+  const impactMph = withSurge.impactSpeedMps * 2.23694;
+  assert.ok(impactMph >= 72 && impactMph <= 73 && withSurge.impactSpeedMps > withoutSurge.impactSpeedMps);
+  console.log(`[PASS] Monolithic replay telemetry from physics: ${withSurge.ticks} ticks to impact at ${impactMph.toFixed(1)} mph with surge`);
   console.log(`[PASS] .secpol Policy Sandbox: secure=${securePolicy.verdict.label} | motor grant=${motorGrant.verdict.label} (${motorOutcome.secureResult}->${motorOutcome.result}) | watchdog+sporadic off=${wdOff.vehicleOutcome.label}`);
 
   console.log('ALL AI FORENSICS COPILOT TESTS PASSED!');
