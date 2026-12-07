@@ -193,6 +193,7 @@ async function launchChromium(cdpPort) {
         '--disable-gpu-sandbox',
         '--disable-background-timer-throttling',
         '--disable-renderer-backgrounding',
+        '--disable-gpu-vsync',
         '--window-size=1920,1080',
         ...b.flags,
         'about:blank',
@@ -516,6 +517,7 @@ async function installDownloadHook(cdp) {
 }
 
 async function openReady(cdp, url) {
+  await cdp.call('Page.bringToFront');
   await cdp.call('Page.navigate', { url: 'about:blank' });
   await delay(150);
   await cdp.call('Emulation.setDeviceMetricsOverride', {
@@ -1476,6 +1478,7 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
 async function runCodelabSuite(cdp, staticBaseUrl) {
   console.log('\n[ui-e2e] === Running Codelab Suite (docs/codelab/index.html) ===');
   cdp.clearTelemetry();
+  await cdp.call('Page.bringToFront');
   await cdp.call('Page.navigate', { url: `${staticBaseUrl}/codelab/index.html` });
   await waitUntil(cdp, `document.readyState === 'complete' && document.body.innerText.includes('secpolcompile')`, 'codelab loaded');
   const rawFence = await evalJs(cdp, `document.body.innerText.includes('\`\`\`')`);

@@ -421,9 +421,9 @@ export function SplitFsdCanvas({
     };
 
     const flushStaticRender = () => {
-      if (!cancelled && isStaticPaused && modelsReady) {
+      if (!cancelled && modelsReady && (isStaticPaused || !window.__aegisModelsLoaded)) {
         drawFrame(performance.now());
-        dirtyFrames = 0;
+        if (isStaticPaused) dirtyFrames = 0;
       }
     };
     triggerStaticRenderRef.current = flushStaticRender;
