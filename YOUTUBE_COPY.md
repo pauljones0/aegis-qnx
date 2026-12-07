@@ -2,24 +2,26 @@
 
 ## Title options
 
-1. AegisQNX Product Demo | Debugging Emergency Braking on QNX 8.0
-2. AegisQNX Product Demo | Follow a QNX Fault to the Packet
-3. AegisQNX Product Demo | Inside a Five-ECU Chaos Storm
+1. AegisQNX: Trace Emergency Braking on QNX 8.0 with Wireshark
+2. AegisQNX: Blocking a 350 N*m Rogue Motor Command on QNX 8.0
+3. AegisQNX: Find the Fault in a 50,661-Packet QNX 8.0 Trace
 
 ## YouTube description
 
 ```text
-In this video, we're diving into AegisQNX, a QNX 8.0 debugger that shows whether emergency braking survives an infotainment fault on the same chip.
+Can emergency braking stop the car when infotainment fails on the same chip? AegisQNX lets you follow the answer from a 3D highway replay to a QNX 8.0 kernel packet.
 
 Pick a highway fault and watch two C11 architectures replay it side by side. In the verified Chaos Storm run, the single-process car collides while the five-ECU car stops 12.76 m short. Open the trace beneath the road to see the denied requests, watchdog action, and scheduler events behind the stop.
 
 Core Features
 
 - A 3D dual-car cockpit with a five-step Judge Tour and sky-docked ECU X-Ray.
-- An interactive policy sandbox with live allow-list diffs and simulated vehicle outcomes.
+- A calibrated browser Policy Sandbox with allow-list diffs and simulated impacts at 35 mph and 73 mph.
 - A Fused dissector with 50,661 Chaos Storm packets, filters, and field-to-hex inspection.
-- Packet-cited AI Forensics and auto-discovery for generic QNX .kev traces.
+- Packet-cited AI Forensics and auto-discovery demonstrated with a synthetic generic .kev interoperability fixture.
 - A six-step codelab, qnxshark CLI, and desktop Wireshark extcap.
+
+QNX Non-Commercial License §4.6(i). The comparison is limited to vehicle scenario outcomes for two C11 application architectures running in the same QNX 8.0.0 guest.
 
 Chapters
 
@@ -29,21 +31,10 @@ Chapters
 01:20 From one rejected request to the exact packet
 01:51 Verify the target and rebuild the evidence
 
-Drive the live cockpit at https://pauljones0.github.io/aegis-qnx/
-
-Build the target with the codelab at https://pauljones0.github.io/aegis-qnx/codelab/
-
-Check out the Devpost project (TODO).
-
-And grab the source code at https://github.com/pauljones0/aegis-qnx
-
--------------
-
-Follow
-
-Follow Paul Jones on GitHub at https://github.com/pauljones0
-
-Find me on LinkedIn (TODO).
+Open the cockpit https://pauljones0.github.io/aegis-qnx/
+Build the target https://pauljones0.github.io/aegis-qnx/codelab/
+Read the source https://github.com/pauljones0/aegis-qnx
+Follow Paul Jones https://github.com/pauljones0
 ```
 
 <!-- TODO: add Devpost URL -->
@@ -55,7 +46,7 @@ Could emergency braking still stop the car when infotainment fails on the same c
 
 I built AegisQNX to follow that question from a 3D highway replay down to individual QNX 8.0 kernel and IPC packets. In the verified Chaos Storm run, the monolithic car collides. The car backed by five isolated ECUs stops 12.76 m short.
 
-Open the cockpit and try Judge Tour. Then toggle the motor permission in Policy Sandbox to see how one allow-list entry changes the simulated outcome.
+Open Judge Tour, then toggle the motor permission in Policy Sandbox. One allow-list entry changes the simulated outcome to a 35 mph impact in the isolated lane.
 
 Try it at https://pauljones0.github.io/aegis-qnx/
 
@@ -72,7 +63,7 @@ What happens to emergency braking when infotainment fails on the same chip? In A
 
 **2/3**
 
-Find the seven budget demotions in a 50,661-packet Fused trace. The first is #2385 at T7. The first replenishment is #470 at T5, moving in the opposite direction. Both citations take you straight to the evidence in AegisQNX.
+Two packets explain a scheduler puzzle. In AegisQNX, #470 at T5 restores priority, and #2385 at T7 drops it when the budget runs out. Follow the citations in the 50,661-packet Fused trace.
 
 **3/3**
 

@@ -7,30 +7,36 @@
 
 <a href="https://pauljones0.github.io/aegis-qnx/"><img alt="Live Cockpit" src="https://img.shields.io/badge/Live-Cockpit-2DD4BF?style=for-the-badge&amp;labelColor=0A0B0D"></a>
 <a href="https://pauljones0.github.io/aegis-qnx/codelab/"><img alt="QNX Codelab" src="https://img.shields.io/badge/QNX-Codelab-68A9FF?style=for-the-badge&amp;labelColor=0A0B0D"></a>
-<a href="./assets/aegis-qnx-demo.mp4"><img alt="Demo Video (YouTube TODO)" src="https://img.shields.io/badge/Demo_Video-Local_MP4-F2BC69?style=for-the-badge&amp;labelColor=0A0B0D"></a>
-<a href="./DEVPOST_SUBMISSION.md"><img alt="Devpost Submission (public URL TODO)" src="https://img.shields.io/badge/Devpost-Submission_Draft-AAB9D1?style=for-the-badge&amp;labelColor=0A0B0D"></a>
-<!-- TODO: add YouTube URL -->
-<!-- TODO: add Devpost URL -->
-
-<a href="./LICENSE"><img alt="GitHub license" src="https://img.shields.io/github/license/pauljones0/aegis-qnx?style=flat-square"></a>
-<a href="#architecture"><img alt="QNX 8.0" src="https://img.shields.io/badge/QNX-8.0-165A7D?style=flat-square"></a>
-<a href="#tech-stack"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square"></a>
-<a href="#tech-stack"><img alt="React" src="https://img.shields.io/badge/React-61DAFB?style=flat-square"></a>
-<a href="#tech-stack"><img alt="Three.js" src="https://img.shields.io/badge/Three.js-242E3A?style=flat-square"></a>
+<a href="https://github.com/pauljones0/aegis-qnx"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-Source-AAB9D1?style=for-the-badge&amp;labelColor=0A0B0D"></a>
+<a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-F2BC69?style=for-the-badge&amp;labelColor=0A0B0D"></a>
 
 <p><a href="#what-it-does">Features</a> · <a href="#architecture">Architecture</a> · <a href="#build-context">Build context</a> · <a href="#run-it">Run it</a> · <a href="#verification">Verification</a></p>
 
-<a href="./assets/aegis-qnx-demo.gif"><img src="./assets/hero-chaos-storm.png" width="1050" alt="Chaos Storm cockpit with the collision on the left, the isolated EV on the right, and the QNX packet dissector below. Click for the animated replay."></a>
+<!-- TODO: replace with YouTube URL after upload -->
+<a href="./assets/aegis-qnx-demo.mp4"><img src="./assets/hero-chaos-storm.png" width="490" alt="Chaos Storm demo poster. Watch the full demo."></a>
+<img src="./assets/aegis-qnx-demo.gif" width="320" alt="Animated Chaos Storm replay showing the two vehicles and sky-docked ECU status.">
 
 [Watch the 2:18 demo](./assets/aegis-qnx-demo.mp4) · [Read the engineering story](./BLOG_POST.md)
 
 </div>
 
-| C11 binaries | SHA-256 verified files | Largest raw trace | Chaos Storm clearance | QNX §4.6(i) benchmarks |
+| C11 binaries | SHA-256 verified files | Largest decoded trace | Chaos Storm clearance | QNX §4.6(i) benchmarks |
 | :---: | :---: | :---: | :---: | :---: |
 | **7** | **14** | **470,880** `.kev` events | **12.76 m** isolated / **0.00 m** monolithic | **0** |
 
 The same QNX 8.0.0 guest runs both C11 architectures. AegisQNX docks a Wireshark-grade debugger beneath the 3D EV replay so you can follow a fault from a vehicle outcome to the IPC request, scheduler event, or process restart that explains it. The capture demonstrates the four ISO 26262 Freedom From Interference (FFI) axes in the test scenarios. [Guest verification log](./SPIKE_LOG.md) · [Capture checksums](./captures/SHA256SUMS)
+
+### Verified QNX 8.0 evidence
+
+| Scenario | Decoded `.kev` events | Monolithic outcome | Five-ECU outcome | Evidence |
+| --- | ---: | --- | --- | --- |
+| `baseline_cruise` | 470,880 | Normal cruise, 68.01 m gap | Normal cruise, 68.01 m gap | Steady ACC and baseline IPC |
+| `kill_lidar` | 106,349 | SIGKILL, collision | Safe stop, 12.67 m clearance | LiDAR respawn and watchdog torque cut |
+| `segv_planner` | 103,419 | SIGSEGV, collision | Safe stop, 12.67 m clearance | Planner respawn and watchdog torque cut |
+| `cpu_flood` | 103,879 | Collision | Safe stop, 12.65 m clearance | Native sporadic scheduling and fixed-priority IPC |
+| `rogue_brake` | 103,704 | Collision | Safe stop, 12.65 m clearance | `EPERM` on `aegis/brake_write` |
+| `rogue_motor` | 103,958 | Collision, 30.50 m/s peak | Safe stop, 12.65 m clearance | `EPERM` on `aegis/motor_write` |
+| `chaos_storm` | 118,415 | SIGKILL, collision | Safe stop, 12.76 m clearance | Two respawns, actuator `EPERM`, LiDAR `ESRCH`, and watchdog hold |
 
 **QNX Global Hackathon targets.** Developer Tooling & Host Tools ($4,000) is the selected submission category. Automotive & Mobility ($4,000) is the alternate category fit under the single-category rule. The eligible prize targets are Grand Prize ($10,000), Best Use of QNX-Specific Technologies ($3,500), Best Codelab / Tutorial ($3,500), and Community Choice. [Official rules](https://qnx.devpost.com/rules)
 
@@ -65,6 +71,9 @@ flowchart LR
         planner --> motor
         brake -->|Torque cut| motor
         guardian -->|Supervises| lidar & planner & brake & motor & ivi
+        ivi -.->|Brake spoof · EPERM| brake
+        ivi -.->|Motor spoof · EPERM| motor
+        ivi -.->|Stolen SHM · ESRCH| lidar
         mono --> trace
         guardian --> trace
     end

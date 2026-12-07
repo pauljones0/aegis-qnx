@@ -1,55 +1,54 @@
 WEBVTT
 
 1.1
-00:00:00.000 --> 00:00:03.552
+00:00:00.000 --> 00:00:03.624
 Infotainment and emergency braking can share a chip.
 
 1.2
-00:00:03.552 --> 00:00:07.104
+00:00:03.624 --> 00:00:07.249
 What happens if infotainment fails during a cut-in?
 
 1.3
-00:00:07.104 --> 00:00:09.768
-AegisQNX puts that failure on screen.
+00:00:07.249 --> 00:00:09.514
+AegisQNX puts it on screen.
 
 1.4
-00:00:09.768 --> 00:00:13.320
+00:00:09.514 --> 00:00:13.139
 On the left, one process drives the car.
 
 1.5
-00:00:13.320 --> 00:00:17.316
+00:00:13.139 --> 00:00:17.216
 On the right, five isolated controllers run on QNX.
 
 1.6
-00:00:17.316 --> 00:00:22.200
+00:00:17.216 --> 00:00:22.200
 Follow the LiDAR sweep, inspect the brakes, then open Judge Tour.
 
 2.1
-00:00:24.000 --> 00:00:30.776
-In the recorded motor fault, the single process obeys the bad
-torque request and collides.
+00:00:24.000 --> 00:00:29.146
+In Rogue Motor, the single process obeys bad torque and collides.
 
 2.2
-00:00:30.776 --> 00:00:37.552
-The isolated motor returns E-PERM, and the car stops twelve point
-six five meters short.
+00:00:29.146 --> 00:00:34.761
+The isolated motor returns E-PERM, stopping twelve point six five
+meters short.
 
 2.3
-00:00:37.552 --> 00:00:40.714
-Turn off motor protection in the browser.
+00:00:34.761 --> 00:00:37.568
+Disable motor protection in the browser.
 
 2.4
-00:00:40.714 --> 00:00:43.424
-The permission appears in the diff.
+00:00:37.568 --> 00:00:40.375
+The diff shows the new permission.
 
 2.5
-00:00:43.424 --> 00:00:48.845
-The isolated car hits at thirty-five, and the monolithic reference
-at seventy-three.
+00:00:40.375 --> 00:00:48.329
+The isolated car hits at 35 mph, the monolithic reference at 73
+mph.
 
 2.6
-00:00:48.845 --> 00:00:50.200
-Restore the rule.
+00:00:48.329 --> 00:00:50.200
+Restore the original rule.
 
 3.1
 00:00:52.000 --> 00:00:56.969

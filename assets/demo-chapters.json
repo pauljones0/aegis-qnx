@@ -5,7 +5,7 @@
     "endSec": 24,
     "tag": "THE COCKPIT",
     "title": "When infotainment shares a chip with braking",
-    "narration": "Infotainment and emergency braking can share a chip. What happens if infotainment fails during a cut-in? AegisQNX puts that failure on screen. On the left, one process drives the car. On the right, five isolated controllers run on QNX. Follow the LiDAR sweep, inspect the brakes, then open Judge Tour."
+    "narration": "Infotainment and emergency braking can share a chip. What happens if infotainment fails during a cut-in? AegisQNX puts it on screen. On the left, one process drives the car. On the right, five isolated controllers run on QNX. Follow the LiDAR sweep, inspect the brakes, then open Judge Tour."
   },
   {
     "id": 2,
@@ -13,7 +13,7 @@
     "endSec": 52,
     "tag": "THE POLICY",
     "title": "One missing permission changes the outcome",
-    "narration": "In the recorded motor fault, the single process obeys the bad torque request and collides. The isolated motor returns E-PERM, and the car stops twelve point six five meters short. Turn off motor protection in the browser. The permission appears in the diff. The isolated car hits at thirty-five, and the monolithic reference at seventy-three. Restore the rule."
+    "narration": "In Rogue Motor, the single process obeys bad torque and collides. The isolated motor returns E-PERM, stopping twelve point six five meters short. Disable motor protection in the browser. The diff shows the new permission. The isolated car hits at 35 mph, the monolithic reference at 73 mph. Restore the original rule."
   },
   {
     "id": 3,

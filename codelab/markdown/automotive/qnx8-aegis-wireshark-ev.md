@@ -125,12 +125,12 @@ npm run build
 npm run live   # Boots disposable QNX 8.0 QEMU + attaches Cockpit at http://127.0.0.1:4173
 ```
 
-For the recorded evidence, open the [cockpit in your browser](../index.html). The hosted version can replay the guest captures and run the browser sandbox. Use the local bridge above when attaching to a live QNX guest.
+For the recorded evidence, open the [hosted cockpit](https://pauljones0.github.io/aegis-qnx/). It replays the guest captures and runs the calibrated browser sandbox. Use the local bridge above to attach to a live QNX guest.
 
 1. **Orient with Judge Tour.** Open **Judge Tour** and advance through five stops. Open **X-Ray** for the sky-docked ECU cards. Choose **Wheel & Brake Detail** for a close-up. The 3D LiDAR displays **180 rays (900 vertices)**.
 2. **Change one permission.** Select **Policy Sandbox**, use **Split** layout, then turn off **Omit aegis/motor_write from aegis_ivi_t**. Check the allow-list addition, the privilege axis, and the simulated impact speeds of 35 mph in the weakened isolated lane and 73 mph in the monolithic reference. Use **Test Policy in Live Sandbox** to play the counterfactual and **Restore Secure** to restore the defaults. The immutable guest image retains its compiled policy.
 3. **Trace the stopped vehicle.** Select the verified **Chaos Storm** capture, **Fused**, then **Scheduler & EV Curves**. Brush T1 to T75 and compare velocity, braking, and torque. Switch to the **Dissector** at T22 and apply `err == EPERM || err == ESRCH || op contains SHM_OPEN`. Select a row and a decoded field to find the corresponding hex bytes.
-4. **Check the diagnoses.** Open **AI Forensics** and find **#2385 · T7** and **#470 · T5** in the scheduling explanation. Select a citation to return to its packet. Then select **Try generic .kev**. Confirm `sensor_hub` and `nav_daemon` appear and the prompts update. This bundled fixture is synthetic. Return to **Chaos Storm** for the verified guest capture.
+4. **Check the diagnoses.** Open **AI Forensics** and find **#2385 · T7** and **#470 · T5** in the scheduling explanation. Select a citation to return to its packet. Then select **Try generic .kev**. In the synthetic fixture, find `sensor_hub` → `nav_daemon`, `nav_daemon` → `log_sink`, and `watchdogd` → `rogue_app`. Check the five trace-derived prompts, then return to **Chaos Storm** for the verified guest capture.
 
 Positive
 : You can now compile the image, verify its policy, reproduce the architecture comparison, and trace a vehicle outcome to an individual QNX packet.

@@ -42,7 +42,9 @@ A priority change alone could identify the wrong cause. The Fused Chaos Storm le
 
 **A reviewer can independently trace the stop.** We ship 14 SHA-256-verified files across seven scenarios. Chaos Storm has **118,415** raw kernel events and **50,661** Fused packets. Rogue Motor shows **EPERM** and a **12.65 m** native stop margin while the monolithic run reaches **30.50 m/s** before the collision.
 
-The Policy Sandbox makes the prerequisite visible. Turn off **Omit aegis/motor_write from aegis_ivi_t** and watch the simulated privilege verdict flip. The isolated lane hits at **35 mph** and the monolithic reference hits at **73 mph**. Restore the protection and inspect the native capture for the shipped outcome.
+- **Verified QNX target evidence.** The guest produced the checked-in `.kev` and JSONL pairs under the immutable policy. Reopen a capture to verify a vehicle outcome or packet citation.
+- **Calibrated browser predictions.** In Policy Sandbox, turn off **Omit aegis/motor_write from aegis_ivi_t**. The privilege verdict flips and the simulated impact speeds are **35 mph** in the isolated lane and **73 mph** in the monolithic reference.
+- **Synthetic interoperability fixture.** **Try generic .kev** loads a bundled trace with non-Aegis process names and generated events. The workbench derives the topology and prompts from the imported packets.
 
 ## What we learned
 
@@ -52,7 +54,9 @@ A useful causal explanation makes its evidence clickable. Engineers can verify a
 
 ## What's next for AegisQNX
 
-**Use the same workflow for other QNX projects.** We plan to validate trace discovery across a broader range of native workloads and make cited regression reports easier to share in code review. The six-step codelab already provides a reusable path from build to packet.
+1. **Run on hardware.** Boot the aarch64le build on a Raspberry Pi 5, check the immutable policy, and record the Chaos Storm capture pair.
+2. **Validate interoperability.** Import two independently captured native QNX workloads and check discovered process names, IPC edges, and packet citations against `traceprinter` output.
+3. **Report regressions in CI.** Attach a capture-digest and cited-packet report to each run, covering vehicle clearance, privilege rejections, and scheduler transitions.
 
 ## Built With
 
@@ -63,8 +67,7 @@ QNX SDP 8.0, C11, qcc, QEMU, secpol, tracelogger, qconn, Wireshark, Lua, PCAPNG,
 - [Live Web Cockpit](https://pauljones0.github.io/aegis-qnx/)
 - [Interactive Codelab](https://pauljones0.github.io/aegis-qnx/codelab/)
 - [GitHub Repo](https://github.com/pauljones0/aegis-qnx)
-- [Demo Video (local MP4, public URL TODO)](./assets/aegis-qnx-demo.mp4)
-- Devpost project URL (TODO)
+- [Demo video](./assets/aegis-qnx-demo.mp4)
 <!-- TODO: add YouTube URL -->
 <!-- TODO: add Devpost URL -->
 
@@ -86,5 +89,5 @@ Use image 01 as the gallery thumbnail. Paste the codelab URL into the designated
 
 - **QNX Non-Commercial License §4.6(i).** The comparison covers two C11 architectures on QNX 8.0.0 and reports vehicle outcomes from the stated scenarios.
 - **Project license.** [MIT License](./LICENSE). QNX SDP components follow the QNX Non-Commercial License.
-- **AI disclosure.** AI assisted code, tests, and submission materials. Native evidence comes from QNX guest captures. The browser policy experiment and generic trace fixture are simulated inputs.
+- **AI disclosure.** AI assisted code, tests, and submission materials. Offline AI Forensics links its answers to parsed packets.
 - **Author.** [Paul Jones · @pauljones0](https://github.com/pauljones0)

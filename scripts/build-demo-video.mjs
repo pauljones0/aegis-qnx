@@ -18,17 +18,24 @@ const ROOT = path.resolve(__dirname, '..');
 const DOCS_DIR = path.join(ROOT, 'docs');
 const ASSETS_DIR = path.join(ROOT, 'assets');
 const FRAMES_DIR = path.join(ROOT, '.run', 'video-frames');
+const CHAPTER_BREATHING_SEC = 1.8;
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const CHAPTERS = JSON.parse(fs.readFileSync(path.join(ASSETS_DIR, 'demo-chapters.json'), 'utf8'));
+const spokenWords = (text) => text.trim().replace(/\bmph\b/g, 'miles per hour').split(/\s+/).length;
 
 function verifyChapters() {
+  const runtime = CHAPTERS.at(-1)?.endSec;
+  if (runtime < 135 || runtime > 150 || CHAPTERS.length !== 5) {
+    throw new Error('Expected five chapters totaling 135 to 150 seconds');
+  }
   for (const [index, chapter] of CHAPTERS.entries()) {
     const { id, startSec, endSec, narration } = chapter;
-    const words = narration.trim().split(/\s+/).length;
+    const words = spokenWords(narration);
     if (id !== index + 1 || startSec !== (CHAPTERS[index - 1]?.endSec ?? 0) ||
-        endSec <= startSec || words / (endSec - startSec - 1.5) >= 2.35) {
+        endSec - startSec <= CHAPTER_BREATHING_SEC ||
+        words / (endSec - startSec - CHAPTER_BREATHING_SEC) > 2.25) {
       throw new Error(`Chapter ${id} has an invalid timeline or exceeds its narration budget`);
     }
   }
@@ -236,6 +243,27 @@ async function click(cdp, selector) {
   if (!found) throw new Error(`Cannot click ${selector}`);
 }
 
+async function showPointer(cdp, selector) {
+  const point = await evaluate(cdp, `(() => {
+    const button = document.querySelector(${JSON.stringify(selector)});
+    if (!button || button.disabled) return null;
+    const rect = button.getBoundingClientRect();
+    const x = rect.right - 9;
+    const y = rect.bottom - 5;
+    if (!button.contains(document.elementFromPoint(x, y))) return null;
+    const pointer = document.createElement('span');
+    pointer.id = 'aegis-demo-pointer';
+    pointer.style.cssText = 'position:fixed;z-index:99999;pointer-events:none;width:20px;height:20px;border:2px solid #d2fff6;border-radius:50%;box-shadow:0 0 0 2px #193750,0 0 16px #74ebd8;background:#74ebd855';
+    pointer.style.left = (x - 10) + 'px';
+    pointer.style.top = (y - 10) + 'px';
+    document.body.appendChild(pointer);
+    return { x, y };
+  })()`);
+  if (!point) throw new Error(`Cannot point to ${selector}`);
+  await cdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+  return point;
+}
+
 async function setBroadcastLowerThird(cdp, chapter, message) {
   await evaluate(cdp, `(() => {
     document.body.style.background = '#080f1c';
@@ -367,10 +395,10 @@ function writeVttAndTeleprompter() {
   for (const ch of CHAPTERS) {
     let cursor = ch.startSec;
     const chunks = ch.narration.match(/[^.!?]+[.!?]*/g).map((sentence) => sentence.trim());
-    const words = ch.narration.split(/\s+/).length;
-    const spokenSec = ch.endSec - ch.startSec - 1.8;
+    const words = spokenWords(ch.narration);
+    const spokenSec = ch.endSec - ch.startSec - CHAPTER_BREATHING_SEC;
     for (const [index, sentence] of chunks.entries()) {
-      const end = cursor + spokenSec * sentence.split(/\s+/).length / words;
+      const end = cursor + spokenSec * spokenWords(sentence) / words;
       const lines = sentence.split(/\s+/).reduce((lines, word) => {
         const line = lines.at(-1);
         if (!line || line.length + 1 + word.length > 66) lines.push(word);
@@ -698,45 +726,76 @@ async function main() {
       await shot(forensics, spec, '34 discovered processes · #2385 · T7 demotion · #470 · T5 replenishment',
         13, 'ch4-copilot', (tab) => ({
           choreo: async () => {
-            await expect(tab, `document.querySelector('.ws-copilot-grid')?.textContent.includes('#2385') &&
+            await expect(tab, `[...document.querySelectorAll('.copilot-chain-item')].some(item =>
+                item.querySelector('.ws-pkt-cite')?.textContent.trim() === '#2385 · T7' &&
+                /replenishment restored prio 2 -> 10 at #470, T5/.test(item.textContent)) &&
               document.querySelector('.discovery-stats b')?.textContent === '34'`, 'verified scheduling citations and process discovery');
-            await delay(6500);
+            await click(tab, '.copilot-prompt-row button:last-child');
+            await expect(tab, `document.querySelector('.copilot-answer-text')?.textContent.includes('#470, T5')`,
+              'offline scheduling answer with the replenishment citation');
+            await delay(8000);
             await evaluate(tab, `[...document.querySelectorAll('.copilot-chain-item .ws-pkt-cite')]
               .find(button => button.textContent.includes('#2385')).click()`);
             await expect(tab, `document.querySelector('.ws-pkt-row.selected .col-no')?.textContent === '2385'`, 'citation jump to packet 2385');
           },
         }));
-      await shot(forensics, spec, 'Synthetic generic .kev fixture · New topology and trace-derived prompts', 8, 'ch4-generic', (tab) => ({
-        choreo: async () => {
-          await delay(800);
-          await click(tab, '.discovery-generic-btn');
-          await expect(tab, `document.querySelector('.discovery-card')?.textContent.includes('nav_daemon') &&
-            document.querySelector('.discovery-card')?.textContent.includes('sensor_hub')`, 'generic .kev discovered');
-        },
-      }));
+      await openReady(cdp, forensics);
+      await setBroadcastLowerThird(cdp, spec, 'Import a synthetic generic .kev fixture');
+      const pointer = await showPointer(cdp, '.discovery-generic-btn');
+      await addStill(cdp, 0.9, 'ch4-generic-hover');
+      await cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...pointer });
+      await evaluate(cdp, `document.getElementById('aegis-demo-pointer').style.scale = '0.65'`);
+      await addStill(cdp, 0.3, 'ch4-generic-click');
+      await cdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...pointer });
+      await expect(cdp, `(() => {
+        const discovery = document.querySelector('.discovery-card');
+        const names = ['sensor_hub', 'nav_daemon', 'rogue_app', 'log_sink', 'watchdogd'];
+        const edges = discovery?.querySelector('.discovery-grid')?.innerText ?? '';
+        const prompts = [...document.querySelectorAll('.copilot-prompt-row button')].map(button => button.innerText);
+        return discovery?.querySelector('.verified-badge')?.textContent === 'IMPORTED TRACE' &&
+          names.every(name => edges.includes(name)) && prompts.length === 5 &&
+          ['sensor_hub', 'nav_daemon', 'rogue_app', 'log_sink'].every(name => prompts.some(prompt => prompt.includes(name)));
+      })()`, 'imported .kev topology and five trace-derived prompts', 20000);
+      await evaluate(cdp, `document.getElementById('aegis-demo-pointer')?.remove()`);
+      await setBroadcastLowerThird(cdp, spec, 'Synthetic generic .kev fixture · Imported topology and trace-derived prompts');
+      await addStill(cdp, 6.8, 'ch4-generic-imported');
     });
 
     await chapter(4, async (spec) => {
       const proof = cockpit({ ...chaos, tick: '22', traceLayout: 'full', traceView: 'proof' });
-      await shot(proof, spec, 'Immutable policy e98c034c · 14 verified files · Two build targets', 7, 'ch5-proof');
+      await openReady(cdp, proof);
+      await expect(cdp, `document.querySelectorAll('.ws-proof-col').length === 3 &&
+        getComputedStyle(document.querySelector('.ws-proof-grid')).gridTemplateColumns.split(' ').length === 3`,
+        'three-column Target & Proof');
+      await setBroadcastLowerThird(cdp, spec, 'Immutable policy e98c034c · 14 verified files · Two build targets');
+      await addStill(cdp, process.env.AEGIS_DEMO_LIVE_URL ? 7 : 11, 'ch5-proof');
       if (process.env.AEGIS_DEMO_LIVE_URL) {
         const live = new URL('/?trace=0', process.env.AEGIS_DEMO_LIVE_URL).href;
         await openReady(cdp, live);
         await expect(cdp, `document.querySelector('.target-status-pill')?.textContent.includes('Live QNX 8.0')`,
             'live QNX session (boot the guest before recording)', 20000);
         await setBroadcastLowerThird(cdp, spec, 'Live QNX 8.0.0 guest · Continuous native C11 execution');
-        await recordSegment(cdp, 7, 'ch5-native');
-      } else {
-        await shot(proof, spec, 'Target & Proof · Process types, policy output, and checksum provenance', 7, 'ch5-provenance');
+        await recordSegment(cdp, 4, 'ch5-native');
       }
       await openReady(cdp, `${baseUrl}/codelab/index.html`);
-      await recordSegment(cdp, 7, 'ch5-codelab', {
-        choreo: async () => {
-          await delay(1700);
-          await evaluate(cdp, `document.querySelector('a[href="#step-3"]').click()`);
-          await expect(cdp, `location.hash === '#step-3'`, 'immutable secpol codelab step');
-        },
-      });
+      await evaluate(cdp, `document.documentElement.style.zoom = '1.2'`);
+      for (const [step, command, name] of [
+        [2, './scripts/build-qnx.sh --check-aarch64', 'ch5-codelab-build'],
+        [3, 'secpol -Q', 'ch5-codelab-policy'],
+      ]) {
+        const hash = `#step-${step}`;
+        await click(cdp, `a.nav-step[href="${hash}"]`);
+        await expect(cdp, `(() => {
+          const code = document.querySelector('${hash} pre');
+          const box = code?.getBoundingClientRect();
+          return document.querySelectorAll('.nav-step').length === 6 &&
+            document.querySelector('.nav-step.active')?.hash === '${hash}' &&
+            code?.textContent.includes(${JSON.stringify(command)}) &&
+            box.top >= document.querySelector('header').getBoundingClientRect().bottom && box.bottom <= innerHeight;
+        })()`, `visible Codelab step ${step} command`);
+        await addStill(cdp, 5, name);
+      }
+      await evaluate(cdp, `document.documentElement.style.zoom = ''`);
 
       await evaluate(cdp, `(() => {
         document.body.innerHTML = \`
@@ -780,7 +839,7 @@ async function main() {
     const mp4Path = path.join(ASSETS_DIR, 'aegis-qnx-demo.mp4');
     const gifPath = path.join(ASSETS_DIR, 'aegis-qnx-demo.gif');
 
-    // Encode true 1920x1080 @ 30fps H.264 with clean digital silence (anullsrc; voiceover added optionally via scripts/mux-voiceover.sh)
+    // Convert the full-range JPEGs to limited-range video and leave an AAC track for the optional voiceover.
     execFileSync(
       '/usr/bin/ffmpeg',
       [
@@ -809,7 +868,9 @@ async function main() {
         '-metadata:s:s:0', 'language=eng',
         '-disposition:s:0', '0',
         '-vf',
-        'fps=30,scale=1920:1080:flags=lanczos,format=yuv420p',
+        'fps=30,scale=1920:1080:flags=lanczos:out_range=tv,format=yuv420p',
+        '-color_range',
+        'tv',
         '-c:v',
         'libx264',
         '-threads', '4',
@@ -833,6 +894,11 @@ async function main() {
       ],
       { stdio: 'pipe' },
     );
+
+    const pixelFormat = execFileSync('/usr/bin/ffprobe', [
+      '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=pix_fmt', '-of', 'csv=p=0', mp4Path,
+    ], { encoding: 'utf8' }).trim();
+    if (pixelFormat !== 'yuv420p') throw new Error(`Expected yuv420p master, got ${pixelFormat}`);
 
     // Build smooth 960px Chaos Storm highlight GIF
     if (gifFrames.length > 0) {
