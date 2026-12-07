@@ -13,7 +13,7 @@ import {
 import { HighwayWorld } from './highwayWorld';
 import { FsdOverlays, type GroundHaloMode, type LidarObstacleBox, type PerceptionTarget } from './fsdOverlays';
 
-export type CameraPreset = 'chase' | 'topdown' | 'side' | 'studio';
+export type CameraPreset = 'chase' | 'topdown' | 'side' | 'studio' | 'wheel';
 
 export interface LaneVisualState {
   isQnx: boolean;
@@ -47,15 +47,16 @@ export const CAMERA_PRESETS: Record<
   CameraPreset,
   { pos: [number, number, number]; target: [number, number, number]; fov: number; label: string }
 > = {
-  chase: { pos: [0, 3.78, -10.1], target: [0, 0.42, 8.2], fov: 42, label: 'Vector Chase' },
+  chase: { pos: [3.16, 3.15, -11.2], target: [0, 0.32, 7.4], fov: 42, label: 'Vector Chase' },
   topdown: { pos: [0, 31.0, 7.6], target: [0, 0.0, 8.2], fov: 44, label: 'Top-Down' },
   side: { pos: [34.5, 4.6, 6.8], target: [0, 0.75, 6.8], fov: 44, label: 'Side Profile' },
   studio: { pos: [4.8, 1.85, -5.8], target: [0, 0.70, 3.4], fov: 40, label: 'Studio 3/4' },
+  wheel: { pos: [4.43, 1.26, 3.33], target: [0.59, 0.62, 1.53], fov: 31, label: 'Wheel & Brake Detail' },
 };
 
 export class FsdLaneWorld {
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(42, 1, 0.2, 220);
+  readonly camera = new THREE.PerspectiveCamera(42, 1, 0.2, 430);
   readonly readyPromise: Promise<void>;
 
   private readonly isQnx: boolean;
@@ -92,9 +93,9 @@ export class FsdLaneWorld {
     // Broad soft automotive studio lighting rig (eliminates harsh circular hotspot on glass)
     const ambient = new THREE.AmbientLight(0xffffff, 0.42);
     const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, 0.6);
-    const keyLight = new THREE.DirectionalLight(0xffffff, 0.5);
+    const keyLight = new THREE.DirectionalLight(0xfff8ee, 0.64);
     keyLight.position.set(10, 18, -6);
-    const fillLight = new THREE.DirectionalLight(0xe2e8f0, 0.42);
+    const fillLight = new THREE.DirectionalLight(0xd4e7ff, 0.47);
     fillLight.position.set(-12, 9, 12);
     // Cool rear rim light separates silhouettes from the asphalt (lighting depth)
     this.rimLight = new THREE.DirectionalLight(isQnx ? 0xa5f3fc : 0xbfdbfe, 0.38);
@@ -195,7 +196,7 @@ export class FsdLaneWorld {
 
   setTheme(theme: StudioTheme): void {
     this.theme = theme;
-    this.rimLight.intensity = theme === 'light' ? 0.18 : 0.38;
+    this.rimLight.intensity = theme === 'light' ? 0.24 : 0.48;
     this.highway.setTheme(theme);
     this.overlays.setTheme(theme);
     this.applyThemeToVehicles();
@@ -234,9 +235,12 @@ export class FsdLaneWorld {
 
     this.highway.update(state.posM);
 
+    const egoX = state.laneX ?? 0;
+    const overlapsEgo = (x: number, z: number) => Math.abs(x - egoX) < 2.05 && Math.abs(z) < 4.85;
     if (state.traffic && state.traffic.length > 0) {
-      const visibleTraffic = state.traffic.filter(
-        (t) => !(state.hazard && Math.abs(t.laneX) < 1.2 && Math.abs(t.relZ - state.obstacleDistM) < 7),
+      const visibleTraffic = state.traffic.filter((traffic) =>
+        !overlapsEgo(traffic.laneX, 4.94 + traffic.relZ * 0.72) &&
+        !(state.hazard && Math.abs(traffic.laneX) < 1.2 && Math.abs(traffic.relZ - state.obstacleDistM) < 7),
       );
       this.ambientTraffic.forEach((ac, idx) => {
         const item = visibleTraffic[idx];
@@ -251,10 +255,12 @@ export class FsdLaneWorld {
       });
     } else {
       for (const ac of this.ambientTraffic) {
-        ac.rig.group.visible = true;
-        const drift = (state.posM * ac.relSpeed) % 120;
-        ac.rig.group.position.z = ((ac.baseZ - drift + 120) % 112) - 10;
-        ac.relZ = (ac.rig.group.position.z - 4.94) / 0.72;
+        const span = 164;
+        const drift = (state.posM * ac.relSpeed) % span;
+        const z = ((ac.baseZ - drift + 14 + span) % span) - 14;
+        ac.rig.group.visible = !overlapsEgo(ac.laneX, z);
+        ac.rig.group.position.set(ac.laneX, 0, z);
+        ac.relZ = (z - 4.94) / 0.72;
         ac.speedMps = state.speedMps * (1 - ac.relSpeed * 0.05);
       }
     }
@@ -277,7 +283,6 @@ export class FsdLaneWorld {
     this.prevRespawns = state.respawnCount;
     this.prevTick = state.tick;
 
-    const egoX = state.laneX ?? 0;
     const tq = state.motorTorqueNm ?? 0;
     const egoPitch =
       state.brakePct > 8
@@ -296,6 +301,9 @@ export class FsdLaneWorld {
       // 100% AEB: emergency strobe (4 Hz) on the emissive lightbar + flare sprites
       const strobe = fullAeb && !state.staticScrub ? 0.72 + 0.28 * (Math.sin(nowSec * Math.PI * 8) > 0 ? 1 : 0) : 1;
       this.ego.taillightMat.emissiveIntensity = (braking ? 1.8 + brakeFrac * 2.4 : 0.65) * strobe;
+      const calipersActive = state.aebActive && braking;
+      this.ego.caliperMat.emissiveIntensity = calipersActive ? 0.28 + brakeFrac * 2.45 : 0.06;
+      this.ego.caliperGlowMat.opacity = calipersActive ? 0.62 * brakeFrac : 0;
       this.ego.chmslMat.emissiveIntensity = (braking ? 1.4 + brakeFrac * 2.4 : 0.25) * strobe;
       this.ego.brakePoolMat.opacity = braking ? 0.06 + brakeFrac * (fullAeb ? 0.22 : 0.12) : 0.02;
       const isLight = this.theme === 'light';
@@ -336,8 +344,8 @@ export class FsdLaneWorld {
           m.clearcoat = 0.22;
           m.envMapIntensity = 0.65;
         } else {
-          m.clearcoat = this.isQnx ? 0.55 : 0.50;
-          m.clearcoatRoughness = 0.24;
+          m.clearcoat = this.isQnx ? 0.76 : 0.68;
+          m.clearcoatRoughness = 0.18;
           m.envMapIntensity = state.watchdogTripped ? 1.04 : this.isQnx ? 0.92 : 0.88;
         }
       }
@@ -513,11 +521,13 @@ export class FsdLaneWorld {
       this.ego.group.rotation.set(0, 0, 0);
       this.ego.taillightMat.emissiveIntensity = 2.8;
       this.ego.chmslMat.emissiveIntensity = 2.4;
+      this.ego.caliperMat.emissiveIntensity = 1.5;
+      this.ego.caliperGlowMat.opacity = 0.4;
       this.ego.brakePoolMat.opacity = 0.28;
       for (const m of this.ego.modelMaterials) {
         m.color.setHex(0xd6dde6);
-        m.clearcoat = 0.55;
-        m.clearcoatRoughness = 0.24;
+        m.clearcoat = 0.76;
+        m.clearcoatRoughness = 0.18;
         m.envMapIntensity = 0.95;
       }
       if (this.ego.sensorBeaconMat) {

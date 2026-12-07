@@ -3,6 +3,7 @@ export interface EvLanePhysicsState {
   posM: number;
   obstacleDistM: number;
   collided: boolean;
+  impactSpeedMps?: number;
   rpm: number;
   powerKw: number;
   laneX?: number;

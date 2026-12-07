@@ -29,6 +29,14 @@ const BASIC_VERT = `
   }
 `;
 
+const LIGHT_LIDAR = {
+  corridor: new THREE.Color().setHex(0x0369a1, THREE.SRGBColorSpace),
+  guardrail: new THREE.Color().setHex(0x0f766e, THREE.SRGBColorSpace),
+  obstacle: new THREE.Color().setHex(0xea580c, THREE.SRGBColorSpace),
+  peripheral: new THREE.Color().setHex(0xd97706, THREE.SRGBColorSpace),
+  frozen: new THREE.Color().setHex(0xa72c21, THREE.SRGBColorSpace),
+};
+
 function buildCornerBracketGeometry(): THREE.BufferGeometry {
   const pts: number[] = [];
   const L = 0.24;
@@ -165,6 +173,7 @@ export class FsdOverlays {
         uEdgeColor: { value: new THREE.Color(isQnx ? 0x5eead4 : 0x93c5fd) },
         uOpacity: { value: 0.72 },
         uFlowPhase: { value: 0.0 },
+        uLight: { value: 0.0 },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -179,11 +188,12 @@ export class FsdOverlays {
         uniform vec3 uEdgeColor;
         uniform float uOpacity;
         uniform float uFlowPhase;
+        uniform float uLight;
 
         void main() {
           float distCenter = abs(vUv.x - 0.5) * 2.0;
-          float body = exp(-distCenter * distCenter * 2.4) * 0.34;
-          float rail = smoothstep(0.86, 0.95, distCenter) * (1.0 - smoothstep(0.97, 1.0, distCenter));
+          float body = exp(-distCenter * distCenter * 2.4) * mix(0.34, 0.22, uLight);
+          float rail = smoothstep(mix(0.86, 0.80, uLight), 0.93, distCenter) * (1.0 - smoothstep(0.97, 1.0, distCenter));
           float wave = 0.86 + 0.14 * sin(vUv.y * 16.0 - uFlowPhase * 2.4);
           float ends = smoothstep(0.0, 0.09, vUv.y) * (1.0 - smoothstep(0.85, 1.0, vUv.y) * 0.65);
 
@@ -738,8 +748,11 @@ export class FsdOverlays {
 
   setTheme(theme: 'dark' | 'light'): void {
     this.theme = theme;
+    this.corridorMat.uniforms.uLight.value = theme === 'light' ? 1 : 0;
     if (this.lidarCloudMat) {
-      this.lidarCloudMat.size = theme === 'light' ? 0.22 : 0.17;
+      this.lidarCloudMat.size = theme === 'light' ? 0.38 : 0.18;
+      this.lidarCloudMat.fog = theme !== 'light';
+      this.lidarCloudMat.toneMapped = theme !== 'light';
       this.lidarCloudMat.needsUpdate = true;
     }
     const blend = theme === 'light' ? THREE.NormalBlending : THREE.AdditiveBlending;
@@ -909,13 +922,17 @@ export class FsdOverlays {
 
     const colAttr = this.lidarCloudGeo.getAttribute('color') as THREE.BufferAttribute;
     const colArr = colAttr.array as Float32Array;
+    const isLight = this.theme === 'light';
     if (!lidarAlive && this.hasInitializedLidarCloud) {
       // Freeze point positions on SIGKILL while pulsing crimson-amber alert hue
-      this.lidarCloudMat.opacity = 0.45 + 0.35 * Math.abs(Math.sin(nowSec * 6.0));
+      this.lidarCloudMat.opacity = (isLight ? 0.62 : 0.45) + 0.3 * Math.abs(Math.sin(nowSec * 6.0));
       for (let i = 0; i < LIDAR_POINT_COUNT; i += 1) {
-        colArr[i * 3 + 0] = 0.94;
-        colArr[i * 3 + 1] = 0.28;
-        colArr[i * 3 + 2] = 0.24;
+        if (isLight) LIGHT_LIDAR.frozen.toArray(colArr, i * 3);
+        else {
+          colArr[i * 3] = 0.94;
+          colArr[i * 3 + 1] = 0.28;
+          colArr[i * 3 + 2] = 0.24;
+        }
       }
       colAttr.needsUpdate = true;
       return;
@@ -1000,31 +1017,32 @@ export class FsdOverlays {
         posArr[ptIdx * 3 + 1] = hy;
         posArr[ptIdx * 3 + 2] = hz;
 
-        const isLight = this.theme === 'light';
-        if (!lidarAlive) {
-          colArr[ptIdx * 3 + 0] = isLight ? 0.72 : 0.94;
-          colArr[ptIdx * 3 + 1] = isLight ? 0.10 : 0.28;
-          colArr[ptIdx * 3 + 2] = isLight ? 0.10 : 0.24;
+        if (isLight) {
+          // Separate the lower rings at the shoulder from the upper guardrail returns.
+          const peripheral = Math.abs(hx) > 3.9 && (hitKind !== 2 || ring >= 3);
+          let color = LIGHT_LIDAR.corridor;
+          if (!lidarAlive) color = LIGHT_LIDAR.frozen;
+          else if (hitKind === 3) color = LIGHT_LIDAR.obstacle;
+          else if (peripheral) color = LIGHT_LIDAR.peripheral;
+          else if (hitKind === 2) color = LIGHT_LIDAR.guardrail;
+          color.toArray(colArr, ptIdx * 3);
+        } else if (!lidarAlive) {
+          colArr[ptIdx * 3] = 0.94;
+          colArr[ptIdx * 3 + 1] = 0.28;
+          colArr[ptIdx * 3 + 2] = 0.24;
         } else if (hitKind === 3) {
-          if (bestT < 18) {
-            colArr[ptIdx * 3 + 0] = isLight ? 0.78 : 0.98;
-            colArr[ptIdx * 3 + 1] = isLight ? 0.24 : 0.42;
-            colArr[ptIdx * 3 + 2] = isLight ? 0.03 : 0.16;
-          } else {
-            colArr[ptIdx * 3 + 0] = isLight ? 0.02 : 0.22;
-            colArr[ptIdx * 3 + 1] = isLight ? 0.44 : 0.95;
-            colArr[ptIdx * 3 + 2] = isLight ? 0.40 : 0.85;
-          }
+          colArr[ptIdx * 3] = bestT < 18 ? 0.98 : 0.22;
+          colArr[ptIdx * 3 + 1] = bestT < 18 ? 0.42 : 0.95;
+          colArr[ptIdx * 3 + 2] = bestT < 18 ? 0.16 : 0.85;
         } else if (hitKind === 2) {
-          colArr[ptIdx * 3 + 0] = isLight ? 0.04 : 0.28;
-          colArr[ptIdx * 3 + 1] = isLight ? 0.30 : 0.65;
-          colArr[ptIdx * 3 + 2] = isLight ? 0.68 : 0.94;
+          colArr[ptIdx * 3] = 0.28;
+          colArr[ptIdx * 3 + 1] = 0.65;
+          colArr[ptIdx * 3 + 2] = 0.94;
         } else {
-          // Ground returns: deep saturated teal in light mode, luminous cyan-teal in dark mode
-          const k = Math.max(0, Math.min(1, 1 - bestT / maxRange));
-          colArr[ptIdx * 3 + 0] = isLight ? 0.02 + 0.02 * k : 0.05 + 0.10 * k;
-          colArr[ptIdx * 3 + 1] = isLight ? 0.28 + 0.14 * k : 0.42 + 0.40 * k;
-          colArr[ptIdx * 3 + 2] = isLight ? 0.28 + 0.12 * k : 0.44 + 0.34 * k;
+          const k = Math.max(0, 1 - bestT / maxRange);
+          colArr[ptIdx * 3] = 0.05 + 0.10 * k;
+          colArr[ptIdx * 3 + 1] = 0.42 + 0.40 * k;
+          colArr[ptIdx * 3 + 2] = 0.44 + 0.34 * k;
         }
         ptIdx += 1;
       }

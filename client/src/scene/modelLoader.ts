@@ -149,18 +149,25 @@ export async function instantiateHeroVehicleMesh(
         metalnessMap: std?.metalnessMap ?? null,
         aoMap: std?.roughnessMap ?? null,
         aoMapIntensity: 0.12,
-        roughness: 0.72,
+        roughness: key === 'ego' ? 0.58 : 0.72,
         metalness: 0.58,
         clearcoat: options.clearcoat,
         clearcoatRoughness: options.clearcoatRoughness,
         envMapIntensity: options.envMapIntensity,
       });
       phys.userData.aegisTintUniform = tintUniform;
-      phys.customProgramCacheKey = () => 'aegis-clean-automotive-paint-v2';
+      phys.customProgramCacheKey = () => `hero-paint-${key}`;
       phys.onBeforeCompile = (shader) => {
         shader.uniforms.uAegisPaintTint = tintUniform;
+        if (key === 'ego') {
+          shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nvarying float vPaintHeight;')
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPaintHeight = position.y;');
+        }
         shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', '#include <common>\nuniform vec3 uAegisPaintTint;')
+          .replace('#include <common>', `#include <common>
+uniform vec3 uAegisPaintTint;
+${key === 'ego' ? 'varying float vPaintHeight;' : ''}`)
           .replace(
             'diffuseColor *= sampledDiffuseColor;',
             `
@@ -169,6 +176,10 @@ export async function instantiateHeroVehicleMesh(
             float aegisPaintMask = smoothstep(0.46, 0.68, aegisLuma) * (1.0 - smoothstep(0.08, 0.22, aegisChroma));
             vec3 aegisCleanPanel = mix(sampledDiffuseColor.rgb, vec3(0.76, 0.80, 0.85), aegisPaintMask * 0.82);
             sampledDiffuseColor.rgb = mix(aegisCleanPanel, aegisCleanPanel * uAegisPaintTint, aegisPaintMask);
+            ${key === 'ego' ? `
+              float graphiteRoof = smoothstep(0.217, 0.232, vPaintHeight) * aegisPaintMask;
+              sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, vec3(0.055, 0.078, 0.115), graphiteRoof * 0.9);
+            ` : ''}
             diffuseColor *= sampledDiffuseColor;
             `,
           );

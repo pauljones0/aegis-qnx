@@ -1330,7 +1330,9 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         if (!curP || !prevP) continue;
         if (curP.state !== prevP.state || curP.prio !== prevP.prio) {
           const binName = `aegis-${key}`;
-          const isSporadicDrop = curP.prio !== prevP.prio;
+          const isSporadicDemote = curP.sched_policy === 'SPORADIC' && curP.prio < prevP.prio;
+          const isSporadicReplenish = curP.sched_policy === 'SPORADIC' && curP.prio > prevP.prio;
+          const isSporadicTransition = isSporadicDemote || isSporadicReplenish;
           const rec = serializeUtf8Record(
             `DCMD_PROC_TIDSTATUS ${binName} pid=${curP.pid} ${prevP.state}->${curP.state} prio=${prevP.prio}->${curP.prio} policy=${curP.sched_policy ?? 'FIFO'}`,
           );
@@ -1341,21 +1343,21 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
             tUs: baseUs + 190,
             arch: 'qnx',
             proto: 'SCHED',
-            severity: isSporadicDrop ? 'allow' : 'nominal',
+            severity: isSporadicDemote ? 'allow' : 'nominal',
             src: 'aegis-guardian',
             srcPid: guardianPid,
             srcUid: 0,
             srcPrio: 20,
             dst: `/proc/${curP.pid}/as`,
             dstPid: curP.pid,
-            op: isSporadicDrop ? `SCHED_SPORADIC (${prevP.prio}->${curP.prio}s)` : `DCMD_PROC_TIDSTATUS (${curP.state})`,
+            op: isSporadicTransition ? `SCHED_SPORADIC (${prevP.prio}->${curP.prio}s)` : `DCMD_PROC_TIDSTATUS (${curP.state})`,
             errCode: 'EOK',
             sigNum: curP.last_signal,
             abilityName: curP.sched_policy === 'SPORADIC' ? 'SCHED_SPORADIC (8ms/50ms)' : 'Fixed-Priority Scheduler',
             abilityMask: `p${curP.prio}${curP.sched_policy === 'SPORADIC' ? 's' : 'f'}`,
             len: rec.bytes.length,
-            info: isSporadicDrop
-              ? `${binName} (u${curP.uid ?? 200}) budget exhausted -> SCHED_SPORADIC prio ${prevP.prio} -> ${curP.prio} (${curP.secpol_type ?? 'aegis_ivi_t'})`
+            info: isSporadicTransition
+              ? `${binName} (u${curP.uid ?? 200}) ${isSporadicDemote ? 'budget exhausted -> demoted' : 'budget replenished -> restored'} prio ${prevP.prio} -> ${curP.prio} (${curP.secpol_type ?? 'aegis_ivi_t'})`
               : `${binName} (u${curP.uid ?? 100}, p${curP.prio}) transitioned ${prevP.state} -> ${curP.state}`,
             rawBytes: rec.bytes,
             abiLabel: 'DCMD_PROC_TIDSTATUS Audit',

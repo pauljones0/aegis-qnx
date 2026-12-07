@@ -22,6 +22,7 @@ export interface PolicyDiffRow {
 
 export interface PolicyOutcome {
   id: PolicyRuleId;
+  label: string;
   attack: string;
   secureResult: string;
   result: string;
@@ -58,13 +59,18 @@ export declare const POLICY_RULES: PolicyRule[];
 export function defaultPolicyState(): Record<PolicyRuleId, boolean>;
 export function evaluatePolicy(state?: Partial<Record<PolicyRuleId, boolean>>): PolicyEvaluation;
 
-export interface PolicySimulation {
+export interface PolicyLaneTelemetry {
   collided: boolean;
   stopMarginM: number;
+  stopSpeedMps: number;
   impactSpeedMps: number;
   peakSpeedMps: number;
   startSpeedMps: number;
   ticks: number;
+}
+
+export interface PolicySimulation extends PolicyLaneTelemetry {
+  mono: PolicyLaneTelemetry;
 }
 
 export interface PolicyActuation {

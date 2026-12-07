@@ -13,14 +13,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { encodePcapng } from '../shared/pcapngCodec.mjs';
+import { evaluatePolicy } from '../shared/policySandbox.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 const DOCS_DIR = path.join(ROOT, 'docs');
 const QA_DIR = path.join(ROOT, '.run', 'qa-screens');
-const CHROME_USER_DATA = '/tmp/aegis-chr-ui-e2e';
-const TMP_PCAPNG = '/tmp/aegis-e2e-roundtrip.pcapng';
+const CHAMPIONSHIP_SCREENS = path.join(ROOT, '.run', 'kaggle-screens');
+const CAPTURE_ONLY = process.argv.includes('--championship-screens');
+const CHROME_USER_DATA = path.join(ROOT, '.run', CAPTURE_ONLY ? 'chrome-championship' : 'chrome-ui-e2e');
+const TMP_PCAPNG = path.join(QA_DIR, CAPTURE_ONLY ? 'championship-roundtrip.pcapng' : 'ui-roundtrip.pcapng');
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -516,13 +519,13 @@ async function installDownloadHook(cdp) {
   );
 }
 
-async function openReady(cdp, url) {
+async function openReady(cdp, url, width = 1920, height = 1080) {
   await cdp.call('Page.bringToFront');
   await cdp.call('Page.navigate', { url: 'about:blank' });
   await delay(150);
   await cdp.call('Emulation.setDeviceMetricsOverride', {
-    width: 1920,
-    height: 1080,
+    width,
+    height,
     deviceScaleFactor: 1,
     mobile: false,
   });
@@ -564,6 +567,197 @@ async function setInputValue(cdp, selector, val) {
   );
 }
 
+async function assertTourDock(cdp, showHex = false) {
+  const clipped = await evalJs(cdp, `(() => {
+    const card = document.querySelector('.judge-tour-card').getBoundingClientRect();
+    const selectors = ['.split-stage', '.trace-wb-body'${showHex ? ", '.ws-hex-scroll'" : ''}];
+    return selectors.filter((selector) => {
+      const region = document.querySelector(selector)?.getBoundingClientRect();
+      return !region || (card.bottom > region.top + 1 && card.top < region.bottom - 1 &&
+        card.right > region.left + 1 && card.left < region.right - 1);
+    });
+  })()`);
+  assert(clipped.length === 0, `Judge Tour must sit outside the 3D stage and packet details: ${clipped}`);
+}
+
+async function assertPolicyLayout(cdp, motorOff, allOff = false) {
+  const actual = await evalJs(cdp, `(() => {
+    const content = (selector) => Array.from(document.querySelectorAll(selector), (el) => el.textContent.trim());
+    const main = document.querySelector('.secpol-sandbox');
+    const pane = main.getBoundingClientRect();
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.height > 0 && r.top >= pane.top - 1 && r.bottom <= Math.min(pane.bottom, innerHeight) + 1;
+    };
+    const required = ['.policy-rule', '.policy-actions button', '.policy-compare-table tr', '.policy-diff', '.policy-verdict', '.policy-axis-card', '.policy-outcome'];
+    const clipped = required.flatMap((selector) => Array.from(main.querySelectorAll(selector))
+      .filter((el) => !visible(el)).map((el) => ({ selector, text: el.textContent.trim().slice(0, 60), bottom: el.getBoundingClientRect().bottom })));
+    const voids = Array.from(main.querySelectorAll('.policy-col'), (col) => {
+      const cards = [...col.children];
+      return [pane.bottom - cards.at(-1).getBoundingClientRect().bottom,
+        ...cards.slice(1).map((card, i) => card.getBoundingClientRect().top - cards[i].getBoundingClientRect().bottom)];
+    }).flat();
+    const stage = document.querySelector('.split-stage');
+    const split = !!document.querySelector('.trace-workbench.layout-split') && stage?.getBoundingClientRect().height > 0;
+    const cards = Array.from(document.querySelectorAll('.policy-outcome'), (el) => el.getBoundingClientRect());
+    const aboveFold = cards.filter((r) => r.top >= pane.top && r.bottom <= Math.min(pane.bottom, innerHeight) + 1).length;
+    const diffGap = Array.from(document.querySelectorAll('.policy-diff-body'), (body) => {
+      const rows = body.querySelectorAll('.policy-diff-row');
+      return body.getBoundingClientRect().bottom - rows[rows.length - 1].getBoundingClientRect().bottom;
+    });
+    return { aboveFold, paneBottom: pane.bottom, cardBottoms: cards.map((r) => r.bottom), diffGap, clipped, voids, split,
+      scrollOverflow: main.scrollHeight - main.clientHeight, telemetryRows: main.querySelectorAll('.policy-compare-table tbody tr').length, labels: content('.policy-rule-label'), telemetry: content('.pct-mono').slice(0, 2) };
+  })()`);
+  const state = allOff
+    ? { deny_ivi_motor_write: false, deny_ivi_brake_write: false, shm_handle_pid_scope: false, sched_sporadic_budget: false, watchdog_35ms: false }
+    : { deny_ivi_motor_write: !motorOff };
+  const { mono } = evaluatePolicy(state).simulation;
+  const mph = (mps) => `${(mps * 2.23694).toFixed(0)} mph`;
+  assert(actual.labels[0] === 'Omit aegis/motor_write from aegis_ivi_t' &&
+    actual.labels[1] === 'Omit aegis/brake_write from aegis_ivi_t', `QNX allow-list switch labels: ${actual.labels}`);
+  assert(actual.telemetry[0] === `COLLISION · ${mono.stopMarginM.toFixed(2)} m` &&
+    actual.telemetry[1] === `${mph(mono.peakSpeedMps)} peak · ${mph(mono.impactSpeedMps)} impact`,
+    `Comparison shows live simulated Monolithic outcome: ${actual.telemetry}`);
+  assert(actual.aboveFold === 5, `All five attack outcomes above the fold, saw ${actual.aboveFold} (pane ends at ${actual.paneBottom}, cards end at ${actual.cardBottoms})`);
+  assert(actual.diffGap.every((gap) => gap <= 10), `Diff heights follow content: ${actual.diffGap}`);
+  if (allOff) {
+    assert(actual.split, 'All-weakened policy evidence must be captured in Split with 3D visible');
+    assert(actual.telemetryRows === 6 && actual.clipped.length === 0, `All policy evidence above the fold: ${JSON.stringify(actual)}`);
+    assert(actual.scrollOverflow === 0, `Policy sandbox scroll overflow: ${actual.scrollOverflow}px`);
+    assert(actual.voids.every((gap) => gap <= 120), `Policy column gaps: ${actual.voids}`);
+  }
+}
+
+async function assertForensicsSplitLayout(cdp) {
+  const layout = await evalJs(cdp, `(() => {
+    const grid = document.querySelector('.ws-copilot-grid');
+    const boundary = grid.getBoundingClientRect();
+    const fits = (el) => {
+      const r = el?.getBoundingClientRect();
+      return r && r.height > 0 && r.top >= boundary.top && r.bottom <= Math.min(boundary.bottom, innerHeight) + 1;
+    };
+    const discovery = grid.querySelector('.discovery-card');
+    return {
+      split: !!document.querySelector('.trace-workbench.layout-split') && document.querySelector('.split-stage').clientHeight > 0,
+      processCount: Number(discovery.querySelector('.discovery-stats b')?.textContent),
+      discoveryFits: fits(discovery) && fits(discovery.querySelector('#discovery-starvation')),
+      causalSteps: [...grid.querySelectorAll('.copilot-chain-item')].filter(fits).length,
+      verdict: grid.querySelector('.compliance-text')?.textContent || '',
+      sporadic: [...grid.querySelectorAll('.copilot-chain-item')]
+        .find((step) => step.textContent.includes('SCHED_SPORADIC'))?.textContent || '',
+      priorityDevice: [...discovery.querySelectorAll('.discovery-band')].some((band) => (band.title || band.textContent).includes('/dev/')),
+    };
+  })()`);
+  assert(layout.split && layout.discoveryFits && layout.causalSteps >= 6, `Forensics evidence above the fold in Split: ${JSON.stringify(layout)}`);
+  assert(layout.processCount === 34 && !layout.priorityDevice, `Fused topology excludes device nodes from processes and bands: ${JSON.stringify(layout)}`);
+  assert(layout.verdict.includes(', 7 SCHED_SPORADIC demotion(s), 7 SCHED_SPORADIC replenishment(s),'), layout.verdict);
+  assert(/demoted aegis-infotainment.*#2385, T7.*replenishment restored prio 2 -> 10 at #470, T5/.test(layout.sporadic), layout.sporadic);
+}
+
+async function captureChampionshipScreens(cdp, baseUrl) {
+  await fsp.mkdir(CHAMPIONSHIP_SCREENS, { recursive: true });
+  const capture = async (name) => {
+    await delay(350);
+    await screenshotPng(cdp, path.join(CHAMPIONSHIP_SCREENS, name));
+    cdp.assertClean(name);
+    console.log(`[capture] ${name}`);
+  };
+  const tab = (label) => evalJs(cdp, `Array.from(document.querySelectorAll('.wb-tab')).find((b) => b.textContent.includes(${JSON.stringify(label)}))?.click()`);
+  const assertXraySkyDock = async () => {
+    const dock = await evalJs(cdp, `(() => {
+      const stage = document.querySelector('.split-stage').getBoundingClientRect();
+      const mono = document.querySelector('.xray-monolith-box').getBoundingClientRect();
+      const qnx = document.querySelector('.xray-qnx-wrap').getBoundingClientRect();
+      const cards = [...document.querySelectorAll('.xray-sandbox-card')];
+      const rows = new Set(cards.map((card) => card.getBoundingClientRect().top));
+      return {
+        top: mono.top - stage.top,
+        height: Math.max(mono.height, qnx.height),
+        bottom: Math.max(mono.bottom, qnx.bottom),
+        dividerClear: mono.right < stage.width / 2 && qnx.left > stage.width / 2,
+        chips: cards.length,
+        rows: rows.size,
+      };
+    })()`);
+    assert(dock.top === 26 && dock.height <= 62 && dock.bottom < 205 && dock.dividerClear &&
+      dock.chips === 5 && dock.rows === 1, `X-Ray dock extends outside the sky strip: ${JSON.stringify(dock)}`);
+  };
+  const scenario = `${baseUrl}/?scenario=chaos_storm&tick=24&paused=1`;
+  await openReady(cdp, scenario);
+  await waitUntil(cdp, `(document.querySelector('.target-status-pill')?.textContent || '').includes('SHA-256')`, 'Verified chaos_storm preset');
+  await assertCockpitLayout(cdp, 'Dark capture', 13);
+  await capture('01-cockpit-1080p-dark.png');
+
+  await openReady(cdp, `${scenario}&theme=light`, 1280, 800);
+  await assertCockpitLayout(cdp, 'Light capture', 3);
+  const cliWidth = await evalJs(cdp, `document.querySelector('.ws-cli-form').getBoundingClientRect().width`);
+  assert(cliWidth > 400, `Expected a >400px Light-mode CLI, got ${cliWidth}px`);
+  await capture('02-cockpit-1280x800-light.png');
+
+  await openReady(cdp, `${scenario}&xray=1`);
+  await tab('Scheduler');
+  await waitUntil(cdp, `Boolean(document.querySelector('.ws-sched-svg'))`, 'Scheduler rendered');
+  const axes = await evalJs(cdp, `[...document.querySelectorAll('.ws-chart-frame')].map((chart) => ({
+    labels: [...chart.querySelectorAll('.ws-chart-xaxis span')].map((tick) => tick.textContent),
+    size: parseFloat(getComputedStyle(chart.querySelector('.ws-chart-xaxis')).fontSize),
+    gridlines: chart.querySelectorAll('.curve-time-gridline').length,
+  }))`);
+  assert(axes.length === 2, `Expected both EV charts, got ${axes.length}`);
+  for (const axis of axes) {
+    assert(axis.labels.join(' ') === 'T1 T15 T30 T45 T60 T75', `Incorrect chart ticks: ${axis.labels}`);
+    assert(axis.size >= 11 && axis.size <= 11.5 && axis.gridlines === axis.labels.length, JSON.stringify(axis));
+  }
+  await assertXraySkyDock();
+  await capture('03-scheduler-xray.png');
+
+  await openReady(cdp, scenario);
+  await evalJs(cdp, `document.querySelector('.judge-tour-trigger')?.click()`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.judge-tour-spotlight')) && document.querySelector('.judge-tour-step')?.textContent.trim() === '1/5'`, 'Judge Tour dock rendered');
+  await assertTourDock(cdp);
+  await assertXraySkyDock();
+  await capture('04-judge-tour.png');
+  await openReady(cdp, scenario);
+  await tab('Policy Sandbox');
+  await waitUntil(cdp, `document.querySelectorAll('[data-rule-id]').length === 5`, 'Policy Sandbox rendered');
+  await evalJs(cdp, `document.querySelectorAll('[data-rule-id]').forEach((rule) => rule.click())`);
+  await waitUntil(cdp, `document.querySelectorAll('[data-rule-id][aria-checked="false"]').length === 5`, 'All five protections disabled');
+  await assertPolicyLayout(cdp, true, true);
+  await capture('05-secpol-sandbox.png');
+
+  await evalJs(cdp, `Array.from(document.querySelectorAll('.ws-src-btn')).find((b) => b.textContent.includes('Fused'))?.click()`);
+  await tab('AI Forensics');
+  await waitUntil(cdp, `(document.querySelector('.ws-head-badge')?.textContent || '').includes('50,661')`, 'Fused evidence loaded');
+  await waitUntil(cdp, `Boolean(document.querySelector('.discovery-band.unrecorded')) && Boolean(document.querySelector('.discovery-generic-btn'))`, 'AI discloses fast-mode priorities and generic import');
+  await assertForensicsSplitLayout(cdp);
+  await capture('06-ai-forensics.png');
+
+  await openReady(cdp, `${scenario}&traceLayout=full&traceSource=fused`);
+  await tab('Target & Proof');
+  await waitUntil(cdp, `document.querySelector('.wb-tab[aria-selected="true"]')?.textContent.includes('Target & Proof') &&
+    document.querySelectorAll('.slog-line').length >= 8`, 'Target evidence and system logs rendered');
+  const proofAtTop = await evalJs(cdp, `document.querySelector('.ws-proof-grid').scrollTop === 0 &&
+    [...document.querySelectorAll('.slog-process')].some((name) =>
+      name.textContent === 'aegis_infotainment' && name.clientWidth >= 140 && name.scrollWidth <= name.clientWidth)`);
+  assert(proofAtTop, 'Target & Proof starts at the top with full infotainment process name');
+  const proofColumns = await evalJs(cdp, `[...document.querySelectorAll('.ws-proof-col')].map((column) => {
+    const card = column.lastElementChild;
+    const bottom = card.getBoundingClientRect().bottom;
+    return { bottom, voidPx: bottom - card.lastElementChild.getBoundingClientRect().bottom };
+  })`);
+  assert(proofColumns.length === 3 && proofColumns.every(({ bottom, voidPx }) =>
+    bottom >= 1060 && bottom <= 1070 && voidPx <= 40), `Target & Proof columns do not fit: ${JSON.stringify(proofColumns)}`);
+  await capture('07-target-proof.png');
+
+  await openReady(cdp, scenario.replace('tick=24', 'tick=22'));
+  await waitUntil(cdp, `document.querySelector('.telemetry-rail.right')?.textContent.includes('AEB 100%')`, 'Captured QNX AEB at 100%');
+  await evalJs(cdp, `document.querySelector('button[aria-label="Camera preset"]')?.click()`);
+  await evalJs(cdp, `[...document.querySelectorAll('.camera-menu-item')].find((item) => item.textContent.includes('Wheel & Brake Detail'))?.click()`);
+  await waitUntil(cdp, `document.querySelector('button[aria-label="Camera preset"]')?.textContent.includes('Wheel & Brake Detail')`, 'Wheel & Brake camera selected');
+  await evalJs(cdp, `document.querySelector('button[title^="Toggle Docked Wireshark"]')?.click()`);
+  await waitUntil(cdp, `!document.querySelector('.trace-workbench') && document.querySelector('.split-stage').clientHeight > 800`, 'Expanded live 3D view');
+  await capture('08-ev-studio-closeup.png');
+}
+
 async function runCockpitSuite(cdp, baseUrl, isStatic) {
   const tag = isStatic ? 'STATIC_DOCS' : 'LIVE_BRIDGE';
   console.log(`\n[ui-e2e] === Running Full Interactive Suite (${tag}) ===`);
@@ -572,8 +766,8 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   await openReady(cdp, `${baseUrl}/index.html`);
   await assertNoOverflow(cdp, `${tag} initial`);
 
-  // ---- SECTION 0: DECLUTTERED COCKPIT LAYOUT (>=12 rows @1080p, zero clipping @1080p & 1280x800, dark & light) ----
-  console.log(`[ui-e2e] [${tag}] 0. Cockpit ergonomics: >=12 dissector rows @1920x1080 split, zero clipped controls (dark+light, 1080p+800p)`);
+  // ---- SECTION 0: DECLUTTERED COCKPIT LAYOUT (>=13 rows @1080p, zero clipping @1080p & 1280x800, dark & light) ----
+  console.log(`[ui-e2e] [${tag}] 0. Cockpit ergonomics: >=13 dissector rows @1920x1080 split, zero clipped controls (dark+light, 1080p+800p)`);
   await setSelectValue(cdp, 'select.preset-select', 'chaos_storm');
   await waitUntil(cdp, `(document.querySelector('.target-status-pill')?.textContent || '').includes('SHA-256') && document.querySelectorAll('tr.ws-pkt-row').length >= 14`, 'chaos_storm loaded for layout gate');
   assert(await hasEl(cdp, '.ws-command-deck .ws-cli-input'), 'qnx> CLI lives inside the unified Command Deck');
@@ -582,10 +776,10 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   assert(!(await hasEl(cdp, '.trace-workbench > .ws-cli-bar')) && !(await hasEl(cdp, '.trace-workbench > .ws-injector-bar')), 'No stacked standalone CLI/injector strips');
   const deckH = await evalJs(cdp, `Math.round(document.querySelector('.ws-command-deck').getBoundingClientRect().height)`);
   assert(deckH <= 40, `Command Deck is a single compact strip at 1920px (h=${deckH})`);
-  const dark1080 = await assertCockpitLayout(cdp, `${tag} dark 1920x1080`, 12);
+  const dark1080 = await assertCockpitLayout(cdp, `${tag} dark 1920x1080`, 13);
   await evalJs(cdp, `document.querySelector('button[title*="Studio lighting"]')?.click()`);
   await delay(200);
-  await assertCockpitLayout(cdp, `${tag} light 1920x1080`, 12);
+  await assertCockpitLayout(cdp, `${tag} light 1920x1080`, 13);
   await setViewport(cdp, 1280, 800);
   await assertNoOverflow(cdp, `${tag} light 1280x800`);
   await assertCockpitLayout(cdp, `${tag} light 1280x800`, 3);
@@ -741,14 +935,14 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   assert((await evalJs(cdp, `document.querySelector('button[title*="evasive lane change"]')?.getAttribute('aria-pressed')`)) === 'true', 'Swerve ON');
   await cdpKey(cdp, 'r');
 
-  // Camera dropdown + all 4 presets + outside click + C hotkey + 3D orbit/dblclick
+  // Camera dropdown + all 5 presets + outside click + C hotkey + 3D orbit/dblclick
   const camBtnBox = await evalJs(
     cdp,
     `(() => { const r = document.querySelector('button[aria-label="Camera preset"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
   );
   await cdpClickPoint(cdp, camBtnBox.x, camBtnBox.y);
-  await waitUntil(cdp, `document.querySelectorAll('.camera-menu-item').length === 4`, '4 camera presets visible');
-  for (const idx of [1, 2, 3, 0]) {
+  await waitUntil(cdp, `document.querySelectorAll('.camera-menu-item').length === 5`, '5 camera presets visible');
+  for (const idx of [1, 2, 3, 4, 0]) {
     if (idx !== 1) await cdpClickPoint(cdp, camBtnBox.x, camBtnBox.y);
     await evalJs(cdp, `document.querySelectorAll('.camera-menu-item')[${idx}]?.click()`);
     await delay(80);
@@ -1231,7 +1425,7 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
     }))()`,
   );
   assert(schedLayout.labels.length === 6 && schedLayout.labels.includes('aegis-infotainment'), `Scheduler HTML gutter lists 6 ECU tracks (${schedLayout.labels})`);
-  assert(schedLayout.labelPx >= 10 && schedLayout.labelPx <= 13, `Scheduler labels crisp fixed-size text (${schedLayout.labelPx}px)`);
+  assert(schedLayout.labelPx >= 12 && schedLayout.labelPx <= 13, `Scheduler labels crisp fixed-size text (${schedLayout.labelPx}px)`);
   assert(schedLayout.charts.length === 2 && schedLayout.charts.every((c) => c.h >= 70 && c.bottom <= schedLayout.vh), `Velocity/AEB + Torque curves above the fold: ${JSON.stringify(schedLayout.charts)}`);
   assert(schedLayout.matrixBottom <= schedLayout.vh, 'Thread state matrix above the fold');
   assert(
@@ -1253,17 +1447,34 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   const evPt = await evalJs(cdp, `(() => { const r = document.querySelector('.chart-svg').getBoundingClientRect(); return { x: r.left + r.width * 0.7, y: r.top + r.height * 0.5 }; })()`);
   await cdpClickPoint(cdp, evPt.x, evPt.y);
 
+  await evalJs(cdp, `[...document.querySelectorAll('.wb-tab')].find((b) => b.textContent.includes('Packet Dissector'))?.click()`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.ws-filter-input'))`, 'Dissector filters scheduler transitions');
+  await setInputValue(cdp, '.ws-filter-input', 'op contains SCHED_SPORADIC');
+  await waitUntil(cdp, `[...document.querySelectorAll('tr.ws-pkt-row')].some((r) => r.textContent.includes('2->10'))`, 'Sporadic replenishment packet visible');
+  const sporadicSeverity = await evalJs(cdp, `[...document.querySelectorAll('tr.ws-pkt-row')].map((r) => ({
+    replenished: r.textContent.includes('2->10'), demoted: r.textContent.includes('10->2'),
+    nominal: r.classList.contains('sev-nominal'), allow: r.classList.contains('sev-allow'),
+  }))`);
+  assert(sporadicSeverity.filter((r) => r.replenished).every((r) => r.nominal && !r.allow), 'Sporadic replenishments are nominal');
+  assert(sporadicSeverity.some((r) => r.demoted && r.allow), 'Sporadic budget demotions keep their allow severity');
+  await setInputValue(cdp, '.ws-filter-input', '');
+
   // AI Forensics Copilot
   await evalJs(cdp, `Array.from(document.querySelectorAll('.ws-src-btn')).find((b) => b.textContent?.includes('Fused'))?.click()`);
   await waitUntil(cdp, `(document.querySelector('.ws-head-badge')?.textContent || '').includes('50,661')`, 'Fused trace loaded for Copilot', 20000);
   await evalJs(cdp, `Array.from(document.querySelectorAll('.wb-tab')).find((b) => b.textContent?.includes('AI Forensics'))?.click()`);
   await waitUntil(cdp, `document.querySelectorAll('.copilot-chain-item').length >= 5`, 'AI Forensics loaded');
   const sporadicStep = await evalJs(cdp, `Array.from(document.querySelectorAll('.copilot-chain-item')).map((e) => e.textContent).find((t) => t.includes('SCHED_SPORADIC')) || ''`);
-  assert(sporadicStep.includes('aegis-infotainment (UID 200, prio 10 -> 2, 8ms/50ms budget)'), `SCHED_SPORADIC causal step attributes the throttled IVI workload: ${sporadicStep.slice(0, 200)}`);
+  assert(/Budget Exhausted.*demoted aegis-infotainment.*prio 10 -> 2.*T7/.test(sporadicStep), `SCHED_SPORADIC causal step cites T7 IVI demotion: ${sporadicStep}`);
+  assert(/replenishment restored prio 2 -> 10.*T5/.test(sporadicStep), `SCHED_SPORADIC distinguishes T5 replenishment: ${sporadicStep}`);
+  await evalJs(cdp, `Array.from(document.querySelectorAll('.ws-src-btn')).find((b) => b.textContent?.includes('Raw .kev'))?.click()`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.discovery-band.unrecorded')) && (document.querySelector('.ws-head-badge')?.textContent || '').includes('118,415')`, 'Raw fast-mode capture shows unrecorded priorities');
+  assert((await evalJs(cdp, `document.querySelectorAll('.discovery-band:not(.unrecorded)').length`)) === 0, 'Raw fast-mode capture has no fake p10 band');
+  await evalJs(cdp, `Array.from(document.querySelectorAll('.ws-src-btn')).find((b) => b.textContent?.includes('Fused'))?.click()`);
+  await waitUntil(cdp, `(document.querySelector('.ws-head-badge')?.textContent || '').includes('50,661')`, 'Fused trace restored');
   assert(!/(enforced|armed)[^.]*on aegis-guardian/.test(sporadicStep), 'SCHED_SPORADIC never attributed to aegis-guardian');
   await waitUntil(cdp, `Boolean(document.querySelector('.discovery-card')) && document.querySelectorAll('.discovery-edge').length >= 3`, 'Zero-config Trace Auto-Discovery card rendered');
-  const discProcs = await evalJs(cdp, `Number((document.querySelector('.discovery-stats b')?.textContent || '0'))`);
-  assert(discProcs >= 10, `Discovery found >=10 processes in fused chaos_storm (${discProcs})`);
+  await assertForensicsSplitLayout(cdp);
   const discText = await evalJs(cdp, `document.querySelector('.discovery-card')?.textContent || ''`);
   assert(!/HIGH\s+aegis-brake|MEDIUM\s+aegis-brake/.test(discText), `AI Forensics must not show false starvation on aegis-brake: ${discText}`);
   const secpolPreText = await evalJs(cdp, `document.querySelector('.copilot-patch-pre')?.textContent || ''`);
@@ -1357,6 +1568,7 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   console.log(`[ui-e2e] [${tag}] 6. Policy Sandbox: toggle protections, live secpol/C11 diff, FFI verdict flip, Test in Live Sandbox`);
   await evalJs(cdp, `Array.from(document.querySelectorAll('.wb-tab')).find((b) => b.textContent?.includes('Policy Sandbox'))?.click()`);
   await waitUntil(cdp, `Boolean(document.querySelector('.secpol-sandbox')) && document.querySelectorAll('[data-rule-id]').length === 5`, 'Policy Sandbox with 5 protections');
+  await assertPolicyLayout(cdp, false);
   assert((await evalJs(cdp, `document.querySelector('.policy-verdict-label')?.textContent || ''`)).includes('4/4'), 'Shipped policy defends 4/4 FFI axes');
   assert((await evalJs(cdp, `document.querySelectorAll('.policy-diff-row.add, .policy-diff-row.del').length`)) === 0, 'Shipped policy shows an empty diff');
   await evalJs(cdp, `document.querySelector('[data-rule-id="deny_ivi_motor_write"]')?.click()`);
@@ -1367,6 +1579,7 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
      (document.querySelector('.policy-vehicle')?.textContent || '').includes('COLLISION')`,
     'Granting aegis/motor_write adds secpol line + flips FFI verdict to VIOLATED + COLLISION',
   );
+  await assertPolicyLayout(cdp, true);
   const motorFlip = await evalJs(cdp, `document.querySelector('.policy-outcome.sev-crit .policy-flip')?.textContent || ''`);
   assert(motorFlip.includes('EPERM') && motorFlip.includes('EOK'), `Predicted IPC outcome flips EPERM -> EOK (${motorFlip})`);
   await evalJs(cdp, `document.querySelector('[data-rule-id="watchdog_35ms"]')?.click()`);
@@ -1413,14 +1626,7 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   console.log(`[ui-e2e] [${tag}] 7. Judge Tour: 5 steps drive the live cockpit, Prev/Next/Exit + Escape`);
   await evalJs(cdp, `document.querySelector('.judge-tour-trigger')?.click()`);
   await waitUntil(cdp, `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '1/5' && Boolean(document.querySelector('.xray-overlay')) && Boolean(document.querySelector('.judge-tour-spotlight'))`, 'Tour step 1/5: architecture + X-Ray + spotlight');
-  const tourBox = await evalJs(
-    cdp,
-    `(() => { const r = document.querySelector('.judge-tour-card').getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, mid: innerWidth / 2 }; })()`,
-  );
-  assert(
-    tourBox.left >= tourBox.mid + 4 || tourBox.right <= tourBox.mid - 4,
-    `Judge Tour card must NEVER straddle the 3D split divider (mid=${tourBox.mid}): ${JSON.stringify(tourBox)}`,
-  );
+  await assertTourDock(cdp);
   assert((await evalJs(cdp, `document.querySelector('.judge-tour-prev')?.disabled`)) === true, 'Prev disabled on step 1');
   await evalJs(cdp, `document.querySelector('.judge-tour-next')?.click()`);
   await waitUntil(
@@ -1442,6 +1648,7 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
     15000,
   );
   assert(await hasEl(cdp, '.ws-field-row'), 'Step 3 shows decoded C11 struct fields');
+  await assertTourDock(cdp, true);
   await evalJs(cdp, `document.querySelector('.judge-tour-next')?.click()`);
   await waitUntil(cdp, `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '4/5' && Boolean(document.querySelector('.ws-sched-svg')) && document.querySelectorAll('.sched-respawn-dot').length >= 1`, 'Tour step 4/5: Scheduler + Guardian respawn markers');
   await evalJs(cdp, `document.querySelector('.judge-tour-next')?.click()`);
@@ -1467,6 +1674,18 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
     'Generic .kev auto-discovered sensor_hub -> nav_daemon topology, rogue_app burst & log_sink starvation',
     20000,
   );
+  const genericPrompts = await evalJs(cdp, `Array.from(document.querySelectorAll('.copilot-prompt-row button'), (b) => b.textContent.trim())`);
+  assert(genericPrompts.length === 5, `Expected five trace-derived prompts, got ${genericPrompts}`);
+  assert(!/aegis|uid[- ]200|stop safely/i.test(genericPrompts.join(' ')), `Generic prompts leaked scenario context: ${genericPrompts}`);
+  assert((await evalJs(cdp, `document.querySelector('.discovery-band:not(.unrecorded)')?.textContent || ''`)).includes('p24'), 'Wide-mode fixture displays a measured p24');
+  for (const [index, label] of genericPrompts.entries()) {
+    await evalJs(cdp, `document.querySelectorAll('.copilot-prompt-row button')[${index}]?.click()`);
+    await waitUntil(cdp, `document.querySelector('.copilot-ask-form input')?.value === ${JSON.stringify(label)} &&
+      document.querySelector('.copilot-answer-head')?.textContent.includes('offline-deterministic') &&
+      Boolean(document.querySelector('.copilot-cite-row .ws-pkt-cite'))`, `Offline generic answer with citations for ${label}`);
+    const answer = await evalJs(cdp, `document.querySelector('.copilot-answer-text')?.textContent || ''`);
+    assert(/#\d+/.test(answer) && !/aegis|uid[- ]200|stop safely/i.test(answer), `Generic answer evidence: ${answer}`);
+  }
   await evalJs(cdp, `document.activeElement?.blur()`);
   await cdpKey(cdp, 'r');
   await waitUntil(cdp, `(document.querySelector('.phase-pill')?.textContent || '').includes('CRUISING')`, 'Reset after generic trace');
@@ -1543,9 +1762,9 @@ async function main() {
   );
   await fsp.writeFile(TMP_PCAPNG, pcapBytes);
 
-  const livePort = 4183;
-  const staticPort = 4184;
-  const cdpPort = 9239;
+  const livePort = CAPTURE_ONLY ? 4283 : 4183;
+  const staticPort = CAPTURE_ONLY ? 4284 : 4184;
+  const cdpPort = CAPTURE_ONLY ? 9249 : 9239;
   const bridge = spawn(process.execPath, ['server/bridge.mjs', '--serve-dist', '--port', String(livePort)], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -1562,12 +1781,18 @@ async function main() {
     await cdp.call('Page.enable');
     await cdp.call('Runtime.enable');
     await cdp.call('Network.enable');
+    await cdp.call('Page.addScriptToEvaluateOnNewDocument', {
+      source: "addEventListener('webglcontextlost', () => console.error('WebGL context lost'), true);",
+    });
 
-    await runCockpitSuite(cdp, `http://127.0.0.1:${livePort}`, false);
-    await runCockpitSuite(cdp, `http://127.0.0.1:${staticPort}`, true);
-    await runCodelabSuite(cdp, `http://127.0.0.1:${staticPort}`);
-
-    console.log('\n[PASS] ALL UI & WIRESHARK EXHAUSTIVE E2E SUITES PASSED WITH 0 ERRORS!');
+    if (CAPTURE_ONLY) {
+      await captureChampionshipScreens(cdp, `http://127.0.0.1:${livePort}`);
+    } else {
+      await runCockpitSuite(cdp, `http://127.0.0.1:${livePort}`, false);
+      await runCockpitSuite(cdp, `http://127.0.0.1:${staticPort}`, true);
+      await runCodelabSuite(cdp, `http://127.0.0.1:${staticPort}`);
+      console.log('\n[PASS] ALL UI & WIRESHARK EXHAUSTIVE E2E SUITES PASSED WITH 0 ERRORS!');
+    }
   } finally {
     if (cdp) cdp.close();
     if (chr && !chr.killed) chr.kill('SIGTERM');

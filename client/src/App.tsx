@@ -49,7 +49,7 @@ const VALID_SCENARIOS: ScenarioId[] = [
   'rogue_motor',
   'chaos_storm',
 ];
-const CAMERA_ORDER: CameraPreset[] = ['chase', 'topdown', 'side', 'studio'];
+const CAMERA_ORDER: CameraPreset[] = ['chase', 'topdown', 'side', 'studio', 'wheel'];
 const TRACE_VIEWS: TraceViewId[] = ['packets', 'flow', 'sched', 'copilot', 'policy', 'proof'];
 const VALID_TRACE_SOURCES: TraceSourceKind[] = ['fused', 'live_ipc', 'raw_kev'];
 
@@ -797,7 +797,16 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Docked Split Cockpit Body */}
+      {tourStep !== null && (
+        <JudgeTour
+          step={tourStep}
+          onPrev={() => applyTourStep(Math.max(0, tourStep - 1))}
+          onNext={() => applyTourStep(Math.min(JUDGE_TOUR_STEPS.length - 1, tourStep + 1))}
+          onJump={applyTourStep}
+          onExit={exitTour}
+        />
+      )}
+
       <div className="cockpit-body" ref={cockpitRef}>
         <main className="split-stage" style={stageStyle}>
           <SplitFsdCanvas
@@ -938,16 +947,6 @@ export function App() {
           }}
         />
       </div>
-
-      {tourStep !== null && (
-        <JudgeTour
-          step={tourStep}
-          onPrev={() => applyTourStep(Math.max(0, tourStep - 1))}
-          onNext={() => applyTourStep(Math.min(JUDGE_TOUR_STEPS.length - 1, tourStep + 1))}
-          onJump={applyTourStep}
-          onExit={exitTour}
-        />
-      )}
     </div>
   );
 }

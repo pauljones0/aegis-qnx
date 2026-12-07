@@ -6,12 +6,21 @@
  */
 import { compileDisplayFilter } from './qnxFilterCore.mjs';
 
-const IVI_SPORADIC_LABEL = 'aegis-infotainment (UID 200, prio 10 -> 2, 8ms/50ms budget)';
+function sporadicTransition(op, info) {
+  if (op === 'AEGIS_SCHED_SPORADIC_ARMED') return { kind: 'armed' };
+  const match = op.match(/SCHED_SPORADIC\s*\(\s*(\d+)\s*->\s*(\d+)s?\s*\)/i) ??
+    info.match(/(?:budget exhausted|budget replenished)\s*->.*?prio\s*(\d+)\s*->\s*(\d+)/i);
+  if (!match) return null;
+  const from = Number(match[1]);
+  const to = Number(match[2]);
+  if (from === to) return null;
+  return { kind: from > to ? 'demote' : 'replenish', from, to };
+}
 
 /**
- * Resolve which workload a SCHED_SPORADIC event actually throttled.
+ * Resolve the workload observed in a SCHED_SPORADIC event.
  * Supervisors (e.g. a guardian sampling DCMD_PROC_TIDSTATUS, or a TraceEvent emitted on behalf of
- * another PID) report the transition but are never the throttled thread.
+ * another PID) report the event on behalf of the workload.
  * @param {Array<Record<string, any>>} sporadicPkts
  * @param {Array<Record<string, any>>} list
  */
@@ -40,10 +49,7 @@ function resolveSporadicTarget(sporadicPkts, list) {
     scored.find((s) => s.name && !/guardian/i.test(s.name)) ??
     scored[0];
   const name = pick.name && !/guardian/i.test(pick.name) ? pick.name : 'aegis-infotainment';
-  const label = /infotainment/i.test(name)
-    ? IVI_SPORADIC_LABEL
-    : `${name} (prio 10 -> 2, 8ms/50ms budget)`;
-  return { packet: pick.p, name, label, reporter: String(pick.p.src ?? '') };
+  return { packet: pick.p, name, reporter: String(pick.p.src ?? '') };
 }
 
 function makeSnippet(pkt) {
@@ -64,6 +70,59 @@ function sanitizeSecpolType(name) {
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
   return `${clean || 'workload'}_t`;
+}
+
+function processSelector(field, name) {
+  if (!name.includes('"')) return `${field} == "${name}"`;
+  if (!name.includes("'")) return `${field} == '${name}'`;
+  return null;
+}
+
+function genericQuickPrompts(discovery, chain, offenderName, patch, offenderPacket) {
+  const prompts = [];
+  const add = (label, evidence, filter, detail = evidence?.detail) => {
+    if (!evidence) return;
+    prompts.push({ label, filter: filter || `no == ${evidence.packetNo}`, packetNo: evidence.packetNo, detail });
+  };
+  const byAxis = (axis) => chain.find((step) => step.axis === axis);
+  const edge = discovery.hotEdges[0];
+  if (edge) {
+    const endpoints = ['src', 'dst'].map((field) =>
+      [edge.src, edge.dst].map((name) => processSelector(field, name)));
+    const [[aSrc, bSrc], [aDst, bDst]] = endpoints;
+    const filter = endpoints.flat().every(Boolean) && `(${aSrc} && ${bDst}) || (${bSrc} && ${aDst})`;
+    add(`Inspect IPC ${edge.src} → ${edge.dst}`, byAxis('IPC Topology'), filter);
+  } else {
+    const process = discovery.processes[0];
+    const evidence = byAxis('Nominal') ?? chain[0];
+    add(process ? `Review activity for ${process.name}` : 'Review captured events', evidence,
+      process && processSelector('src', process.name));
+  }
+  const signals = byAxis('Fault & Signals');
+  const burst = discovery.signalBursts.slice().sort((a, b) => b.count - a.count)[0];
+  if (signals && burst) {
+    const targets = burst.targets.map((name) => processSelector('dst', name));
+    const filter = targets.every(Boolean) && `no == ${signals.packetNo} || (proto == SIGNAL && (${targets.join(' || ')}))`;
+    add(`Explain signal burst on ${burst.targets[0]}`, signals, filter);
+  }
+  const error = byAxis('Privilege') ?? byAxis('IPC Errors');
+  if (error) add(`Review ${error.errCode} errors`, error, `err == ${error.errCode}`);
+  const starvation = discovery.starvation[0];
+  if (starvation) {
+    const step = byAxis('Temporal');
+    const proc = processSelector('src', starvation.name);
+    const ready = starvation.readyPacketNo;
+    const running = starvation.runningPacketNo;
+    add(`Assess ${starvation.name} run-queue starvation`, step ?? { packetNo: ready },
+      Number.isInteger(ready) && Number.isInteger(running) ? `no == ${ready} || no == ${running}` : proc && `proto == SCHED && ${proc}`,
+      step?.detail ?? `${starvation.name} had ${starvation.samples} sampled READY wait(s), with a maximum of ${(starvation.maxReadyWaitUs / 1000).toFixed(1)} ms (${starvation.risk} risk).`);
+  }
+  const policySource = processSelector('src', offenderName);
+  const policyDst = processSelector('dst', offenderName);
+  add(`Generate allow-list for ${offenderName}`, offenderPacket ? { packetNo: offenderPacket.no } : chain[0],
+    policySource && policyDst && `${policySource} || ${policyDst}`,
+    `Draft allow-list for ${offenderName}. Review it against the cited activity before applying it.\n\n${patch.snippet}`);
+  return prompts;
 }
 
 function buildGenericTraceReport(list, discovery, meta = {}) {
@@ -127,19 +186,15 @@ function buildGenericTraceReport(list, discovery, meta = {}) {
   if (starvedList.length > 0) {
     const worst = starvedList[0];
     const p0 =
-      list.find((p) => p.src === worst.name && p.proto === 'SCHED' && /THREAD:TH(READY|RUNNING)/.test(String(p.op ?? ''))) ??
+      list.find((p) => p.no === worst.readyPacketNo) ??
       list.find((p) => p.src === worst.name) ??
       list[0];
     if (p0) {
-      const contenders = discovery.processes
-        .filter((pr) => pr.name !== worst.name && pr.prioMax !== null)
-        .slice(0, 3)
-        .map((pr) => `${pr.name}(p${pr.prioMax})`);
       causalChain.push({
         ...makeSnippet(p0),
         axis: 'Temporal',
         title: `Run-Queue Starvation Risk on ${worst.name} (${worst.risk} · max ${(worst.maxReadyWaitUs / 1000).toFixed(1)} ms READY)`,
-        detail: `${worst.name} waited up to ${(worst.maxReadyWaitUs / 1000).toFixed(1)} ms (p95 ${(worst.p95ReadyWaitUs / 1000).toFixed(1)} ms across ${worst.samples} samples) in THREADY before THRUNNING while higher-priority or CPU-bound peers (${contenders.join(', ') || 'peer threads'}) held the CPU.`,
+        detail: `${worst.name} waited up to ${(worst.maxReadyWaitUs / 1000).toFixed(1)} ms (p95 ${(worst.p95ReadyWaitUs / 1000).toFixed(1)} ms across ${worst.samples} samples) in THREADY before THRUNNING (#${worst.readyPacketNo} → #${worst.runningPacketNo}).`,
       });
     }
   }
@@ -175,10 +230,13 @@ function buildGenericTraceReport(list, discovery, meta = {}) {
     causalChain.sort((a, b) => (a.tick - b.tick) || (a.packetNo - b.packetNo));
   }
 
-  const bandSummary =
-    discovery.priorityBands.length > 0
-      ? discovery.priorityBands.map((b) => `p${b.prio}(×${b.processes.length})`).join(', ')
-      : 'unrecorded';
+  const bandSummary = [
+    ...discovery.priorityBands.map((b) => `p${b.prio} ×${b.processes.length}`),
+    ...(discovery.fastModePriorityCount ? [`unrecorded (fast-mode) ×${discovery.fastModePriorityCount}`] : []),
+    ...(discovery.unrecordedPriorityCount > discovery.fastModePriorityCount
+      ? [`unrecorded ×${discovery.unrecordedPriorityCount - discovery.fastModePriorityCount}`]
+      : []),
+  ].join(', ');
   const worstStarv = starvedList[0] ?? null;
 
   const ffiAxes = [
@@ -222,9 +280,9 @@ function buildGenericTraceReport(list, discovery, meta = {}) {
     epermPkts[0]?.src ??
     discovery.processes[0]?.name ??
     'workload';
-  const offenderRec = discovery.processes.find((pr) => pr.name === offenderName) ?? discovery.processes[0];
+  const offenderRec = discovery.processes.find((pr) => pr.name === offenderName);
   const offenderType = sanitizeSecpolType(offenderName);
-  const offenderPrio = offenderRec?.prioMax ?? 10;
+  const offenderPrio = offenderRec?.prioMax ?? null;
   const lowPrio = Math.max(1, Math.min(offenderPrio - 1, Math.max(2, Math.floor(offenderPrio / 3))));
   const peerTypes = discovery.hotEdges
     .filter((e) => e.src === offenderName || e.dst === offenderName)
@@ -232,6 +290,7 @@ function buildGenericTraceReport(list, discovery, meta = {}) {
     .filter((t, idx, arr) => arr.indexOf(t) === idx && t !== offenderType);
   const channelLine =
     peerTypes.length > 0 ? `\n    channel_connect:${peerTypes.join(',')}` : '';
+  const priorityLine = offenderPrio > 0 ? `\n    priority:1-${offenderPrio}` : '';
 
   const topEdge = discovery.hotEdges[0];
   const producerName = topEdge?.src ?? discovery.processes[0]?.name ?? 'producer';
@@ -243,14 +302,14 @@ function buildGenericTraceReport(list, discovery, meta = {}) {
       id: 'secpol-generic',
       title: `secpol — Confine ${offenderName} (${offenderType}) with QNX Allow-List Abilities`,
       language: 'secpol',
-      snippet: `type ${offenderType};\nallow ${offenderType} self:ability {\n    nonroot\n    prot_exec\n    map_fixed\n    priority:1-${offenderPrio}${channelLine}\n};`,
+      snippet: `type ${offenderType};\nallow ${offenderType} self:ability {\n    nonroot\n    prot_exec\n    map_fixed${priorityLine}${channelLine}\n};`,
     },
-    {
+    ...(offenderPrio > 1 ? [{
       id: 'c11-sporadic-generic',
       title: `C11 Scheduler — Bound ${offenderName} CPU Bursts with SCHED_SPORADIC (${offenderPrio} -> ${lowPrio})`,
       language: 'c',
       snippet: `/* Confine ${offenderName} CPU budget to prevent starving lower-priority threads${worstStarv ? ` (e.g. ${worstStarv.name})` : ''} */\nstruct sched_param sp = { .sched_priority = ${offenderPrio}, .sched_ss_low_priority = ${lowPrio},\n  .sched_ss_max_repl = 4, .sched_ss_repl_period = {0, 50000000L}, .sched_ss_init_budget = {0, 8000000L} };\nsched_setscheduler(0, SCHED_SPORADIC, &sp);`,
-    },
+    }] : []),
     {
       id: 'c11-shm-generic',
       title: `C11 SHM — Scope Zero-Copy Handle (${producerName} -> ${consumerName}) by Target PID`,
@@ -282,6 +341,9 @@ function buildGenericTraceReport(list, discovery, meta = {}) {
     schemaVersion: '1.0.0',
     confidence: 'deterministic',
     isGenericTrace: true,
+    discovery,
+    quickPrompts: genericQuickPrompts(discovery, causalChain, offenderName, remediationPatches[0],
+      epermPkts.find((p) => p.src === offenderName) ?? list.find((p) => p.src === offenderName || p.dst === offenderName)),
     sourceLabel: cleanLabel,
     verdict,
     counts: {
@@ -310,7 +372,7 @@ function buildGenericTraceReport(list, discovery, meta = {}) {
  */
 export function analyzeQnxTrace(packets, meta = {}) {
   const list = Array.isArray(packets) ? packets : [];
-  const discovery = discoverTraceTopology(list);
+  const discovery = discoverTraceTopology(list, { maxProcesses: Infinity });
   if (discovery.isGenericTrace) {
     return buildGenericTraceReport(list, discovery, meta);
   }
@@ -318,7 +380,7 @@ export function analyzeQnxTrace(packets, meta = {}) {
   const shmDenyPkts = [];
   const signalPkts = [];
   const respawnPkts = [];
-  const sporadicPkts = [];
+  const sporadic = { demote: [], replenish: [], armed: [] };
   const watchdogPkts = [];
   const torqueCutPkts = [];
   const monoCritPkts = [];
@@ -358,14 +420,8 @@ export function analyzeQnxTrace(packets, meta = {}) {
     ) {
       respawnPkts.push(p);
     }
-    if (
-      !opUpper.startsWith('THREAD_NAME') &&
-      (opUpper.includes('SPORADIC') ||
-        infoStr.includes('sporadic') ||
-        (srcLower.includes('infotainment') && Number(p.srcPrio ?? 0) === 2))
-    ) {
-      sporadicPkts.push(p);
-    }
+    const transition = sporadicTransition(opUpper, infoStr);
+    if (transition) sporadic[transition.kind].push(p);
     if (
       (srcLower.includes('infotainment') || dstLower.includes('infotainment')) &&
       (p.proto === 'SCHED' || p.proto === 'KER_CALL' || p.proto === 'COMM')
@@ -439,23 +495,35 @@ export function analyzeQnxTrace(packets, meta = {}) {
     (isCpuFloodScenario && iviSchedPkts.length >= 10) ||
     (list.length < 200000 && hasActiveContainment && iviSchedPkts.length >= 500);
 
-  const sporadicTarget = sporadicPkts.length > 0 ? resolveSporadicTarget(sporadicPkts, list) : null;
-  if (sporadicPkts.length > 0 && (hasActiveContainment || isCpuFloodScenario)) {
-    const target = sporadicTarget ?? resolveSporadicTarget(sporadicPkts, list);
-    const p0 = target.packet;
-    const armedBySupervisor = target.reporter && target.reporter !== target.name;
-    causalChain.push({
-      ...makeSnippet(p0),
+  const observedSporadic = sporadic.demote.concat(sporadic.replenish);
+  const sporadicPkts = observedSporadic.concat(sporadic.armed);
+  const preferred = [sporadic.demote, sporadic.replenish, sporadic.armed].find((events) => events.length > 0);
+  const sporadicTarget = preferred ? resolveSporadicTarget(preferred, list) : null;
+  let sporadicStep = null;
+  if (sporadicTarget) {
+    const { packet, name, reporter } = sporadicTarget;
+    const transition = sporadicTransition(String(packet.op ?? '').toUpperCase(), String(packet.info ?? ''));
+    const priority = transition.kind === 'armed' ? 'configured priorities 10 / 2' : `prio ${transition.from} -> ${transition.to}`;
+    const workloadConfig = name === 'aegis-infotainment' ? 'UID 200, 8ms/50ms budget, ' : '';
+    const restoration = transition.kind === 'demote' && sporadic.replenish.length
+      ? resolveSporadicTarget(sporadic.replenish, list)
+      : null;
+    const replenishment = restoration?.name === name ? restoration.packet : null;
+    const restored = replenishment && sporadicTransition(String(replenishment.op ?? '').toUpperCase(), String(replenishment.info ?? ''));
+    const companion = restored ? ` Budget replenishment restored prio ${restored.from} -> ${restored.to} at #${replenishment.no}, T${replenishment.tick}.` : '';
+    const event = {
+      demote: ['Budget Exhausted', `Budget exhaustion demoted ${name} to its low priority`],
+      replenish: ['Budget Replenished', `Budget replenishment restored ${name} to its high priority`],
+      armed: ['Budget Armed', `The trace records scheduler configuration for ${name}`],
+    }[transition.kind];
+    const supervision = reporter && reporter !== name ? ` ${reporter} reported the event for this workload.` : '';
+    sporadicStep = {
+      ...makeSnippet(packet),
       axis: 'Temporal',
-      title: `SCHED_SPORADIC Throttled ${target.name} CPU Flood (prio 10 -> 2)`,
-      detail:
-        `Throttled workload: ${target.label}. QNX 8.0 sporadic-server replenishment demoted the untrusted ` +
-        `workload to its low priority once the 8ms/50ms budget was exhausted (#${p0.no}, T${p0.tick}) while fixed-priority ` +
-        `ECUs (18f/17f/16f/14f) held deterministic execution.` +
-        (armedBySupervisor
-          ? ` ${target.reporter} only reported/supervised the transition (DCMD_PROC_TIDSTATUS audit); it is not the throttled thread.`
-          : ''),
-    });
+      title: `SCHED_SPORADIC ${event[0]} · ${name} (${priority})`,
+      detail: `${event[1]} (${workloadConfig}${priority}) at #${packet.no}, T${packet.tick}.${companion}${supervision}`,
+    };
+    causalChain.push(sporadicStep);
   } else if (hasTemporalBurst && iviSchedPkts.length > 0) {
     const p0 = iviSchedPkts[0];
     causalChain.push({
@@ -524,9 +592,9 @@ export function analyzeQnxTrace(packets, meta = {}) {
     },
     {
       axis: 'Temporal (Scheduler)',
-      status: sporadicPkts.length > 0 ? 'SCHED_SPORADIC 10->2' : temporalActive ? 'PREEMPTED 18f..14f' : 'FIXED 18f..14f',
+      status: sporadic.demote.length ? 'BUDGET EXHAUSTED' : sporadic.replenish.length ? 'BUDGET REPLENISHED' : sporadic.armed.length ? 'SPORADIC ARMED' : temporalActive ? 'PREEMPTED 18f..14f' : 'FIXED 18f..14f',
       tone: temporalActive ? 'allow' : 'nominal',
-      evidence: 'Fixed priorities 18>17>16>14 + SCHED_SPORADIC (10->2, 8ms/50ms) on UID-200 IVI',
+      evidence: sporadicStep?.detail ?? 'Configured fixed priorities 18>17>16>14 and SCHED_SPORADIC on UID-200 IVI',
     },
     {
       axis: 'Privilege (Abilities & secpol)',
@@ -584,7 +652,7 @@ export function analyzeQnxTrace(packets, meta = {}) {
     signalPkts.length +
     watchdogPkts.length +
     respawnPkts.length +
-    (sporadicPkts.length > 0 && (hasActiveContainment || isCpuFloodScenario) ? sporadicPkts.length : 0) +
+    (hasActiveContainment || isCpuFloodScenario ? observedSporadic.length : 0) +
     (hasTemporalBurst ? 1 : 0) +
     (torqueCutPkts.length > 0 && hasActiveContainment ? 1 : 0);
 
@@ -592,9 +660,10 @@ export function analyzeQnxTrace(packets, meta = {}) {
   if (epermPkts.length > 0) verdictParts.push(`blocked ${epermPkts.length} EPERM write spoof(s)`);
   if (shmDenyPkts.length > 0) verdictParts.push(`rejected ${shmDenyPkts.length} SHM hijack(s) (ESRCH)`);
   if (signalPkts.length > 0) verdictParts.push(`isolated ${signalPkts.length} critical signal(s)`);
-  if (sporadicPkts.length > 0) {
-    verdictParts.push(`enforced ${sporadicPkts.length} SCHED_SPORADIC replenishment event(s) on ${sporadicTarget?.name ?? 'the untrusted workload'}`);
-  } else if (hasTemporalBurst) {
+  if (sporadic.demote.length) verdictParts.push(`${sporadic.demote.length} SCHED_SPORADIC demotion(s)`);
+  if (sporadic.replenish.length) verdictParts.push(`${sporadic.replenish.length} SCHED_SPORADIC replenishment(s)`);
+  if (sporadic.armed.length && !observedSporadic.length) verdictParts.push(`SCHED_SPORADIC armed for ${sporadicTarget.name}`);
+  if (!observedSporadic.length && hasTemporalBurst) {
     verdictParts.push(`preempted ${iviSchedPkts.length.toLocaleString()} infotainment burst event(s) via 18f>17f>16f>14f + SCHED_SPORADIC`);
   }
   if (watchdogPkts.length + respawnPkts.length > 0) {
@@ -613,6 +682,7 @@ export function analyzeQnxTrace(packets, meta = {}) {
     schemaVersion: '1.0.0',
     confidence: 'deterministic',
     isGenericTrace: false,
+    discovery,
     sourceLabel: meta.sourceLabel ?? meta.scenario ?? 'trace',
     verdict,
     counts,
@@ -622,13 +692,75 @@ export function analyzeQnxTrace(packets, meta = {}) {
   };
 }
 
+function genericQueryFilter(query, report) {
+  const lower = query.toLowerCase();
+  const terms = new Set(lower.match(/[a-z0-9_]+/g) ?? []);
+  const has = (...words) => words.some((word) => terms.has(word));
+  const names = new Set([
+    ...report.discovery.processes.map((process) => process.name),
+    ...report.discovery.hotEdges.flatMap(({ src, dst }) => [src, dst]),
+  ]);
+  const endpoints = [...names].filter((name) => {
+    const escaped = name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[^a-z0-9_./:-])${escaped}(?![a-z0-9_-]|[./:][a-z0-9_])`).test(lower);
+  }).map((name) => ({ name, src: processSelector('src', name), dst: processSelector('dst', name) }))
+    .filter(({ src, dst }) => src && dst);
+
+  const clauses = [];
+  const reasons = [];
+  if (endpoints.length === 2) {
+    const [a, b] = endpoints;
+    clauses.push(`((${a.src} && ${b.dst}) || (${b.src} && ${a.dst}))`);
+    reasons.push(`IPC between ${a.name} and ${b.name}`);
+  } else if (endpoints.length) {
+    clauses.push(`(${endpoints.map(({ src, dst }) => `${src} || ${dst}`).join(' || ')})`);
+    reasons.push(endpoints.map(({ name }) => name).join(', '));
+  }
+
+  const events = [];
+  const errnos = ['EPERM', 'ESRCH', 'ENOENT', 'EACCES', 'EINVAL'];
+  for (const code of errnos) {
+    if (has(code.toLowerCase())) events.push(`err == ${code}`);
+  }
+  for (const [signal, number] of Object.entries({ SIGKILL: 9, SIGSEGV: 11, SIGTERM: 15 })) {
+    if (has(signal.toLowerCase())) events.push(`(err == ${signal} || (proto == SIGNAL && sig == ${number}))`);
+  }
+  if (!events.length) {
+    if (has('secpol', 'security', 'policy', 'ability', 'abilities', 'denied', 'denial', 'denials')) {
+      events.push('proto == SEC', 'proto == ABILITY', 'err == EPERM', 'err == EACCES');
+      reasons.push('security policy and access denials');
+    } else if (has('error', 'errors', 'errno')) {
+      events.push(...errnos.map((code) => `err == ${code}`));
+      reasons.push('kernel errors');
+    } else if (has('signal', 'signals', 'burst', 'bursts')) {
+      events.push('proto == SIGNAL');
+      reasons.push('signals');
+    } else if (has('starvation', 'starved', 'starve') || /\brun[- ]queue\b/i.test(query)) {
+      if (endpoints.length === 2) {
+        reasons.push('run-queue waits are measured per thread');
+      } else {
+        events.push('op == THREAD:THREADY', 'op == THREAD:THRUNNING');
+        reasons.push('run-queue READY and RUNNING events');
+      }
+    } else if (has('scheduler', 'scheduling', 'sched', 'priority', 'priorities', 'sporadic')) {
+      events.push('proto == SCHED');
+      reasons.push('scheduler events');
+    }
+  } else {
+    reasons.push('requested errno and signal codes');
+  }
+  if (events.length) clauses.push(`(${events.join(' || ')})`);
+
+  return clauses.length ? { filter: clauses.join(' && '), explanation: reasons.join(' · ') } : null;
+}
+
 /**
  * Deterministically translate a plain-English forensics query into a validated Wireshark display filter.
  * Guarantees the emitted filter passes `compileDisplayFilter(filter).valid === true`.
  * @param {string} query
  * @param {Array<Record<string, any>>} [packets]
  */
-export function compileNaturalLanguageToFilter(query, packets = []) {
+export function compileNaturalLanguageToFilter(query, packets = [], report) {
   const q = String(query ?? '').trim();
   if (!q) {
     return {
@@ -636,6 +768,27 @@ export function compileNaturalLanguageToFilter(query, packets = []) {
       valid: true,
       explanation: 'Showing all packets in trace.',
       matchedCount: packets.length,
+    };
+  }
+
+  if (!report && packets.length) {
+    const discovery = discoverTraceTopology(packets, { maxProcesses: Infinity });
+    if (discovery.isGenericTrace) report = buildGenericTraceReport(packets, discovery, {});
+  }
+  if (report?.isGenericTrace) {
+    const prompt = report.quickPrompts.find((item) => item.label.toLowerCase() === q.toLowerCase());
+    const displayFilter = compileDisplayFilter(q);
+    const explicitFilter = displayFilter.valid && /[=!<>~&|()]|\b(?:contains|matches)\b/i.test(q);
+    const translated = !prompt && !explicitFilter ? genericQueryFilter(q, report) : null;
+    const keyword = q.replace(/[^a-z0-9_./ -]+/gi, '').trim();
+    const textFilter = keyword ? `info contains "${keyword}"` : 'no < 0';
+    const filter = prompt?.filter ?? translated?.filter ?? (displayFilter.valid ? q : textFilter);
+    const compiled = compileDisplayFilter(filter);
+    return {
+      filter,
+      explanation: translated?.explanation || 'Filter for the selected trace evidence.',
+      valid: compiled.valid,
+      matchedCount: packets.filter(compiled.predicate).length,
     };
   }
 
@@ -794,7 +947,7 @@ export function compileNaturalLanguageToFilter(query, packets = []) {
  */
 export function answerDeterministicQuestion(question, packets, meta = {}) {
   const report = analyzeQnxTrace(packets, meta);
-  const nl = compileNaturalLanguageToFilter(question, packets);
+  const nl = compileNaturalLanguageToFilter(question, packets, report);
   const compiled = compileDisplayFilter(nl.filter);
   const matching = (packets || []).filter(compiled.predicate);
   const cited = matching.slice(0, 6).map(makeSnippet);
@@ -803,7 +956,14 @@ export function answerDeterministicQuestion(question, packets, meta = {}) {
   let answer = report.verdict;
   let finalCited = cited;
   if (report.isGenericTrace) {
-    answer = `${report.verdict} Matched ${matching.length} related packet(s) (${finalCited.map((c) => c.citation).join(', ') || 'none'}).`;
+    const prompt = report.quickPrompts.find((item) => item.label.toLowerCase() === lower.trim());
+    const evidence = prompt && packets.find((p) => p.no === prompt.packetNo);
+    if (evidence) finalCited = [makeSnippet(evidence), ...cited.filter((c) => c.packetNo !== evidence.no)].slice(0, 6);
+    const packetRefs = finalCited.map((c) => c.citation).join(', ');
+    const summary = prompt?.detail ?? (nl.filter
+      ? `${matching.length.toLocaleString()} matching packet(s). ${nl.explanation}`
+      : report.verdict);
+    answer = `${summary}${packetRefs ? `\n\nEvidence ${packetRefs}.` : ''}`;
   } else if (lower.includes('shm') || lower.includes('hijack')) {
     const denyOnly = matching.filter((p) => String(p.errCode ?? '').toUpperCase() === 'ESRCH' || String(p.op ?? '').toUpperCase().includes('SHM_HIJACK') || String(p.op ?? '').toUpperCase().includes('SHM_OPEN_HANDLE_DENY'));
     if (denyOnly.length > 0) finalCited = denyOnly.slice(0, 6).map(makeSnippet);
@@ -811,9 +971,9 @@ export function answerDeterministicQuestion(question, packets, meta = {}) {
       ? `SHM isolation verified: aegis-lidar used shm_create_handle() scoped exclusively to aegis-planner's PID, so UID-200 infotainment's shm_open_handle() attempt failed with kernel errno ESRCH (first at ${finalCited[0]?.citation ?? '#1'}).`
       : 'No SHM hijack attempts appear in this capture; run chaos_storm or rogue_motor to observe UID-200 ESRCH denial.';
   } else if (lower.includes('sporadic') || lower.includes('cpu') || lower.includes('flood')) {
-    answer = report.counts.sporadic > 0
-      ? `QNX 8.0 SCHED_SPORADIC replenishment (8ms/50ms budget) demoted aegis-infotainment (uid=200) from priority 10 down to 2 while fixed-priority ECUs (brake 18f, motor 17f, lidar 16f, planner 14f) ran uninterrupted.`
-      : 'Fixed priorities (18 > 17 > 16 > 14) + SCHED_SPORADIC (10->2) govern CPU access.';
+    const step = report.causalChain.find((event) => event.axis === 'Temporal');
+    answer = step ? `${step.title}. ${step.detail}` : 'The capture has no explicit SCHED_SPORADIC budget transitions.';
+    if (step) finalCited = [step, ...cited.filter((packet) => packet.packetNo !== step.packetNo)].slice(0, 6);
   } else if (lower.includes('why') && (lower.includes('safe') || lower.includes('stop'))) {
     answer = `${report.verdict} Matched ${matching.length} related packet(s) (${finalCited.map((c) => c.citation).join(', ') || 'none'}).`;
   }
@@ -824,7 +984,7 @@ export function answerDeterministicQuestion(question, packets, meta = {}) {
     suggestedFilter: nl.filter,
     filterExplanation: nl.explanation,
     matchedCount: matching.length,
-    citedPackets: finalCited.length > 0 ? finalCited : report.causalChain.slice(0, 4).map((c) => ({
+    citedPackets: finalCited.length > 0 || report.isGenericTrace ? finalCited : report.causalChain.slice(0, 4).map((c) => ({
       packetNo: c.packetNo,
       citation: c.citation,
       tick: c.tick,
@@ -848,7 +1008,7 @@ export async function askByokCopilot({ endpoint, apiKey, model, question, packet
 
   const targetUrl = (endpoint && endpoint.trim()) || 'https://api.openai.com/v1/chat/completions';
   const sysPrompt =
-    'You are the AegisQNX QNX 8.0 Microkernel Forensics Assistant. Answer concisely citing exact #packet numbers from the supplied deterministic summary. NEVER compare QNX against Linux or another OS, and NEVER publish raw OS performance benchmarks (QNX License Section 4.6(i)).';
+    'You are the QNX 8.0 Microkernel Forensics Assistant. Answer concisely citing exact #packet numbers from the supplied deterministic summary. NEVER compare QNX against Linux or another OS, and NEVER publish raw OS performance benchmarks (QNX License Section 4.6(i)).';
 
   const summaryPayload = {
     verdict: baseline.report.verdict,
@@ -897,6 +1057,7 @@ export async function askByokCopilot({ endpoint, apiKey, model, question, packet
 }
 
 const PSEUDO_NODES = new Set(['', 'kernel', 'irq', 'procnto-8.0']);
+const isProcessNode = (name) => !PSEUDO_NODES.has(name) && !name.startsWith('/');
 const IPC_PROTOS = new Set(['COMM', 'RESMGR', 'PULSE', 'SIGNAL', 'ABILITY', 'SEC']);
 
 function percentile(sortedVals, q) {
@@ -920,7 +1081,9 @@ export function discoverTraceTopology(packets, opts = {}) {
   const maxProcesses = opts.maxProcesses ?? 12;
 
   const procs = new Map();
+  const kernelProcesses = new Set();
   const edges = new Map();
+  const bandMap = new Map();
   const faultCounts = {};
   const signalEvents = [];
   const schedEvents = [];
@@ -960,15 +1123,20 @@ export function discoverTraceTopology(packets, opts = {}) {
       hasNamedReferenceSystem = true;
     }
 
-    if (!PSEUDO_NODES.has(src) && op !== 'CONTROL:TIME') {
+    if (isProcessNode(src) && op !== 'CONTROL:TIME') {
       const rec = procFor(src);
       rec.events += 1;
+      if (p.kevClass != null || p.sourceTag === 'kev') kernelProcesses.add(src);
       const pid = Number(p.srcPid ?? 0);
       if (pid > 0) rec.pids.add(pid);
-      const prio = Number(p.recordedPriority ?? p.srcPrio);
-      if (Number.isFinite(prio) && prio > 0) {
+      const prio = p.recordedPriority;
+      if (Number.isInteger(prio) && prio >= 0) {
         rec.prioMin = Math.min(rec.prioMin, prio);
         rec.prioMax = Math.max(rec.prioMax, prio);
+        if (!bandMap.has(prio)) bandMap.set(prio, { processes: new Set(), events: 0 });
+        const band = bandMap.get(prio);
+        band.processes.add(src);
+        band.events += 1;
       }
       if (p.srcUid !== undefined && p.srcUid !== null) rec.uids.add(Number(p.srcUid));
     }
@@ -987,11 +1155,15 @@ export function discoverTraceTopology(packets, opts = {}) {
       e.kinds[kind] = (e.kinds[kind] ?? 0) + 1;
       if (kind !== 'reply') e.initiated[src] = (e.initiated[src] ?? 0) + 1;
       if (err !== 'EOK' && err !== '') e.errors += 1;
-      procFor(src).ipcOut += 1;
-      procFor(src).peers.add(dst);
-      if (!dst.startsWith('/')) {
-        procFor(dst).ipcIn += 1;
-        procFor(dst).peers.add(src);
+      if (isProcessNode(src)) {
+        const rec = procFor(src);
+        rec.ipcOut += 1;
+        rec.peers.add(dst);
+      }
+      if (isProcessNode(dst)) {
+        const rec = procFor(dst);
+        rec.ipcIn += 1;
+        rec.peers.add(src);
       }
     }
 
@@ -1024,7 +1196,7 @@ export function discoverTraceTopology(packets, opts = {}) {
       continue;
     }
     const pid = Number(p.srcPid ?? 0);
-    if (pid <= 1) continue; // pid 1 is procnto kernel/idle, not a schedulable workload
+    if (pid <= 1 || !isProcessNode(String(p.src ?? ''))) continue;
     let tid = p.threadId !== undefined && p.threadId !== null ? String(p.threadId) : '';
     if (!tid) {
       const tidMatch = String(p.info ?? '').match(/tid=(\d+)/);
@@ -1032,7 +1204,7 @@ export function discoverTraceTopology(packets, opts = {}) {
     }
     const key = `${pid}:${tid}`;
     if (op === 'THREAD:THREADY') {
-      if (!readySince.has(key)) readySince.set(key, { tUs, name: String(p.src ?? '') });
+      if (!readySince.has(key)) readySince.set(key, { tUs, name: String(p.src ?? ''), no: p.no });
     } else if (op === 'THREAD:THRUNNING') {
       const r = readySince.get(key);
       if (r) {
@@ -1040,10 +1212,15 @@ export function discoverTraceTopology(packets, opts = {}) {
         const wait = Math.max(0, tUs - r.tUs);
         let w = waits.get(r.name);
         if (!w) {
-          w = [];
+          w = { samples: [], max: -1 };
           waits.set(r.name, w);
         }
-        w.push(wait);
+        w.samples.push(wait);
+        if (wait > w.max) {
+          w.max = wait;
+          w.readyPacketNo = r.no;
+          w.runningPacketNo = p.no;
+        }
       }
     } else {
       readySince.delete(key);
@@ -1079,18 +1256,13 @@ export function discoverTraceTopology(packets, opts = {}) {
     .sort((a, b) => b.count - a.count || a.src.localeCompare(b.src))
     .slice(0, maxEdges);
 
-  const bandMap = new Map();
-  for (const pr of processes) {
-    if (pr.prioMax === null) continue;
-    let b = bandMap.get(pr.prioMax);
-    if (!b) {
-      b = { prio: pr.prioMax, processes: [], events: 0 };
-      bandMap.set(pr.prioMax, b);
-    }
-    b.processes.push(pr.name);
-    b.events += pr.events;
-  }
-  const priorityBands = Array.from(bandMap.values()).sort((a, b) => b.prio - a.prio);
+  const priorityBands = Array.from(bandMap, ([prio, band]) => ({
+    prio,
+    processes: Array.from(band.processes).sort(),
+    events: band.events,
+  })).sort((a, b) => b.prio - a.prio);
+  const unrecorded = processes.filter((p) => p.prioMax === null);
+  const fastModePriorityCount = unrecorded.filter((p) => kernelProcesses.has(p.name)).length;
 
   signalEvents.sort((a, b) => a.tUs - b.tUs);
   const signalBursts = [];
@@ -1107,15 +1279,17 @@ export function discoverTraceTopology(packets, opts = {}) {
   }
 
   const starvation = Array.from(waits.entries())
-    .map(([name, arr]) => {
-      const sorted = arr.slice().sort((a, b) => a - b);
-      const maxWait = sorted[sorted.length - 1] ?? 0;
+    .map(([name, { samples, max, readyPacketNo, runningPacketNo }]) => {
+      const sorted = samples.sort((a, b) => a - b);
+      const maxWait = max;
       const p95 = percentile(sorted, 0.95);
       const avg = sorted.reduce((a, v) => a + v, 0) / Math.max(1, sorted.length);
       const risk = maxWait >= 20000 || p95 >= 10000 ? 'HIGH' : maxWait >= 5000 || p95 >= 2000 ? 'MEDIUM' : 'LOW';
       return {
         name,
         samples: sorted.length,
+        readyPacketNo,
+        runningPacketNo,
         maxReadyWaitUs: Number(maxWait.toFixed(1)),
         p95ReadyWaitUs: Number(p95.toFixed(1)),
         avgReadyWaitUs: Number(avg.toFixed(1)),
@@ -1158,6 +1332,8 @@ export function discoverTraceTopology(packets, opts = {}) {
     edgeCount: edges.size,
     hotEdges,
     priorityBands,
+    unrecordedPriorityCount: unrecorded.length,
+    fastModePriorityCount,
     signalBursts: signalBursts.slice(0, 8),
     faultCounts,
     starvation,

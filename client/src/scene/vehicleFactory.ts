@@ -8,6 +8,8 @@ export interface EgoVehicleRig {
   modelMaterials: THREE.MeshPhysicalMaterial[];
   taillightMat: THREE.MeshStandardMaterial;
   chmslMat: THREE.MeshStandardMaterial;
+  caliperMat: THREE.MeshStandardMaterial;
+  caliperGlowMat: THREE.MeshBasicMaterial;
   brakePoolMat: THREE.MeshBasicMaterial;
   motorGlowMat: THREE.MeshBasicMaterial;
   headlightBeamMat: THREE.ShaderMaterial | null;
@@ -35,56 +37,6 @@ function makeCanvas(w: number, h: number): { canvas: HTMLCanvasElement; ctx: Can
   canvas.width = w;
   canvas.height = h;
   return { canvas, ctx: canvas.getContext('2d') };
-}
-
-/** Procedural 5-spoke aero rim + tyre sidewall (spin is visible in studio / side cameras). */
-function createRimTexture(accent: string): THREE.CanvasTexture {
-  const { canvas, ctx } = makeCanvas(256, 256);
-  if (ctx) {
-    const c = 128;
-    ctx.clearRect(0, 0, 256, 256);
-    ctx.fillStyle = '#121418';
-    ctx.beginPath();
-    ctx.arc(c, c, 127, 0, Math.PI * 2);
-    ctx.fill();
-    // Sidewall ribs make rotation readable
-    ctx.strokeStyle = 'rgba(120, 128, 140, 0.55)';
-    ctx.lineWidth = 3;
-    for (let i = 0; i < 24; i += 1) {
-      const a = (i / 24) * Math.PI * 2;
-      ctx.beginPath();
-      ctx.moveTo(c + Math.cos(a) * 104, c + Math.sin(a) * 104);
-      ctx.lineTo(c + Math.cos(a) * 118, c + Math.sin(a) * 118);
-      ctx.stroke();
-    }
-    const rimGrad = ctx.createRadialGradient(c, c, 20, c, c, 92);
-    rimGrad.addColorStop(0, '#d8dee6');
-    rimGrad.addColorStop(0.7, '#9aa4b2');
-    rimGrad.addColorStop(1, '#5d6673');
-    ctx.fillStyle = rimGrad;
-    ctx.beginPath();
-    ctx.arc(c, c, 92, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#1b1f26';
-    for (let i = 0; i < 5; i += 1) {
-      const a0 = (i / 5) * Math.PI * 2 + 0.28;
-      const a1 = a0 + 0.62;
-      ctx.beginPath();
-      ctx.moveTo(c + Math.cos(a0) * 34, c + Math.sin(a0) * 34);
-      ctx.arc(c, c, 84, a0, a1);
-      ctx.lineTo(c + Math.cos(a1) * 34, c + Math.sin(a1) * 34);
-      ctx.arc(c, c, 34, a1, a0, true);
-      ctx.fill();
-    }
-    ctx.fillStyle = accent;
-    ctx.beginPath();
-    ctx.arc(c, c, 16, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
 }
 
 /** Tread band texture wrapped around the tyre (visible from the chase camera). */
@@ -133,40 +85,171 @@ function createFlareTexture(r: number, g: number, b: number): THREE.CanvasTextur
   return tex;
 }
 
-function buildWheelSpinners(group: THREE.Group, accent: string): THREE.Object3D[] {
-  const rimTex = createRimTexture(accent);
-  const treadTex = createTreadTexture();
-  const rimMat = new THREE.MeshStandardMaterial({
-    map: rimTex,
-    metalness: 0.55,
-    roughness: 0.38,
-    transparent: true,
-    alphaTest: 0.05,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+function wheelRing(outer: number, inner: number): THREE.Shape {
+  const ring = new THREE.Shape();
+  ring.absarc(0, 0, outer, 0, Math.PI * 2);
+  const bore = new THREE.Path();
+  bore.absarc(0, 0, inner, 0, Math.PI * 2, true);
+  ring.holes.push(bore);
+  return ring;
+}
+
+function buildAlloyFace(): THREE.ExtrudeGeometry {
+  const shape = new THREE.Shape();
+  shape.absarc(0, 0, 0.281, 0, Math.PI * 2);
+  for (let i = 0; i < 10; i += 1) {
+    const angle = i * Math.PI / 5;
+    const width = i % 2 === 0 ? 0.52 : 0.45;
+    const opening = new THREE.Path();
+    opening.moveTo(0.073 * Math.cos(angle), 0.073 * Math.sin(angle));
+    opening.absarc(0, 0, 0.259, angle + 0.09, angle + width);
+    opening.absarc(0, 0, 0.073, angle + width - 0.08, angle, true);
+    opening.closePath();
+    shape.holes.push(opening);
+  }
+  return new THREE.ExtrudeGeometry(shape, {
+    depth: 0.018, bevelSize: 0.003, bevelThickness: 0.004, bevelSegments: 2, curveSegments: 40,
   });
-  const treadMat = new THREE.MeshStandardMaterial({ map: treadTex, metalness: 0.05, roughness: 0.92 });
-  const rimGeo = new THREE.CircleGeometry(EGO_WHEEL_RADIUS_M, 40);
-  const treadGeo = new THREE.CylinderGeometry(EGO_WHEEL_RADIUS_M + 0.004, EGO_WHEEL_RADIUS_M + 0.004, 0.27, 40, 1, true);
-  treadGeo.rotateZ(Math.PI / 2); // axle along X
+}
+
+function buildDrilledRotor(): THREE.ExtrudeGeometry {
+  const rotor = wheelRing(0.234, 0.062);
+  for (let i = 0; i < 16; i += 1) {
+    for (let row = 0; row < 3; row += 1) {
+      const radius = 0.152 + row * 0.029;
+      const angle = i * Math.PI / 8 + row * 0.085;
+      const hole = new THREE.Path();
+      hole.absarc(radius * Math.cos(angle), radius * Math.sin(angle), 0.008, 0, Math.PI * 2, true);
+      rotor.holes.push(hole);
+    }
+  }
+  return new THREE.ExtrudeGeometry(rotor, { depth: 0.012, bevelEnabled: false, curveSegments: 24 });
+}
+
+function buildFender(profile: Array<[radius: number, axle: number]>): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const segments = 36;
+  const stride = profile.length;
+  for (let i = 0; i <= segments; i += 1) {
+    const angle = -0.14 + (Math.PI + 0.28) * i / segments;
+    const tuck = 0.053 * Math.abs(Math.cos(angle)) ** 2;
+    for (const [radius, axle] of profile) {
+      positions.push(axle - tuck, radius * Math.sin(angle), radius * Math.cos(angle));
+    }
+    if (i === segments) continue;
+    for (let j = 0; j < stride - 1; j += 1) {
+      const a = i * stride + j;
+      const b = a + stride;
+      indices.push(a, a + 1, b, b, a + 1, b + 1);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function buildWheelSpinners(group: THREE.Group, isQnx: boolean, caliperMat: THREE.MeshStandardMaterial): THREE.Object3D[] {
+  const alloyMat = new THREE.MeshStandardMaterial({ color: 0xcdd8e3, metalness: 0.72, roughness: 0.28 });
+  const rubberMat = new THREE.MeshStandardMaterial({ color: 0x181d24, roughness: 0.92 });
+  const treadMat = new THREE.MeshStandardMaterial({ map: createTreadTexture(), roughness: 0.92 });
+  const rotorMat = new THREE.MeshStandardMaterial({ color: 0x929ca7, metalness: 0.65, roughness: 0.39 });
+  const hubMat = new THREE.MeshStandardMaterial({ color: isQnx ? 0x176d71 : 0x334c69, metalness: 0.45, roughness: 0.38 });
+  const fenderMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0d1422, metalness: 0.38, roughness: 0.21,
+    clearcoat: 0.95, clearcoatRoughness: 0.12, side: THREE.DoubleSide,
+  });
+  const lipMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0b1018, metalness: 0.26, roughness: 0.25,
+    clearcoat: 0.9, clearcoatRoughness: 0.18, side: THREE.DoubleSide,
+  });
+
+  const rimGeo = buildAlloyFace();
+  const rotorGeo = buildDrilledRotor();
+  const hubGeo = new THREE.CircleGeometry(0.033, 32);
+  const lugGeo = new THREE.ShapeGeometry(Array.from({ length: 5 }, (_, i) => {
+    const angle = i * Math.PI * 2 / 5;
+    const lug = new THREE.Shape();
+    lug.absarc(0.052 * Math.cos(angle), 0.052 * Math.sin(angle), 0.009, 0, Math.PI * 2);
+    return lug;
+  }), 5);
+  const lugMat = new THREE.MeshStandardMaterial({ color: 0x495663, metalness: 0.68, roughness: 0.32 });
+  const sidewallGeo = new THREE.ShapeGeometry(wheelRing(EGO_WHEEL_RADIUS_M, 0.280), 48);
+  const treadGeo = new THREE.CylinderGeometry(EGO_WHEEL_RADIUS_M, EGO_WHEEL_RADIUS_M, 0.27, 48, 1, true);
+  treadGeo.rotateZ(Math.PI / 2);
+  const caliperShape = new THREE.Shape();
+  caliperShape.moveTo(-0.047, -0.056);
+  caliperShape.lineTo(0.029, -0.056);
+  caliperShape.lineTo(0.048, -0.035);
+  caliperShape.lineTo(0.048, 0.038);
+  caliperShape.lineTo(0.024, 0.063);
+  caliperShape.lineTo(-0.043, 0.051);
+  caliperShape.closePath();
+  const caliperGeo = new THREE.ExtrudeGeometry(caliperShape, {
+    depth: 0.032, bevelSize: 0.008, bevelThickness: 0.007, bevelSegments: 2,
+  });
+  const archGeo = buildFender([[0.406, 1.107], [0.436, 1.073], [0.477, 0.984]]);
+  const lipGeo = buildFender([[0.354, 1.065], [0.367, 1.096], [0.386, 1.115], [0.406, 1.107]]);
   const spinners: THREE.Object3D[] = [];
-  for (const [sx, zc] of EGO_WHEEL_CENTERS) {
-    // Outer rim disc faces outward (+/-X); spins about the X axle via the parent pivot
+
+  for (const [side, z] of EGO_WHEEL_CENTERS) {
     const pivot = new THREE.Group();
-    pivot.position.set(0, EGO_WHEEL_RADIUS_M, zc);
-    const rim = new THREE.Mesh(rimGeo, rimMat);
-    rim.rotation.y = sx * (Math.PI / 2);
-    rim.position.x = sx * 1.016;
-    rim.userData.ignorePick = true;
+    pivot.position.set(0, EGO_WHEEL_RADIUS_M, z);
+
+    const face = (geometry: THREE.BufferGeometry, material: THREE.Material, x: number) => {
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.rotation.y = side * Math.PI / 2;
+      mesh.position.x = side * x;
+      mesh.userData.ignorePick = true;
+      return mesh;
+    };
     const tread = new THREE.Mesh(treadGeo, treadMat);
-    tread.position.x = sx * 0.855;
+    tread.position.x = side * 0.976;
     tread.userData.ignorePick = true;
-    pivot.add(rim, tread);
-    group.add(pivot);
+    pivot.add(tread, face(sidewallGeo, rubberMat, 1.111), face(rotorGeo, rotorMat, 1.032),
+      face(rimGeo, alloyMat, 1.093), face(hubGeo, hubMat, 1.117), face(lugGeo, lugMat, 1.117));
+
+    // The rotor and alloy spin together on the axle. The caliper and flared arch stay on the chassis.
+    const caliper = face(caliperGeo, caliperMat, 1.049);
+    caliper.position.y = EGO_WHEEL_RADIUS_M + 0.092;
+    caliper.position.z = z - 0.173;
+    caliper.rotateZ(side * 0.44);
+    for (const [geometry, material] of [[archGeo, fenderMat], [lipGeo, lipMat]] as const) {
+      const fender = new THREE.Mesh(geometry, material);
+      fender.position.set(0, EGO_WHEEL_RADIUS_M, z);
+      fender.scale.x = side;
+      fender.userData.ignorePick = true;
+      group.add(fender);
+    }
+    group.add(pivot, caliper);
     spinners.push(pivot);
   }
   return spinners;
+}
+
+function addRockerTrim(group: THREE.Group, isQnx: boolean): void {
+  const profile = new THREE.Shape();
+  profile.moveTo(-1.02, 0.245);
+  profile.lineTo(1.06, 0.245);
+  profile.lineTo(1.01, 0.272);
+  profile.lineTo(-0.94, 0.269);
+  profile.closePath();
+  const geometry = new THREE.ExtrudeGeometry(profile, {
+    depth: 0.009, bevelSize: 0.003, bevelThickness: 0.003, bevelSegments: 2,
+  });
+  const material = new THREE.MeshStandardMaterial({
+    color: isQnx ? 0x2dd4bf : 0x3b82f6, metalness: 0.72, roughness: 0.24,
+  });
+  for (const side of [-1, 1]) {
+    const strip = new THREE.Mesh(geometry, material);
+    strip.rotation.y = side * Math.PI / 2;
+    strip.scale.x = -side;
+    strip.position.x = side * 1.03;
+    strip.userData.ignorePick = true;
+    group.add(strip);
+  }
 }
 
 export interface HazardVehicleRig {
@@ -251,11 +334,16 @@ export async function buildEgoGlbRig(
 
   const { root: modelRoot, materials: modelMaterials } = await instantiateHeroVehicleMesh('ego', {
     tintHex: isQnx ? 0xd6dde6 : 0xc4ccd8,
-    clearcoat: isQnx ? 0.55 : 0.50,
-    clearcoatRoughness: 0.24,
+    clearcoat: isQnx ? 0.76 : 0.68,
+    clearcoatRoughness: 0.21,
     envMapIntensity: isQnx ? 0.92 : 0.88,
   });
+  for (const paint of modelMaterials) {
+    paint.roughness = 0.49;
+    paint.normalScale.setScalar(0.028);
+  }
   group.add(modelRoot);
+  addRockerTrim(group, isQnx);
 
   // Subtle crimson LED brake lightbar + CHMSL flush with rear beltline & top rear glass
   const taillightMat = new THREE.MeshStandardMaterial({
@@ -324,7 +412,25 @@ export async function buildEgoGlbRig(
   beamMesh.userData.ignorePick = true;
   group.add(beamMesh);
 
-  const wheelSpinners = buildWheelSpinners(group, isQnx ? '#14b8a6' : '#60a5fa');
+  const caliperMat = new THREE.MeshStandardMaterial({
+    color: 0x9a4731, emissive: 0xff6b20, emissiveIntensity: 0.06, metalness: 0.31, roughness: 0.32,
+  });
+  const wheelSpinners = buildWheelSpinners(group, isQnx, caliperMat);
+  const caliperGlowMat = new THREE.MeshBasicMaterial({
+    map: createSoftGlowTexture(255, 131, 44),
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const caliperGlowGeo = new THREE.PlaneGeometry(0.76, 0.58);
+  for (const [side, z] of EGO_WHEEL_CENTERS) {
+    const reflection = new THREE.Mesh(caliperGlowGeo, caliperGlowMat);
+    reflection.rotation.x = -Math.PI / 2;
+    reflection.position.set(side * 1.19, 0.045, z - 0.17);
+    reflection.userData.ignorePick = true;
+    group.add(reflection);
+  }
 
   // Emissive AEB flare sprites: two corner lamps + CHMSL (scaled & strobed at 100% AEB)
   const brakeFlareMat = new THREE.SpriteMaterial({
@@ -408,6 +514,8 @@ export async function buildEgoGlbRig(
     modelMaterials,
     taillightMat,
     chmslMat,
+    caliperMat,
+    caliperGlowMat,
     brakePoolMat,
     motorGlowMat,
     headlightBeamMat,

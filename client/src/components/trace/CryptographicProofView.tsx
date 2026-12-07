@@ -539,14 +539,14 @@ export function CryptographicProofView({
                         title={bwNote ?? undefined}
                       >
                         {row.brakeWrite}
-                        {bwNote && <Info size={10} className="ability-info-icon" />}
+                        {bwNote && <Info size={12} className="ability-info-icon" />}
                       </td>
                       <td
                         className={`mono ${row.motorWrite.includes('N') ? 'ok-text' : 'err-text'} ${mwNote ? 'ability-annotated' : ''}`}
                         title={mwNote ?? undefined}
                       >
                         {row.motorWrite}
-                        {mwNote && <Info size={10} className="ability-info-icon" />}
+                        {mwNote && <Info size={12} className="ability-info-icon" />}
                         {row.name === 'aegis-brake' && mwNote && <span className="ability-interlock-tag mono">TORQUE_CUT</span>}
                       </td>
                       <td className={`mono ${row.lidarRead.includes('N') ? 'ok-text' : 'muted-caption'}`}>
@@ -582,9 +582,27 @@ export function CryptographicProofView({
           </div>
         )}
 
+        <section className="evidence-card proof-provenance" aria-labelledby="proof-provenance-title">
+          <h2 id="proof-provenance-title" className="card-kicker">QNX 8.0 Reproducible Build &amp; Verification Provenance</h2>
+          <dl className="proof-provenance-steps">
+            <dt>C11 build</dt>
+            <dd><code>qcc -Vgcc_ntox86_64</code> + <code>-Vgcc_ntoaarch64le</code> · 7 binaries (<code>-Werror</code>)</dd>
+            <dt>Policy</dt>
+            <dd><code>secpolcompile qnx/aegis.secpol</code> → <code>secpol.bin</code> (ID <code>e98c034c</code>)</dd>
+            <dt>Guest image</dt>
+            <dd><code>mkqnximage --type=qemu --secpol=secure</code> · <code>procnto-smp-instr</code></dd>
+            <dt>Integrity</dt>
+            <dd><code>(cd captures &amp;&amp; sha256sum -c SHA256SUMS)</code> · 14 verified</dd>
+            <dt>Trace</dt>
+            <dd><code>tracelogger</code> <code>.kev</code> → <code>LINKTYPE_USER0 .pcapng</code> · <code>qnxshark diagnose</code></dd>
+          </dl>
+        </section>
+      </div>
+
+      <div className="ws-proof-col ws-proof-audit">
         <div className="evidence-card">
           <div className="card-head-row">
-            <div className="card-kicker">System Logger Audit Tail (slog2info)</div>
+            <div className="card-kicker">System Logger Audit Tail · SLOG2INFO</div>
             <span className="mono muted-caption">{slogLines.length} lines · wrapped</span>
           </div>
           {slogLines.length === 0 ? (
@@ -596,7 +614,7 @@ export function CryptographicProofView({
                   {ln.time ? (
                     <>
                       <span className="slog-time">{ln.time.replace(/^\w{3}\s+\d{1,2}\s+/, '')}</span>
-                      <span className="slog-buf">{ln.buffer.replace(/\.\d+$/, '')}</span>
+                      <span className="slog-process">{ln.buffer.replace(/\.\d+$/, '')}</span>
                       <span className="slog-msg">{ln.message}</span>
                     </>
                   ) : (

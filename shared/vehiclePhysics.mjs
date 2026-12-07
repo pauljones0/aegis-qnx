@@ -116,10 +116,12 @@ export function stepEvLane(lane, act, env) {
   }
   const sameCenterAsCutIn = !env.hazard || Math.abs(nextLaneX) < 1.35;
   let collided = false;
+  let impactSpeedMps = 0;
   if ((env.hazard && sameCenterAsCutIn) || hasInLaneRoadHazard) {
     if (obstacleDistM <= 0 || roadHazCrossed) {
       obstacleDistM = 0;
       collided = true;
+      impactSpeedMps = round3(v);
       v = 0;
     }
   } else {
@@ -133,6 +135,7 @@ export function stepEvLane(lane, act, env) {
     posM: round3(posM),
     obstacleDistM: round3(obstacleDistM),
     collided,
+    ...(collided ? { impactSpeedMps } : {}),
     rpm: metrics.rpm,
     powerKw: metrics.powerKw,
     laneX: round3(nextLaneX),

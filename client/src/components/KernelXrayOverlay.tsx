@@ -84,8 +84,11 @@ export function KernelXrayOverlay({
           <div className="xray-qnx-header">
             <span className="xray-shield-badge">
               <Shield size={12} />
-              {faulted || watchdog || rogueBlocks > 0 ? spec.shieldTag : '5 Isolated Microkernel Sandboxes'}
+              5 Isolated Microkernel Sandboxes
             </span>
+            {(faulted || watchdog || rogueBlocks > 0) && (
+              <span className="xray-state-note" title={spec.shieldTag}>{spec.shieldTag}</span>
+            )}
             <span className="xray-hint">Click node or drop fault chip here</span>
           </div>
 
@@ -113,6 +116,7 @@ export function KernelXrayOverlay({
                   className={`xray-sandbox-card ${isSelected ? 'selected' : ''} ${
                     !isAlive ? 'down' : isTargetFault ? 'active-shield' : ''
                   }`}
+                  aria-expanded={isSelected}
                   onClick={() => setSelected((cur) => (cur === sb.id ? null : sb.id))}
                   onDragOver={(e) => {
                     if (draggingFault || e.dataTransfer.types.includes('text/aegis-fault')) {

@@ -14,7 +14,6 @@ import {
   analyzeQnxTrace,
   askByokCopilot,
   compileNaturalLanguageToFilter,
-  discoverTraceTopology,
   type CopilotAnswerResult,
 } from '../../../../shared/aiForensics';
 import { buildGenericKev } from '../../../../shared/kevSynth';
@@ -72,7 +71,7 @@ export function AiForensicsView({
   onImportTraceFile,
   onOpenPolicySandbox,
 }: AiForensicsViewProps) {
-  const [question, setQuestion] = useState('Why did QNX stop safely?');
+  const [query, setQuery] = useState<{ text: string; traceEpoch: number }>();
   const [nlResult, setNlResult] = useState<CopilotAnswerResult | null>(null);
   const [busy, setBusy] = useState(false);
   const reqSeqRef = useRef(0);
@@ -97,7 +96,7 @@ export function AiForensicsView({
     [pktList, traceSourceLabel, scenario],
   );
 
-  const discovery = useMemo(() => discoverTraceTopology(pktList), [pktList]);
+  const { discovery } = report;
   const [genericMsg, setGenericMsg] = useState('');
   const loadGenericTrace = async () => {
     if (!onImportTraceFile) return;
@@ -111,21 +110,25 @@ export function AiForensicsView({
     }
   };
   const maxEdge = discovery.hotEdges[0]?.count ?? 1;
+  const quickPrompts = report.isGenericTrace ? report.quickPrompts?.map((prompt) => prompt.label) ?? [] : SAMPLE_PROMPTS;
+  const defaultQuestion = quickPrompts[0] ?? '';
+  const question = query?.traceEpoch === traceEpoch ? query.text : defaultQuestion;
+  const setQuestion = (text: string) => setQuery({ text, traceEpoch });
 
   const liveNl = useMemo(
-    () => compileNaturalLanguageToFilter(question, pktList),
-    [question, pktList],
+    () => compileNaturalLanguageToFilter(question, pktList, report),
+    [question, pktList, report],
   );
 
   const handleAsk = async (qOverride?: string) => {
     const seq = ++reqSeqRef.current;
-    const activeQ = (qOverride ?? question).trim() || 'Why did QNX stop safely?';
+    const activeQ = (qOverride ?? question).trim() || defaultQuestion;
     if (qOverride) setQuestion(activeQ);
     setBusy(true);
     try {
       const res = await askByokCopilot({
         endpoint: byokEndpoint,
-        apiKey: byokKey,
+        apiKey: report.isGenericTrace && qOverride ? undefined : byokKey,
         model: byokModel,
         question: activeQ,
         packets: pktList,
@@ -167,7 +170,7 @@ export function AiForensicsView({
           </p>
 
           <div className="copilot-prompt-row">
-            {SAMPLE_PROMPTS.map((sp) => (
+            {quickPrompts.map((sp) => (
               <button
                 key={sp}
                 type="button"
@@ -180,39 +183,41 @@ export function AiForensicsView({
             ))}
           </div>
 
-          <form
-            className="copilot-ask-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleAsk();
-            }}
-          >
-            <Search size={13} className="ws-filter-icon" />
-            <input
-              type="text"
-              className="ws-filter-input mono"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Ask about trace root cause or translate English to Wireshark filter…"
-              aria-label="Ask AI Kernel Forensics Copilot"
-            />
-            <button type="submit" className="ws-inject-btn" disabled={busy}>
-              <span>{busy ? 'Analyzing…' : 'Diagnose'}</span>
-            </button>
-          </form>
-
-          <div className="copilot-nl-preview">
-            <span className="mono muted-caption">Compiled Filter ({liveNl.matchedCount} matches):</span>
-            <code className="copilot-filter-code mono">{liveNl.filter || '(all packets)'}</code>
-            <button
-              type="button"
-              className="pill-btn subtle"
-              onClick={() => onApplyFilter(liveNl.filter)}
-              title="Apply translated Wireshark display filter & jump to Packet Dissector"
+          <div className="copilot-query-controls">
+            <form
+              className="copilot-ask-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleAsk();
+              }}
             >
-              <Filter size={11} />
-              <span>Apply to Dissector</span>
-            </button>
+              <Search size={13} className="ws-filter-icon" />
+              <input
+                type="text"
+                className="ws-filter-input mono"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                placeholder="Ask about trace root cause or translate English to Wireshark filter…"
+                aria-label="Ask AI Kernel Forensics Copilot"
+              />
+              <button type="submit" className="ws-inject-btn" disabled={busy}>
+                <span>{busy ? 'Analyzing…' : 'Diagnose'}</span>
+              </button>
+            </form>
+
+            <div className="copilot-nl-preview">
+              <span className="mono muted-caption">Compiled Filter ({liveNl.matchedCount} matches):</span>
+              <code className="copilot-filter-code mono">{liveNl.filter || '(all packets)'}</code>
+              <button
+                type="button"
+                className="pill-btn subtle"
+                onClick={() => onApplyFilter(liveNl.filter)}
+                title="Apply translated Wireshark display filter & jump to Packet Dissector"
+              >
+                <Filter size={11} />
+                <span>Apply to Dissector</span>
+              </button>
+            </div>
           </div>
 
           {nlResult && (
@@ -289,10 +294,10 @@ export function AiForensicsView({
           </details>
         </div>
 
-        <div className="evidence-card">
+        <div className="evidence-card copilot-timeline-card">
           <div className="card-head-row">
-            <div className="card-kicker">Causal Root-Cause Timeline (Click Citation to Inspect Bytes)</div>
-            <span className="mono muted-caption">{report.causalChain.length} causal step(s)</span>
+            <div className="card-kicker">Causal Root-Cause Timeline</div>
+            <span className="mono muted-caption">{report.causalChain.length} steps · Select a citation to inspect</span>
           </div>
           <div className="copilot-chain-list">
             {report.causalChain.map((step) => (
@@ -315,42 +320,24 @@ export function AiForensicsView({
         </div>
       </div>
 
-      {/* Right Column: ISO 26262 FFI Scorecard & Copyable QNX Remediation Patches */}
+      {/* Right Column: discovery, FFI scorecard and remediation */}
       <div className="ws-copilot-col">
-        <div className="evidence-card">
-          <div className="card-head-row">
-            <div className="card-kicker">ISO 26262 4-Axis Freedom From Interference Assessment</div>
-            <span className="mono muted-caption">Architectural Isolation Only · §4.6(i)</span>
-          </div>
-          <div className="copilot-ffi-grid">
-            {report.ffiAxes.map((ax) => (
-              <div key={ax.axis} className="copilot-ffi-card">
-                <div className="copilot-ffi-head">
-                  <strong>{ax.axis}</strong>
-                  <span className={`verified-badge mono ${ax.tone === 'allow' ? '' : 'muted-badge'}`}>
-                    {ax.status}
-                  </span>
-                </div>
-                <p className="copilot-ffi-ev">{ax.evidence}</p>
-              </div>
-            ))}
-          </div>
-          {onOpenPolicySandbox && (
-            <button type="button" className="pill-btn subtle copilot-policy-link" onClick={onOpenPolicySandbox}>
-              <FlaskConical size={11} />
-              <span>What-if: weaken a protection in the Policy Sandbox</span>
-            </button>
-          )}
-        </div>
-
         <div className="evidence-card discovery-card">
           <div className="card-head-row">
             <div className="card-kicker">
               <Network size={12} style={{ verticalAlign: 'middle', marginRight: 5 }} />
               Zero-Config Trace Auto-Discovery
             </div>
-            <span className="mono verified-badge">GENERIC · NO HARDCODED NAMES</span>
+            {onImportTraceFile && !report.isGenericTrace && (
+              <button type="button" className="pill-btn subtle discovery-generic-btn" onClick={() => void loadGenericTrace()}
+                title="Try trace-derived prompts on sensor_hub, nav_daemon and rogue_app">
+                <Upload size={12} />
+                <span>Try generic .kev</span>
+              </button>
+            )}
+            {report.isGenericTrace && <span className="mono verified-badge">IMPORTED TRACE</span>}
           </div>
+          {genericMsg && !report.isGenericTrace && <p className="mono muted-caption" role="status">{genericMsg}</p>}
           <div className="discovery-stats mono">
             <span><b>{discovery.processCount}</b> processes</span>
             <span><b>{discovery.edgeCount}</b> IPC channels</span>
@@ -374,13 +361,24 @@ export function AiForensicsView({
               {discovery.hotEdges.length === 0 && <div className="muted-caption">No IPC edges in this trace.</div>}
             </div>
             <div className="discovery-block">
-              <div className="discovery-sub mono">Priority bands</div>
+              <div className="discovery-sub mono">Kernel-recorded priority bands</div>
               <div className="discovery-bands">
-                {discovery.priorityBands.slice(0, 6).map((b) => (
+                {discovery.priorityBands.length === 0 && <span className="muted-caption">No recorded values</span>}
+                {discovery.priorityBands.map((b) => (
                   <span key={b.prio} className="discovery-band mono" title={b.processes.join(', ')}>
                     p{b.prio} <b>×{b.processes.length}</b>
                   </span>
                 ))}
+                {discovery.fastModePriorityCount > 0 && (
+                  <span className="discovery-band unrecorded mono">
+                    unrecorded (fast-mode) <b>×{discovery.fastModePriorityCount}</b>
+                  </span>
+                )}
+                {discovery.unrecordedPriorityCount > discovery.fastModePriorityCount && (
+                  <span className="discovery-band unrecorded mono">
+                    unrecorded (other events) <b>×{discovery.unrecordedPriorityCount - discovery.fastModePriorityCount}</b>
+                  </span>
+                )}
               </div>
               <div className="discovery-sub mono">Signal / fault bursts</div>
               {discovery.signalBursts.slice(0, 2).map((b) => (
@@ -389,7 +387,7 @@ export function AiForensicsView({
                   <span className="muted-caption"> @{fmtUs(b.startUs)}</span>
                 </div>
               ))}
-              <div className="discovery-sub mono">Run-queue starvation risk</div>
+              <div className="discovery-sub mono" id="discovery-starvation">Run-queue starvation risk</div>
               {discovery.starvation.slice(0, 2).map((st) => (
                 <div key={st.name} className="discovery-line mono">
                   <span className={`discovery-risk r-${st.risk.toLowerCase()}`}>{st.risk}</span> {st.name}
@@ -399,14 +397,31 @@ export function AiForensicsView({
               {discovery.starvation.length === 0 && <div className="muted-caption">No THREADY→THRUNNING samples.</div>}
             </div>
           </div>
-          {onImportTraceFile && (
-            <div className="discovery-foot">
-              <button type="button" className="pill-btn subtle discovery-generic-btn" onClick={() => void loadGenericTrace()}>
-                <Upload size={11} />
-                <span>Load generic non-Aegis .kev (sensor_hub · nav_daemon · rogue_app)</span>
-              </button>
-              {genericMsg && <span className="mono muted-caption discovery-msg">{genericMsg}</span>}
-            </div>
+        </div>
+
+        <div className="evidence-card">
+          <div className="card-head-row">
+            <div className="card-kicker">ISO 26262 4-Axis Freedom From Interference Assessment</div>
+            <span className="mono muted-caption">Architectural Isolation Only · §4.6(i)</span>
+          </div>
+          <div className="copilot-ffi-grid">
+            {report.ffiAxes.map((ax) => (
+              <div key={ax.axis} className="copilot-ffi-card">
+                <div className="copilot-ffi-head">
+                  <strong>{ax.axis}</strong>
+                  <span className={`verified-badge mono ${ax.tone === 'allow' ? '' : 'muted-badge'}`}>
+                    {ax.status}
+                  </span>
+                </div>
+                <p className="copilot-ffi-ev">{ax.evidence}</p>
+              </div>
+            ))}
+          </div>
+          {onOpenPolicySandbox && (
+            <button type="button" className="pill-btn subtle copilot-policy-link" onClick={onOpenPolicySandbox}>
+              <FlaskConical size={11} />
+              <span>What-if: weaken a protection in the Policy Sandbox</span>
+            </button>
           )}
         </div>
 

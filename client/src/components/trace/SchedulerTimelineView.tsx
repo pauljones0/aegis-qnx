@@ -86,7 +86,7 @@ export function SchedulerTimelineView({
 
   // Plot-only SVG (labels are crisp HTML in a fixed gutter) stretched with preserveAspectRatio="none"
   const schedW = 1000;
-  const rowStep = 24;
+  const rowStep = 27;
   const barH = 16;
   const schedH = TRACKS.length * rowStep;
   const plotLeft = 0;
@@ -109,7 +109,7 @@ export function SchedulerTimelineView({
   const hovered = hoverIdx !== null ? frames[hoverIdx] ?? null : null;
   const displayFrame = hovered ?? frame;
 
-  // Chart geometry (SVG uses preserveAspectRatio="none" for line plot, HTML Y-axis stays crisp & undistorted!)
+  // HTML labels retain their size while the SVG stretches to fill the plot.
   const chartW = 760;
   const chartH = 140;
   const padL = 8;
@@ -122,6 +122,35 @@ export function SchedulerTimelineView({
   const mapX = (i: number) => (frames.length > 1 ? padL + (i / (frames.length - 1)) * plotW : padL);
   const mapY = (speed: number) => padTop + (1 - Math.min(1, Math.max(0, speed / 34))) * plotH;
   const mapBrakeY = (brakePct: number) => mapY((Math.min(100, Math.max(0, brakePct)) / 100) * 34);
+
+  const firstTick = frames[0]?.tick ?? 0;
+  const lastTick = frames.at(-1)?.tick ?? firstTick;
+  const tickSpan = lastTick - firstTick;
+  const tickInterval = 15 * Math.max(1, Math.ceil(tickSpan / 75));
+  const endClearance = tickSpan * 0.08;
+  const timeTicks = frames.flatMap(({ tick }, index) => {
+    const endpoint = index === 0 || index === frames.length - 1;
+    const onInterval = tick % tickInterval === 0 && tick - firstTick > endClearance && lastTick - tick > endClearance;
+    return endpoint || onInterval ? [{ tick, x: mapX(index) }] : [];
+  });
+  const timeAxis = (
+    <div className="ws-chart-xaxis mono">
+      {timeTicks.map(({ tick, x }) => (
+        <span key={tick} style={{ left: `${x / chartW * 100}%` }}>T{tick}</span>
+      ))}
+    </div>
+  );
+  const timeGrid = timeTicks.map(({ tick, x }) => (
+    <line
+      key={tick}
+      x1={x}
+      x2={x}
+      y1={padTop}
+      y2={chartH - 2}
+      className="curve-gridline curve-time-gridline"
+      vectorEffect="non-scaling-stroke"
+    />
+  ));
 
   const monoPoints = frames
     .map((item, i) => `${mapX(i).toFixed(1)},${mapY(item.mono_world.speed_mps).toFixed(1)}`)
@@ -385,7 +414,7 @@ export function SchedulerTimelineView({
             <div className="ws-chart-yaxis mono">
               <span style={{ top: `${(mapY(30) / chartH) * 100}%` }}>30 m/s</span>
               <span style={{ top: `${(mapY(15) / chartH) * 100}%` }}>15 m/s</span>
-              <span style={{ top: `${(mapY(0) / chartH) * 100}%` }}>0</span>
+              <span style={{ top: `${(mapY(0) / chartH) * 100}%` }}>0 m/s</span>
             </div>
             <svg
               className="chart-svg"
@@ -409,6 +438,7 @@ export function SchedulerTimelineView({
                 onSeek(Math.round(ratio * (frames.length - 1)));
               }}
             >
+              {timeGrid}
               {[30, 15, 0].map((val) => (
                 <line
                   key={val}
@@ -416,10 +446,9 @@ export function SchedulerTimelineView({
                   x2={chartW - padR}
                   y1={mapY(val)}
                   y2={mapY(val)}
-                  stroke="currentColor"
-                  strokeOpacity={0.14}
-                  strokeDasharray="3 3"
-                  strokeWidth="1"
+                  className="curve-gridline"
+                  strokeDasharray={val === 0 ? undefined : '3 3'}
+                  vectorEffect="non-scaling-stroke"
                 />
               ))}
               {qnxBrakeArea && <polygon fill="rgba(20, 184, 166, 0.16)" points={qnxBrakeArea} />}
@@ -433,6 +462,7 @@ export function SchedulerTimelineView({
               {qnxPoints && <polyline fill="none" stroke="#14b8a6" strokeWidth="2.4" strokeLinejoin="round" points={qnxPoints} />}
               <line x1={curX} x2={curX} y1={4} y2={chartH - 4} stroke="currentColor" strokeOpacity={0.75} strokeWidth="1.4" />
             </svg>
+            {timeAxis}
           </div>
           <div className="chart-legend-row">
             <span><i className="swatch qnx" /> QNX Speed (m/s)</span>
@@ -452,9 +482,9 @@ export function SchedulerTimelineView({
           </div>
           <div className="ws-decel-box ws-chart-frame">
             <div className="ws-chart-yaxis mono">
-              <span style={{ top: `${(mapTorqueY(350) / chartH) * 100}%` }}>+350Nm</span>
-              <span style={{ top: `${(mapTorqueY(0) / chartH) * 100}%` }}>0 Nm</span>
-              <span style={{ top: `${(mapTorqueY(-150) / chartH) * 100}%` }}>-150Nm</span>
+              <span style={{ top: `${(mapTorqueY(350) / chartH) * 100}%` }}>+350 N·m</span>
+              <span style={{ top: `${(mapTorqueY(0) / chartH) * 100}%` }}>0 N·m</span>
+              <span style={{ top: `${(mapTorqueY(-150) / chartH) * 100}%` }}>−150 N·m</span>
             </div>
             <svg
               className="chart-svg"
@@ -478,6 +508,7 @@ export function SchedulerTimelineView({
                 onSeek(Math.round(ratio * (frames.length - 1)));
               }}
             >
+              {timeGrid}
               {[350, 0, -150].map((val) => (
                 <line
                   key={val}
@@ -485,10 +516,9 @@ export function SchedulerTimelineView({
                   x2={chartW - padR}
                   y1={mapTorqueY(val)}
                   y2={mapTorqueY(val)}
-                  stroke="currentColor"
-                  strokeOpacity={val === 0 ? 0.30 : 0.14}
+                  className="curve-gridline"
                   strokeDasharray={val === 0 ? undefined : '3 3'}
-                  strokeWidth="1"
+                  vectorEffect="non-scaling-stroke"
                 />
               ))}
               {hazardIdx >= 0 && (
@@ -501,6 +531,7 @@ export function SchedulerTimelineView({
               {qnxTorquePts && <polyline fill="none" stroke="#14b8a6" strokeWidth="2.4" strokeLinejoin="round" points={qnxTorquePts} />}
               <line x1={curX} x2={curX} y1={4} y2={chartH - 4} stroke="currentColor" strokeOpacity={0.75} strokeWidth="1.4" />
             </svg>
+            {timeAxis}
           </div>
           <div className="chart-legend-row">
             <span><i className="swatch qnx" /> QNX Motor (0 N·m Torque Cut)</span>

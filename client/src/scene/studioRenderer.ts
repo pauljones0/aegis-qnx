@@ -13,6 +13,7 @@ export interface StudioEnvironmentHandle {
 
 export interface AsphaltTexturePair {
   map: THREE.CanvasTexture;
+  lightMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -385,6 +386,21 @@ export function createAsphaltTextures(maxAnisotropy = 4): AsphaltTexturePair {
   map.anisotropy = maxAnisotropy;
   map.needsUpdate = true;
 
+  const lightCanvas = document.createElement('canvas');
+  lightCanvas.width = size;
+  lightCanvas.height = size;
+  const lightCtx = lightCanvas.getContext('2d');
+  if (lightCtx) {
+    lightCtx.fillStyle = '#8797a5';
+    lightCtx.fillRect(0, 0, size, size);
+    lightCtx.globalAlpha = 0.35;
+    lightCtx.drawImage(albedoCanvas, 0, 0);
+  }
+  const lightMap = new THREE.CanvasTexture(lightCanvas);
+  lightMap.copy(map);
+  lightMap.source = new THREE.Source(lightCanvas);
+  lightMap.needsUpdate = true;
+
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
@@ -394,9 +410,11 @@ export function createAsphaltTextures(maxAnisotropy = 4): AsphaltTexturePair {
 
   return {
     map,
+    lightMap,
     roughnessMap,
     dispose: () => {
       map.dispose();
+      lightMap.dispose();
       roughnessMap.dispose();
     },
   };

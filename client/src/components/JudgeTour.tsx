@@ -55,7 +55,7 @@ export const JUDGE_TOUR_STEPS: JudgeTourStep[] = [
     title: 'Deterministic root cause & .secpol what-if',
     body: [
       'AI Forensics cites exact #packets for every causal step and auto-discovers ANY .kev topology.',
-      'Policy Sandbox: toggle `deny aegis_ivi_t aegis/motor_write` off → live secpol diff, FFI verdict flips, EPERM → EOK.',
+      'Policy Sandbox: turn off “Omit aegis/motor_write from aegis_ivi_t” to see the allow-list diff, FFI verdict and EPERM → EOK.',
       'Press “Test Policy in Live Sandbox” to replay the predicted outcome on the 3D EVs.',
     ],
     target: '.trace-wb-body',
@@ -138,22 +138,19 @@ export function JudgeTour({ step, onPrev, onNext, onExit, onJump }: JudgeTourPro
       <div className="judge-tour-card" role="dialog" aria-modal="false" aria-label="60-second guided judge tour">
         <div className="judge-tour-head">
           <span className="judge-tour-kicker mono">
-            <Compass size={12} /> Judge Tour · {spec.kicker}
+            <Compass size={14} /> Judge Tour · {spec.kicker}
           </span>
-          <span className="judge-tour-step mono">
-            {step + 1}/{JUDGE_TOUR_STEPS.length}
-          </span>
-          <button type="button" className="judge-tour-exit" onClick={onExit} aria-label="Exit judge tour (Escape)" title="Exit (Esc)">
-            <X size={13} />
-          </button>
+          <h3 className="judge-tour-title">{spec.title}</h3>
         </div>
-        <h3 className="judge-tour-title">{spec.title}</h3>
         <ul className="judge-tour-body">
           {spec.body.map((line) => (
             <li key={line}>{line}</li>
           ))}
         </ul>
         <div className="judge-tour-foot">
+          <span className="judge-tour-step mono">
+            {step + 1}/{JUDGE_TOUR_STEPS.length}
+          </span>
           <div className="judge-tour-dots" role="tablist" aria-label="Tour steps">
             {JUDGE_TOUR_STEPS.map((s, i) => (
               <button
@@ -174,6 +171,9 @@ export function JudgeTour({ step, onPrev, onNext, onExit, onJump }: JudgeTourPro
           <button type="button" className="pill-btn judge-tour-next active-pill" onClick={last ? onExit : onNext}>
             <span>{last ? 'Finish' : 'Next'}</span>
             {!last && <ChevronRight size={12} />}
+          </button>
+          <button type="button" className="judge-tour-exit" onClick={onExit} aria-label="Exit judge tour (Escape)" title="Exit (Esc)">
+            <X size={14} />
           </button>
         </div>
       </div>

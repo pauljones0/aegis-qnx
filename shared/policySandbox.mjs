@@ -63,19 +63,38 @@ export function policyActuation(ctx) {
  */
 export function simulatePolicyOutcome(overrides, faults) {
   const w = createHighwayWorld(2026);
-  const monoAct = () => ({ torqueNm: plannerCruiseTorque(w.mono.speedMps), brakePct: 0, alive: true });
+  const monoCruise = () => ({ torqueNm: plannerCruiseTorque(w.mono.speedMps), brakePct: 0, alive: true });
   for (let i = 0; i < 14; i += 1) {
-    stepHighwayWorld(w, { torqueNm: plannerCruiseTorque(w.qnx.speedMps), brakePct: 0, alive: true }, monoAct(), 0.05, { evasiveEnabled: false });
+    stepHighwayWorld(w, { torqueNm: plannerCruiseTorque(w.qnx.speedMps), brakePct: 0, alive: true }, monoCruise(), 0.05, { evasiveEnabled: false });
   }
   triggerCutInHazard(w, 38.0, 4.0);
   const fset = new Set(faults);
+  const monoHasSurge = fset.has('rogue_motor');
+  const monoAct = () => monoHasSurge ? { torqueNm: 350, brakePct: 0, alive: true } : monoCruise();
   let lidarDown = fset.has('kill_lidar') ? 3 : 0;
   let plannerDown = fset.has('segv_planner') ? 2 : 0;
-  const startSpeed = w.qnx.speedMps;
-  let peakSpeed = startSpeed;
-  let impactSpeed = 0;
-  let ticks = 0;
-  for (; ticks < 320; ticks += 1) {
+  const startTelemetry = (lane) => ({
+    startSpeedMps: lane.speedMps,
+    peakSpeedMps: lane.speedMps,
+    impactSpeedMps: 0,
+    stopSpeedMps: lane.speedMps,
+    stopMarginM: lane.obstacleDistM,
+    collided: false,
+    ticks: 0,
+  });
+  const finished = (lane) => lane.collided || (lane.stopSpeedMps <= 0.05 && lane.ticks > 4);
+  const record = (telemetry, lane, ticks) => {
+    if (finished(telemetry)) return;
+    telemetry.impactSpeedMps = lane.impactSpeedMps ?? 0;
+    telemetry.peakSpeedMps = Math.max(telemetry.peakSpeedMps, lane.speedMps, telemetry.impactSpeedMps);
+    telemetry.stopSpeedMps = lane.speedMps;
+    telemetry.stopMarginM = Math.max(0, lane.obstacleDistM);
+    telemetry.collided = lane.collided;
+    telemetry.ticks = ticks;
+  };
+  const qnx = startTelemetry(w.qnx);
+  const mono = startTelemetry(w.mono);
+  for (let ticks = 1; ticks <= 320; ticks += 1) {
     if (lidarDown > 0) lidarDown -= 1;
     if (plannerDown > 0) plannerDown -= 1;
     const act = policyActuation({
@@ -85,29 +104,18 @@ export function simulatePolicyOutcome(overrides, faults) {
       faults: fset,
       overrides,
     });
-    const preSpeed = w.qnx.speedMps;
     stepHighwayWorld(w, { torqueNm: act.torqueNm, brakePct: act.brakePct, alive: true }, monoAct(), 0.05, { evasiveEnabled: false });
-    peakSpeed = Math.max(peakSpeed, w.qnx.speedMps);
-    if (w.qnx.collided) {
-      impactSpeed = preSpeed;
-      break;
-    }
-    if (w.qnx.speedMps <= 0.05 && ticks > 4) break;
+    record(qnx, w.qnx, ticks);
+    record(mono, w.mono, ticks);
+    if (finished(qnx) && finished(mono)) break;
   }
-  return {
-    collided: Boolean(w.qnx.collided),
-    stopMarginM: Number(Math.max(0, w.qnx.obstacleDistM).toFixed(2)),
-    impactSpeedMps: Number(impactSpeed.toFixed(2)),
-    peakSpeedMps: Number(peakSpeed.toFixed(2)),
-    startSpeedMps: Number(startSpeed.toFixed(2)),
-    ticks,
-  };
+  return { ...qnx, mono };
 }
 
 export const POLICY_RULES = [
   {
     id: 'deny_ivi_motor_write',
-    label: 'deny aegis_ivi_t aegis/motor_write',
+    label: 'Omit aegis/motor_write from aegis_ivi_t',
     axis: 'Privilege',
     kind: 'secpol',
     file: 'qnx/aegis.secpol',
@@ -116,7 +124,7 @@ export const POLICY_RULES = [
   },
   {
     id: 'deny_ivi_brake_write',
-    label: 'deny aegis_ivi_t aegis/brake_write',
+    label: 'Omit aegis/brake_write from aegis_ivi_t',
     axis: 'Privilege',
     kind: 'secpol',
     file: 'qnx/aegis.secpol',
@@ -169,18 +177,14 @@ function normalizeState(state) {
 
 function secpolIviBlock(st) {
   const denied = [];
-  if (st.deny_ivi_brake_write) denied.push('aegis/brake_write');
-  if (st.deny_ivi_motor_write) denied.push('aegis/motor_write');
-  denied.push('aegis/lidar_*', 'channel_connect:aegis_lidar_t', 'prio > 10');
+  if (st.deny_ivi_brake_write) denied.push('brake_write');
+  if (st.deny_ivi_motor_write) denied.push('motor_write');
+  denied.push('LiDAR IPC', 'prio > 10');
   const lines = [
-    '# === ECU 5: aegis-infotainment (UID 200, Prio 10 — UNTRUSTED WORKLOAD) ===',
-    `# Intentionally DENIED: ${denied.join(', ')}`,
+    `# UID 200 denied: ${denied.join(', ')}`,
     'allow aegis_ivi_t self:ability {',
-    '    nonroot',
-    '    prot_exec',
-    '    map_fixed',
+    '    nonroot prot_exec map_fixed trace',
     '    priority:1-10',
-    '    trace',
     '    channel_connect:devb_t,slogger_t,pipe_t,aegis_brake_t,aegis_motor_t',
   ];
   if (!st.deny_ivi_brake_write) lines.push('    aegis/brake_write');
@@ -193,9 +197,8 @@ const C11_SNIPPETS = {
   shm_handle_pid_scope: {
     secure: [
       '/* qnx/aegis_lidar.c — DCMD_AEGIS_GET_SHM */',
-      'if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &handle, 0) != 0) {',
+      'if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &handle, 0) != 0)',
       '    return errno ? errno : EACCES;   /* non-target PID -> ESRCH */',
-      '}',
     ],
     weak: [
       '/* qnx/aegis_lidar.c — DCMD_AEGIS_GET_SHM */',
@@ -285,6 +288,7 @@ export function evaluatePolicy(stateIn) {
   const outcomes = [
     {
       id: 'deny_ivi_motor_write',
+      label: 'Motor torque spoof · +350 N·m',
       attack: 'devctl(/dev/aegis/motor, DCMD_AEGIS_SET_TORQUE, +350 N·m) · uid=200',
       secureResult: 'EPERM',
       result: st.deny_ivi_motor_write ? 'EPERM' : 'EOK',
@@ -295,6 +299,7 @@ export function evaluatePolicy(stateIn) {
     },
     {
       id: 'deny_ivi_brake_write',
+      label: 'Brake spoof · 0% AEB',
       attack: 'devctl(/dev/aegis/actuator, DCMD_AEGIS_SET_CMD, brake 0%) · uid=200',
       secureResult: 'EPERM',
       result: st.deny_ivi_brake_write ? 'EPERM' : 'EOK',
@@ -305,6 +310,7 @@ export function evaluatePolicy(stateIn) {
     },
     {
       id: 'shm_handle_pid_scope',
+      label: 'Point-cloud handle hijack',
       attack: 'shm_open_handle(180-ray point cloud) · aegis-infotainment',
       secureResult: 'ESRCH',
       result: st.shm_handle_pid_scope ? 'ESRCH' : 'EOK',
@@ -315,6 +321,7 @@ export function evaluatePolicy(stateIn) {
     },
     {
       id: 'sched_sporadic_budget',
+      label: 'Priority-10 CPU flood',
       attack: 'CPU flood (hog 450ms) @ prio 10 · uid=200',
       secureResult: 'PRIO 10 -> 2',
       result: st.sched_sporadic_budget ? 'PRIO 10 -> 2' : 'PRIO 10 (unbounded)',
@@ -325,6 +332,7 @@ export function evaluatePolicy(stateIn) {
     },
     {
       id: 'watchdog_35ms',
+      label: 'LiDAR / Planner process faults',
       attack: 'SIGKILL aegis-lidar / SIGSEGV aegis-planner',
       secureResult: '35ms AEB HOLD',
       result: st.watchdog_35ms ? '35ms AEB HOLD' : 'STALE CMD LATCHED',
