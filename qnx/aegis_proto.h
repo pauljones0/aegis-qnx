@@ -2,6 +2,8 @@
 #define AEGIS_PROTO_H
 
 #include <devctl.h>
+#include <stdatomic.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/trace.h>
@@ -156,15 +158,16 @@ typedef struct {
 } aegis_actuator_status_t;
 
 typedef struct {
-    uint32_t tick;
-    uint32_t ray_count;
-    uint32_t hazard_active;
-    uint32_t flags;
-    double   min_front_m;
-    double   left_gap_m;
-    double   right_gap_m;
-    float    ranges_m[AEGIS_LIDAR_RAYS];
-    float    intensities[AEGIS_LIDAR_RAYS];
+    atomic_uint seq;
+    atomic_uint tick;
+    atomic_uint ray_count;
+    atomic_uint hazard_active;
+    atomic_uint flags;
+    _Atomic double   min_front_m;
+    _Atomic double   left_gap_m;
+    _Atomic double   right_gap_m;
+    _Atomic float    ranges_m[AEGIS_LIDAR_RAYS];
+    _Atomic float    intensities[AEGIS_LIDAR_RAYS];
 } aegis_pointcloud_t;
 
 typedef struct {
@@ -184,12 +187,78 @@ typedef struct {
     uint32_t reserved;
 } aegis_ivi_stat_t;
 
+#define AEGIS_ASSERT_OFFSET(type, field, expected) \
+    _Static_assert(offsetof(type, field) == (expected), #type "." #field " wire offset changed")
+
 _Static_assert(sizeof(aegis_scan_t) == 72, "aegis_scan_t size must remain 72B");
+AEGIS_ASSERT_OFFSET(aegis_scan_t, tick, 0);
+AEGIS_ASSERT_OFFSET(aegis_scan_t, hazard_active, 4);
+AEGIS_ASSERT_OFFSET(aegis_scan_t, track_count, 8);
+AEGIS_ASSERT_OFFSET(aegis_scan_t, target_lane, 12);
+AEGIS_ASSERT_OFFSET(aegis_scan_t, ego_speed_mps, 16);
+AEGIS_ASSERT_OFFSET(aegis_scan_t, obstacle_dist_m, 24);
+AEGIS_ASSERT_OFFSET(aegis_scan_t, obstacle_rel_mps, 32);
+AEGIS_ASSERT_OFFSET(aegis_scan_t, lane_offset_m, 40);
+AEGIS_ASSERT_OFFSET(aegis_scan_t, target_speed_mps, 48);
+AEGIS_ASSERT_OFFSET(aegis_scan_t, adj_left_dist_m, 56);
+AEGIS_ASSERT_OFFSET(aegis_scan_t, adj_right_dist_m, 64);
+
 _Static_assert(sizeof(aegis_cmd_t) == 40, "aegis_cmd_t size must remain 40B");
+AEGIS_ASSERT_OFFSET(aegis_cmd_t, tick, 0);
+AEGIS_ASSERT_OFFSET(aegis_cmd_t, aeb_active, 4);
+AEGIS_ASSERT_OFFSET(aegis_cmd_t, source_pid, 8);
+AEGIS_ASSERT_OFFSET(aegis_cmd_t, flags, 12);
+AEGIS_ASSERT_OFFSET(aegis_cmd_t, brake_pct, 16);
+AEGIS_ASSERT_OFFSET(aegis_cmd_t, motor_torque_nm, 24);
+AEGIS_ASSERT_OFFSET(aegis_cmd_t, steer_rad, 32);
+
 _Static_assert(sizeof(aegis_motor_cmd_t) == 40, "aegis_motor_cmd_t size must remain 40B");
+AEGIS_ASSERT_OFFSET(aegis_motor_cmd_t, tick, 0);
+AEGIS_ASSERT_OFFSET(aegis_motor_cmd_t, torque_cut, 4);
+AEGIS_ASSERT_OFFSET(aegis_motor_cmd_t, source_pid, 8);
+AEGIS_ASSERT_OFFSET(aegis_motor_cmd_t, mode, 12);
+AEGIS_ASSERT_OFFSET(aegis_motor_cmd_t, torque_nm, 16);
+AEGIS_ASSERT_OFFSET(aegis_motor_cmd_t, regen_pct, 24);
+AEGIS_ASSERT_OFFSET(aegis_motor_cmd_t, target_speed_mps, 32);
+
 _Static_assert(sizeof(aegis_motor_status_t) == 72, "aegis_motor_status_t size must remain 72B");
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, current_tick, 0);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, last_cmd_tick, 4);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, torque_cut, 8);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, watchdog_tripped, 12);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, rogue_blocks, 16);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, last_err, 20);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, pid, 24);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, ability_denied_uid, 28);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, ability_denied_pid, 32);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, reserved, 36);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, torque_nm, 40);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, rpm, 48);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, power_kw, 56);
+AEGIS_ASSERT_OFFSET(aegis_motor_status_t, regen_pct, 64);
+
 _Static_assert(sizeof(aegis_actuator_status_t) == 64, "aegis_actuator_status_t size must remain 64B");
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, current_tick, 0);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, hazard_active, 4);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, last_cmd_tick, 8);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, aeb_active, 12);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, watchdog_tripped, 16);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, rogue_blocks, 20);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, last_err, 24);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, pid, 28);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, ability_denied_uid, 32);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, ability_denied_pid, 36);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, motor_cut_requested, 40);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, reserved, 44);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, brake_pct, 48);
+AEGIS_ASSERT_OFFSET(aegis_actuator_status_t, steer_rad, 56);
+
 _Static_assert(sizeof(aegis_lidar_shm_t) == 24, "aegis_lidar_shm_t size must remain 24B");
+AEGIS_ASSERT_OFFSET(aegis_lidar_shm_t, shm_handle, 0);
+AEGIS_ASSERT_OFFSET(aegis_lidar_shm_t, tick, 8);
+AEGIS_ASSERT_OFFSET(aegis_lidar_shm_t, ray_count, 12);
+AEGIS_ASSERT_OFFSET(aegis_lidar_shm_t, authorized_pid, 16);
+AEGIS_ASSERT_OFFSET(aegis_lidar_shm_t, byte_len, 20);
 
 #define DCMD_AEGIS_SET_SCAN          __DIOT(_DCMD_MISC, 1, aegis_scan_t)
 #define DCMD_AEGIS_GET_SCAN          __DIOF(_DCMD_MISC, 2, aegis_scan_t)

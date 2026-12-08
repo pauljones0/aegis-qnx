@@ -3,8 +3,11 @@ export function encodePcapng(
   meta?: { os?: string; app?: string; iface?: string },
 ): Uint8Array;
 
-export function decodePcapng(input: Uint8Array | ArrayBuffer): {
-  interfaces: Array<{ linkType: number; snapLen: number }>;
+export function decodePcapng(
+  input: Uint8Array | ArrayBuffer,
+  options?: { maxPackets?: number },
+): {
+  interfaces: Array<{ linkType: number; snapLen: number; tsBase?: 2 | 10; tsExponent?: number }>;
   packets: Array<{
     no: number;
     frameIndex: number;
@@ -53,4 +56,28 @@ export function decodePcapng(input: Uint8Array | ArrayBuffer): {
     }>;
   }>;
   littleEndian: boolean;
+};
+
+export interface PcapngStructField {
+  name: string;
+  cType: string;
+  value: string;
+  offset: number;
+  length: number;
+  note?: string;
+}
+
+export function buildPcapngStructLayers(
+  structId: number,
+  rawBytes: Uint8Array,
+  meta: Record<string, unknown>,
+): {
+  defaultSlice: { offset: number; length: number; name: string };
+  layers: Array<{
+    id: string;
+    title: string;
+    badge?: string;
+    defaultOpen?: boolean;
+    fields: PcapngStructField[];
+  }>;
 };

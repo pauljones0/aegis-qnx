@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,12 +13,42 @@ const ROOT = path.resolve(__dirname, '..');
 const QNXSHARK = path.join(ROOT, 'bin', 'qnxshark.mjs');
 const CHAOS_KEV = path.join(ROOT, 'captures', 'chaos_storm.kev');
 
-function main() {
+async function testEpipe(nodeBin) {
+  const child = spawn(nodeBin, [QNXSHARK, 'convert', CHAOS_KEV, '-'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  await new Promise((resolve, reject) => {
+    let stderr = '';
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error('EPIPE test timed out'));
+    }, 10000);
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    child.once('error', reject);
+    child.stdout.once('data', () => child.stdout.destroy());
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      try {
+        assert.equal(code, 0, `EPIPE must exit 0: ${stderr}`);
+        console.log('[PASS] qnxshark EPIPE exit=0 after downstream close');
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    });
+  });
+}
+
+async function main() {
   const nodeBin = process.execPath;
 
   // 1. Help exits 0
   const helpOut = execFileSync(nodeBin, [QNXSHARK, '--help'], { encoding: 'utf8' });
   assert.ok(helpOut.includes('qnxshark'), '--help must mention qnxshark');
+  const version = execFileSync(nodeBin, [QNXSHARK, '--version'], { encoding: 'utf8' });
+  const shortVersion = execFileSync(nodeBin, [QNXSHARK, '-v'], { encoding: 'utf8' });
+  assert.equal(version, shortVersion);
+  assert.match(version, /^qnxshark \d+\.\d+\.\d+/);
+  assert.equal(spawnSync(nodeBin, [QNXSHARK, '--not-a-flag'], { encoding: 'utf8' }).status, 2);
+  console.log('[PASS] qnxshark --version/-v and usage exit=2');
 
   // 2. Inspect with display filter (--json)
   const inspRaw = execFileSync(
@@ -35,6 +65,22 @@ function main() {
     'Filtered output must contain EPERM/ESRCH/SIGNAL',
   );
   console.log(`[PASS] qnxshark inspect (--filter + --json): ${insp.matchedPackets}/${insp.totalPackets} matched`);
+
+  const stdinInspect = spawnSync(
+    nodeBin,
+    [QNXSHARK, 'inspect', '--max-events', '1', '--limit', '1', '--json', '--', '-'],
+    { input: fs.readFileSync(CHAOS_KEV), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+  );
+  assert.equal(stdinInspect.status, 0, stdinInspect.stderr);
+  assert.equal(JSON.parse(stdinInspect.stdout).totalPackets, 1);
+  const stdinConvert = spawnSync(
+    nodeBin,
+    [QNXSHARK, 'convert', '--max-events', '1', '--stdout', '--', '-'],
+    { input: fs.readFileSync(CHAOS_KEV), maxBuffer: 32 * 1024 * 1024 },
+  );
+  assert.equal(stdinConvert.status, 0, stdinConvert.stderr.toString('utf8'));
+  assert.equal(decodePcapng(stdinConvert.stdout).packets.length, 1);
+  console.log('[PASS] qnxshark stdin input + -- sentinel + awaited binary stdout');
 
   // 3. Convert .kev -> .pcapng and decode round-trip
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qnxshark-cli-'));
@@ -68,13 +114,17 @@ function main() {
 
     // 5. Missing file / invalid filter must exit non-zero cleanly
     const badFile = spawnSync(nodeBin, [QNXSHARK, 'inspect', '/nonexistent/missing.kev'], { encoding: 'utf8' });
-    assert.notEqual(badFile.status, 0, 'Missing file must exit non-zero');
+    assert.equal(badFile.status, 1, 'Missing file must be runtime/I/O exit 1');
     const badFilter = spawnSync(nodeBin, [QNXSHARK, 'inspect', CHAOS_KEV, '--filter', 'unknown_field == 1'], { encoding: 'utf8' });
-    assert.notEqual(badFilter.status, 0, 'Invalid filter must exit non-zero');
+    assert.equal(badFilter.status, 2, 'Invalid filter must be usage exit 2');
     console.log('[PASS] qnxshark error exit paths verified');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+  await testEpipe(nodeBin);
 }
 
-main();
+main().catch((err) => {
+  console.error('CLI test FAILED:', err);
+  process.exitCode = 1;
+});

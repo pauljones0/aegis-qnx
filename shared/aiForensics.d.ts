@@ -46,6 +46,7 @@ export interface TraceForensicsReport {
     watchdogs: number;
     torqueCuts: number;
     monoCrit: number;
+    iviSched: number;
   };
   ffiAxes: FfiAxisSummary[];
   causalChain: CausalStep[];

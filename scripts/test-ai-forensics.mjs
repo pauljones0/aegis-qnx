@@ -110,6 +110,11 @@ async function main() {
     meta: { scenario: 'chaos_storm' },
   });
   assert.equal(qa.provider, 'offline-deterministic');
+  const rejectedByokProtocol = await askByokCopilot({
+    endpoint: 'file:///tmp/not-http', apiKey: 'dummy', question: 'Nominal?', packets: [],
+  });
+  assert.equal(rejectedByokProtocol.provider, 'offline-deterministic (BYOK fallback)');
+  assert.match(rejectedByokProtocol.byokError, /http: or https:/);
   assert.ok(qa.citedPackets.length >= 1);
   assert.equal(qa.citedPackets[0].errCode, 'ESRCH', `SHM hijack Q&A must cite ESRCH denial, got ${JSON.stringify(qa.citedPackets[0])}`);
   assert.equal(compileDisplayFilter(qa.suggestedFilter).valid, true);

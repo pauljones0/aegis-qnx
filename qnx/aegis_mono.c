@@ -69,6 +69,8 @@ static void *mono_infotainment_worker(void *arg) {
         g_worker_cpu_flood = 0;
         uint32_t do_rogue_brake = g_worker_rogue_brake;
         uint32_t do_rogue_motor = g_worker_rogue_motor;
+        g_worker_rogue_brake = 0;
+        g_worker_rogue_motor = 0;
 
         if (do_flood) {
             /* Temporal interference: in-process thread holds shared monolith lock during compute burst */

@@ -1,4 +1,5 @@
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <devctl.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -11,6 +12,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
+#include <limits.h>
 
 extern char **environ;
 #include <stdio.h>
@@ -122,6 +124,22 @@ static slog2_buffer_t g_slog = NULL;
 
 static int g_chid = -1;
 static int g_notify_id = -1;
+static volatile sig_atomic_t g_shutdown = 0;
+static uint64_t g_crash_window_ns[NUM_QNX_PROCS];
+static uint64_t g_respawn_not_before_ns[NUM_QNX_PROCS];
+static uint32_t g_rapid_crashes[NUM_QNX_PROCS];
+static uint32_t g_alive_since_tick[NUM_QNX_PROCS];
+
+static void on_shutdown_signal(int sig) {
+    (void)sig;
+    g_shutdown = 1;
+}
+
+static uint64_t monotonic_ns(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec;
+}
 
 #define MAX_EVENTS 16
 typedef struct {
@@ -549,6 +567,8 @@ static void start_qnx_proc(int idx, int is_respawn) {
         p->pid = pid;
         p->alive = 1;
         p->respawn_at_tick = -1;
+        g_alive_since_tick[idx] = g_tick;
+        g_respawn_not_before_ns[idx] = 0;
         if (is_respawn) {
             p->restarts++;
             g_total_respawns++;
@@ -712,6 +732,25 @@ static void drain_pulses_and_reap(int allow_respawn) {
                 g_procs[i].alive = 0;
                 g_procs[i].last_signal = sig;
                 g_procs[i].respawn_at_tick = (int)g_tick + g_respawn_window;
+                g_respawn_not_before_ns[i] = 0;
+                uint64_t now_ns = monotonic_ns();
+                uint32_t healthy_ticks = g_tick - g_alive_since_tick[i];
+                if (now_ns == 0 || g_crash_window_ns[i] == 0 ||
+                    now_ns - g_crash_window_ns[i] > 2000000000ULL || healthy_ticks > 4u) {
+                    g_crash_window_ns[i] = now_ns;
+                    g_rapid_crashes[i] = 0;
+                }
+                g_rapid_crashes[i]++;
+                if (!g_in_reset && g_rapid_crashes[i] > 4u && now_ns > 0) {
+                    uint64_t backoff_ms = 250ULL * (uint64_t)(g_rapid_crashes[i] - 4u);
+                    if (backoff_ms > 2000ULL) backoff_ms = 2000ULL;
+                    g_respawn_not_before_ns[i] = now_ns + backoff_ms * 1000000ULL;
+                    if (g_procs[i].respawn_at_tick < (int)g_tick + 2) {
+                        g_procs[i].respawn_at_tick = (int)g_tick + 2;
+                    }
+                    push_event("CRASH-LOOP BACKOFF %s rapid_crashes=%u delay_ms=%llu",
+                               g_procs[i].name, g_rapid_crashes[i], (unsigned long long)backoff_ms);
+                }
                 if (i == IDX_LIDAR && g_lidar_fd >= 0) {
                     close(g_lidar_fd); g_lidar_fd = -1;
                 } else if (i == IDX_MOTOR && g_motor_fd >= 0) {
@@ -736,52 +775,75 @@ static void drain_pulses_and_reap(int allow_respawn) {
         }
     }
 
-    if (!allow_respawn || g_in_reset) return;
+    if (!allow_respawn || g_in_reset || g_shutdown) return;
 
     for (int i = 0; i < NUM_QNX_PROCS; i++) {
+        uint64_t now_ns = monotonic_ns();
         if (!g_procs[i].alive && g_procs[i].respawn_at_tick >= 0 &&
-            (int)g_tick >= g_procs[i].respawn_at_tick) {
+            (int)g_tick >= g_procs[i].respawn_at_tick &&
+            (g_respawn_not_before_ns[i] == 0 || (now_ns > 0 && now_ns >= g_respawn_not_before_ns[i]))) {
             start_qnx_proc(i, 1);
         }
     }
 }
 
-static int parse_double(const char *line, const char *key, double *out) {
+static const char *find_json_value(const char *line, const char *key) {
     char pat[48];
-    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    int n = snprintf(pat, sizeof(pat), "\"%s\"", key);
+    if (n < 0 || (size_t)n >= sizeof(pat)) return NULL;
     const char *p = strstr(line, pat);
-    if (!p) return 0;
-    const char *start = p + strlen(pat);
+    if (p == NULL) return NULL;
+    p += (size_t)n;
+    while (isspace((unsigned char)*p)) p++;
+    if (*p != ':') return NULL;
+    p++;
+    while (isspace((unsigned char)*p)) p++;
+    return p;
+}
+
+static int is_value_delimiter(char c) {
+    return c == '\0' || c == ',' || c == '}' || c == ']' || isspace((unsigned char)c);
+}
+
+static int parse_double(const char *line, const char *key, double *out) {
+    const char *start = find_json_value(line, key);
+    if (start == NULL) return 0;
     char *endp = NULL;
+    errno = 0;
     double v = strtod(start, &endp);
-    if (endp == start || !aegis_isfinite(v)) return 0;
+    if (endp == start || errno == ERANGE || !aegis_isfinite(v) || !is_value_delimiter(*endp)) return 0;
     *out = v;
     return 1;
 }
 
 static int parse_uint(const char *line, const char *key, uint32_t *out) {
-    char pat[48];
-    snprintf(pat, sizeof(pat), "\"%s\":", key);
-    const char *p = strstr(line, pat);
-    if (!p) return 0;
-    p += strlen(pat);
-    while (*p == ' ') p++;
-    if (strncmp(p, "true", 4) == 0) { *out = 1; return 1; }
-    if (strncmp(p, "false", 5) == 0) { *out = 0; return 1; }
-    *out = (uint32_t)strtoul(p, NULL, 10);
+    const char *p = find_json_value(line, key);
+    if (p == NULL) return 0;
+    if (strncmp(p, "true", 4) == 0 && is_value_delimiter(p[4])) { *out = 1; return 1; }
+    if (strncmp(p, "false", 5) == 0 && is_value_delimiter(p[5])) { *out = 0; return 1; }
+    if (*p == '-' || *p == '+') return 0;
+    char *endp = NULL;
+    errno = 0;
+    unsigned long v = strtoul(p, &endp, 10);
+    if (endp == p || errno == ERANGE || v > UINT32_MAX || !is_value_delimiter(*endp)) return 0;
+    *out = (uint32_t)v;
     return 1;
 }
 
 static int parse_string(const char *line, const char *key, char *out, size_t cap) {
-    char pat[48];
-    snprintf(pat, sizeof(pat), "\"%s\":\"", key);
-    const char *p = strstr(line, pat);
-    if (!p) return 0;
-    p += strlen(pat);
+    const char *p = find_json_value(line, key);
+    if (p == NULL || *p != '"' || cap == 0) return 0;
+    p++;
     size_t i = 0;
-    while (*p && *p != '"' && i + 1 < cap) {
+    while (*p && *p != '"') {
+        if (*p == '\\') {
+            p++;
+            if (*p == '\0') return 0;
+        }
+        if (i + 1 >= cap) return 0;
         out[i++] = *p++;
     }
+    if (*p != '"') return 0;
     out[i] = '\0';
     return 1;
 }
@@ -859,39 +921,41 @@ static void attempt_shm_hijack_test(void) {
 }
 
 static void handle_chaos(const char *line) {
-    if (strstr(line, "\"kill_lidar\"")) {
+    char fault[32] = {0};
+    if (!parse_string(line, "fault", fault, sizeof(fault))) return;
+    if (strcmp(fault, "kill_lidar") == 0) {
         push_event("CHAOS INJECTED: SIGKILL -> lidar & mono");
         if (g_procs[IDX_LIDAR].alive) kill(g_procs[IDX_LIDAR].pid, SIGKILL);
         if (g_mono_alive) kill(g_mono_pid, SIGKILL);
-    } else if (strstr(line, "\"kill_motor\"")) {
+    } else if (strcmp(fault, "kill_motor") == 0) {
         push_event("CHAOS INJECTED: SIGKILL -> motor & mono");
         if (g_procs[IDX_MOTOR].alive) kill(g_procs[IDX_MOTOR].pid, SIGKILL);
         if (g_mono_alive) kill(g_mono_pid, SIGKILL);
-    } else if (strstr(line, "\"segv_planner\"")) {
+    } else if (strcmp(fault, "segv_planner") == 0) {
         push_event("CHAOS INJECTED: SIGSEGV fault -> planner & mono");
         if (g_procs[IDX_PLANNER].alive) kill(g_procs[IDX_PLANNER].pid, SIGUSR1);
         if (g_mono_alive) kill(g_mono_pid, SIGUSR1);
-    } else if (strstr(line, "\"cpu_flood\"")) {
+    } else if (strcmp(fault, "cpu_flood") == 0) {
         push_event("CHAOS INJECTED: CPU flood (prio %d infotainment & mono worker)", PRIO_INFOTAINMENT);
         aegis_ivi_cmd_t icmd = { .kind = AEGIS_IVI_CMD_CPU_FLOOD };
         send_ivi_cmd(&icmd);
         g_mono_pending_fault |= MONO_FAULT_CPU_FLOOD;
-    } else if (strstr(line, "\"rogue_brake\"")) {
+    } else if (strcmp(fault, "rogue_brake") == 0) {
         push_event("CHAOS INJECTED: Rogue DCMD_AEGIS_SET_CMD from uid=%u & mono thread",
                    AEGIS_INFOTAINMENT_UID);
         aegis_ivi_cmd_t icmd = { .kind = AEGIS_IVI_CMD_ROGUE_BRAKE };
         send_ivi_cmd(&icmd);
         g_mono_pending_fault |= MONO_FAULT_ROGUE_BRAKE;
-    } else if (strstr(line, "\"rogue_motor\"")) {
+    } else if (strcmp(fault, "rogue_motor") == 0) {
         push_event("CHAOS INJECTED: Rogue DCMD_AEGIS_SET_TORQUE (+350 N*m) from uid=%u & mono thread",
                    AEGIS_INFOTAINMENT_UID);
         aegis_ivi_cmd_t icmd = { .kind = AEGIS_IVI_CMD_ROGUE_MOTOR };
         send_ivi_cmd(&icmd);
         g_mono_pending_fault |= MONO_FAULT_ROGUE_MOTOR;
-    } else if (strstr(line, "\"shm_hijack\"")) {
+    } else if (strcmp(fault, "shm_hijack") == 0) {
         push_event("CHAOS INJECTED: UID-200 shm_open_handle() hijack attempt on planner LiDAR handle");
         attempt_shm_hijack_test();
-    } else if (strstr(line, "\"chaos_storm\"")) {
+    } else if (strcmp(fault, "chaos_storm") == 0) {
         push_event("CHAOS STORM INJECTED: CPU flood (SCHED_SPORADIC) + UID-200 brake/motor spoofs + SHM hijack + SIGKILL lidar & mono");
         attempt_shm_hijack_test();
         aegis_ivi_cmd_t bcmd = { .kind = AEGIS_IVI_CMD_ROGUE_BRAKE };
@@ -1064,13 +1128,22 @@ static void handle_inject(const char *line) {
     }
 }
 
-static void handle_trace_start(const char *line) {
-    char pbuf[128] = {0};
-    if (parse_string(line, "path", pbuf, sizeof(pbuf)) &&
-        strncmp(pbuf, "/dev/shmem/", 11) == 0 &&
-        strstr(pbuf, "..") == NULL) {
-        snprintf(g_trace_path, sizeof(g_trace_path), "%s", pbuf);
+static int valid_trace_path(const char *path) {
+    static const char prefix[] = "/dev/shmem/";
+    size_t prefix_len = sizeof(prefix) - 1;
+    if (strncmp(path, prefix, prefix_len) != 0) return 0;
+    const char *name = path + prefix_len;
+    if (*name == '\0' || strstr(name, "..") != NULL) return 0;
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
+        if (!(isalnum(*p) || *p == '.' || *p == '_' || *p == '-')) return 0;
     }
+    return 1;
+}
+
+static int handle_trace_start(const char *line) {
+    char pbuf[128] = {0};
+    if (!parse_string(line, "path", pbuf, sizeof(pbuf)) || !valid_trace_path(pbuf)) return -1;
+    snprintf(g_trace_path, sizeof(g_trace_path), "%s", pbuf);
     if (g_tracelogger_pid > 0) {
         kill(g_tracelogger_pid, SIGINT);
         waitpid_retry(g_tracelogger_pid, NULL, 0);
@@ -1087,15 +1160,61 @@ static void handle_trace_start(const char *line) {
         execv("/system/bin/tracelogger", argv);
         _exit(127);
     }
+    if (pid < 0) return 0;
     g_tracelogger_pid = pid;
+    return 1;
 }
 
 static void handle_trace_stop(void) {
     if (g_tracelogger_pid > 0) {
-        kill(g_tracelogger_pid, SIGINT);
-        waitpid_retry(g_tracelogger_pid, NULL, 0);
+        pid_t pid = g_tracelogger_pid;
+        kill(pid, SIGINT);
+        for (int i = 0; i < 100; i++) {
+            if (waitpid_retry(pid, NULL, WNOHANG) == pid) {
+                g_tracelogger_pid = -1;
+                return;
+            }
+            sleep_ms(5);
+        }
+        kill(pid, SIGKILL);
+        (void)waitpid_retry(pid, NULL, 0);
         g_tracelogger_pid = -1;
     }
+}
+
+static void shutdown_children(void) {
+    g_in_reset = 1;
+    handle_trace_stop();
+    for (int i = 0; i < NUM_QNX_PROCS; i++) {
+        if (g_procs[i].alive && g_procs[i].pid > 0) kill(g_procs[i].pid, SIGTERM);
+    }
+    if (g_mono_alive && g_mono_pid > 0) kill(g_mono_pid, SIGTERM);
+    for (int i = 0; i < 40; i++) {
+        drain_pulses_and_reap(0);
+        int alive = g_mono_alive ? 1 : 0;
+        for (int j = 0; j < NUM_QNX_PROCS; j++) alive += g_procs[j].alive ? 1 : 0;
+        if (alive == 0) break;
+        sleep_ms(5);
+    }
+    for (int i = 0; i < NUM_QNX_PROCS; i++) {
+        if (g_procs[i].alive && g_procs[i].pid > 0) {
+            kill(g_procs[i].pid, SIGKILL);
+            (void)waitpid_retry(g_procs[i].pid, NULL, 0);
+            g_procs[i].alive = 0;
+        }
+    }
+    if (g_mono_alive && g_mono_pid > 0) {
+        kill(g_mono_pid, SIGKILL);
+        (void)waitpid_retry(g_mono_pid, NULL, 0);
+        g_mono_alive = 0;
+    }
+    if (g_lidar_fd >= 0) close(g_lidar_fd);
+    if (g_motor_fd >= 0) close(g_motor_fd);
+    if (g_brake_fd >= 0) close(g_brake_fd);
+    if (g_ivi_cmd_fd >= 0) close(g_ivi_cmd_fd);
+    if (g_ivi_stat_fd >= 0) close(g_ivi_stat_fd);
+    g_lidar_fd = g_motor_fd = g_brake_fd = g_ivi_cmd_fd = g_ivi_stat_fd = -1;
+    g_in_reset = 0;
 }
 
 static void write_kev_chunk_reply(int fd, uint32_t offset, uint32_t req_len) {
@@ -1112,11 +1231,11 @@ static void write_kev_chunk_reply(int fd, uint32_t offset, uint32_t req_len) {
     int kfd = open(g_trace_path, O_RDONLY | O_CLOEXEC);
     if (kfd >= 0) {
         if (lseek(kfd, (off_t)offset, SEEK_SET) >= 0) {
-            got = read(kfd, raw, req_len);
+            got = read_full_retry(kfd, raw, req_len);
             if (got > 0) {
                 off_t cur = lseek(kfd, 0, SEEK_CUR);
                 off_t end = lseek(kfd, 0, SEEK_END);
-                eof = (cur >= end) ? 1 : 0;
+                eof = (cur < 0 || end < 0 || cur >= end) ? 1 : 0;
             } else {
                 got = 0;
                 eof = 1;
@@ -1144,7 +1263,7 @@ static void write_kev_chunk_reply(int fd, uint32_t offset, uint32_t req_len) {
     int n = snprintf(resp, sizeof(resp),
                      "{\"ack\":\"fetch_kev\",\"offset\":%u,\"next_offset\":%u,\"eof\":%s,\"bytes\":%zu,\"data\":\"%s\"}\n",
                      offset, (unsigned)(offset + ugot), eof ? "true" : "false", ugot, b64);
-    if (n > 0) {
+    if (n >= 0 && (size_t)n < sizeof(resp)) {
         (void)write_full_retry(fd, resp, (size_t)n);
     }
 }
@@ -1168,6 +1287,10 @@ static void handle_reset(void) {
     g_wire_tap_count = 0;
     g_mono_pending_fault = MONO_FAULT_NONE;
     g_mono_has_override = 0;
+    memset(g_crash_window_ns, 0, sizeof(g_crash_window_ns));
+    memset(g_respawn_not_before_ns, 0, sizeof(g_respawn_not_before_ns));
+    memset(g_rapid_crashes, 0, sizeof(g_rapid_crashes));
+    memset(g_alive_since_tick, 0, sizeof(g_alive_since_tick));
 
     for (int i = 0; i < NUM_QNX_PROCS; i++) {
         if (g_procs[i].alive && g_procs[i].pid > 0) {
@@ -1429,10 +1552,13 @@ static void serve_stream(int fd) {
     char buf[4096];
     size_t used = 0;
     int skipping_overflow = 0;
-    for (;;) {
+    while (!g_shutdown) {
         ssize_t n = read(fd, buf + used, sizeof(buf) - 1 - used);
         if (n <= 0) {
-            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && errno == EINTR) {
+                if (g_shutdown) break;
+                continue;
+            }
             break;
         }
         used += (size_t)n;
@@ -1459,9 +1585,11 @@ static void serve_stream(int fd) {
                     const char *ack = "{\"ack\":\"inject\"}\n";
                     (void)write_full_retry(fd, ack, strlen(ack));
                 } else if (strcmp(cmd_type, "trace_start") == 0) {
-                    handle_trace_start(start);
-                    const char *ack = "{\"ack\":\"trace_start\"}\n";
-                    (void)write_full_retry(fd, ack, strlen(ack));
+                    int trc = handle_trace_start(start);
+                    const char *reply = trc > 0
+                        ? "{\"ack\":\"trace_start\"}\n"
+                        : trc < 0 ? "{\"error\":\"invalid_trace_path\"}\n" : "{\"error\":\"trace_start_failed\"}\n";
+                    (void)write_full_retry(fd, reply, strlen(reply));
                 } else if (strcmp(cmd_type, "trace_stop") == 0) {
                     handle_trace_stop();
                     const char *ack = "{\"ack\":\"trace_stop\"}\n";
@@ -1475,6 +1603,9 @@ static void serve_stream(int fd) {
                     handle_reset();
                     const char *ack = "{\"ack\":\"reset\"}\n";
                     (void)write_full_retry(fd, ack, strlen(ack));
+                } else {
+                    const char *err = "{\"error\":\"unknown_command\"}\n";
+                    (void)write_full_retry(fd, err, strlen(err));
                 }
             }
             start = nl + 1;
@@ -1524,6 +1655,14 @@ int main(int argc, char *argv[]) {
     }
 
     signal(SIGPIPE, SIG_IGN);
+    struct sigaction shutdown_sa;
+    memset(&shutdown_sa, 0, sizeof(shutdown_sa));
+    shutdown_sa.sa_handler = on_shutdown_signal;
+    sigemptyset(&shutdown_sa.sa_mask);
+    if (sigaction(SIGINT, &shutdown_sa, NULL) != 0 || sigaction(SIGTERM, &shutdown_sa, NULL) != 0) {
+        perror("sigaction shutdown");
+        return EXIT_FAILURE;
+    }
 
     struct sched_param sp;
     memset(&sp, 0, sizeof(sp));
@@ -1588,11 +1727,16 @@ int main(int argc, char *argv[]) {
     }
 
     handle_reset();
+    if (g_shutdown) {
+        shutdown_children();
+        return EXIT_SUCCESS;
+    }
 
     if (serial_dev != NULL) {
         int sfd = open_serial_raw(serial_dev);
         if (sfd < 0) {
             perror("open serial");
+            shutdown_children();
             return EXIT_FAILURE;
         }
         printf("AEGIS_GUARDIAN_READY transport=serial dev=%s pid=%d ability=%d motor_ability=%d\n",
@@ -1600,12 +1744,14 @@ int main(int argc, char *argv[]) {
         fflush(stdout);
         serve_stream(sfd);
         close(sfd);
+        shutdown_children();
         return EXIT_SUCCESS;
     }
 
     int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (srv < 0) {
         perror("socket");
+        shutdown_children();
         return EXIT_FAILURE;
     }
     int yes = 1;
@@ -1618,15 +1764,19 @@ int main(int argc, char *argv[]) {
     if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(srv, 4) != 0) {
         perror("bind/listen");
         close(srv);
+        shutdown_children();
         return EXIT_FAILURE;
     }
     printf("AEGIS_GUARDIAN_READY transport=tcp port=%d pid=%d ability=%d motor_ability=%d\n",
            tcp_port, (int)getpid(), g_brake_ability, g_motor_write_ability);
     fflush(stdout);
-    for (;;) {
+    while (!g_shutdown) {
         int cli = accept(srv, NULL, NULL);
         if (cli < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR) {
+                if (g_shutdown) break;
+                continue;
+            }
             break;
         }
         set_cloexec(cli);
@@ -1636,5 +1786,6 @@ int main(int argc, char *argv[]) {
         close(cli);
     }
     close(srv);
+    shutdown_children();
     return EXIT_SUCCESS;
 }

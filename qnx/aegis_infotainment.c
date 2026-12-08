@@ -53,6 +53,36 @@ static void sleep_ms(int ms) {
     nanosleep(&ts, NULL);
 }
 
+static ssize_t read_full_retry(int fd, void *buf, size_t len) {
+    size_t done = 0;
+    uint8_t *p = (uint8_t *)buf;
+    while (done < len) {
+        ssize_t n = read(fd, p + done, len - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) break;
+        done += (size_t)n;
+    }
+    return (ssize_t)done;
+}
+
+static int write_full_retry(int fd, const void *buf, size_t len) {
+    size_t done = 0;
+    const uint8_t *p = (const uint8_t *)buf;
+    while (done < len) {
+        ssize_t n = write(fd, p + done, len - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        done += (size_t)n;
+    }
+    return 0;
+}
+
 static void send_stat(uint32_t kind, uint32_t count, int32_t last_err) {
     struct sched_param cur;
     memset(&cur, 0, sizeof(cur));
@@ -64,7 +94,7 @@ static void send_stat(uint32_t kind, uint32_t count, int32_t last_err) {
     st.last_err = last_err;
     st.sched_policy = (uint32_t)g_sched_policy;
     st.real_prio = cur.sched_priority;
-    (void)write(AEGIS_IVI_STAT_FD, &st, sizeof(st));
+    (void)write_full_retry(AEGIS_IVI_STAT_FD, &st, sizeof(st));
 }
 
 static void attempt_rogue_brake(void) {
@@ -163,7 +193,7 @@ static void poll_pipe_commands(void) {
             return;
         }
         aegis_ivi_cmd_t cmd;
-        ssize_t n = read(AEGIS_IVI_CMD_FD, &cmd, sizeof(cmd));
+        ssize_t n = read_full_retry(AEGIS_IVI_CMD_FD, &cmd, sizeof(cmd));
         if (n != (ssize_t)sizeof(cmd)) {
             return;
         }

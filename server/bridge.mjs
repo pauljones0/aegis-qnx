@@ -3,8 +3,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { parseKev } from '../shared/kevParser.mjs';
 import { decodePcapng, encodePcapng } from '../shared/pcapngCodec.mjs';
@@ -85,6 +86,8 @@ function parseArgs(argv) {
     qnxPort: 9101,
     serveDist: false,
     bootQemu: false,
+    host: '127.0.0.1',
+    allowRemoteTargets: process.env.AEGIS_ALLOW_REMOTE_TARGETS === '1',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -96,6 +99,12 @@ function parseArgs(argv) {
       opts.serveDist = true;
     } else if (arg === '--boot-qemu') {
       opts.bootQemu = true;
+    } else if (arg === '--allow-remote-targets') {
+      opts.allowRemoteTargets = true;
+    } else if (arg === '--host' && i + 1 < argv.length) {
+      opts.host = argv[++i];
+    } else {
+      throw new Error(`Unknown or incomplete argument: ${arg}`);
     }
   }
   return opts;
@@ -130,9 +139,9 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function readShaMap() {
+async function readShaMap(capturesDir = CAPTURES_DIR) {
   try {
-    const raw = await fsp.readFile(path.join(CAPTURES_DIR, 'SHA256SUMS'), 'utf8');
+    const raw = await fsp.readFile(path.join(capturesDir, 'SHA256SUMS'), 'utf8');
     const map = new Map();
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();
@@ -179,24 +188,24 @@ function summarizeFrames(frames) {
   };
 }
 
-async function listAvailableScenarios() {
+async function listAvailableScenarios(capturesDir = CAPTURES_DIR) {
   const existing = [];
   for (const id of VALID_SCENARIOS) {
-    if (fs.existsSync(path.join(CAPTURES_DIR, `${id}.jsonl`))) {
+    if (fs.existsSync(path.join(capturesDir, `${id}.jsonl`))) {
       existing.push(id);
     }
   }
   return existing;
 }
 
-async function loadCapture(scenario) {
+async function loadCapture(scenario, capturesDir = CAPTURES_DIR) {
   if (!VALID_SCENARIOS.has(scenario)) {
     throw new Error(`Invalid scenario: ${scenario}`);
   }
   const filename = `${scenario}.jsonl`;
-  const filePath = path.join(CAPTURES_DIR, filename);
-  const kevPath = path.join(CAPTURES_DIR, `${scenario}.kev`);
-  const [buf, shaMap] = await Promise.all([fsp.readFile(filePath), readShaMap()]);
+  const filePath = path.join(capturesDir, filename);
+  const kevPath = path.join(capturesDir, `${scenario}.kev`);
+  const [buf, shaMap] = await Promise.all([fsp.readFile(filePath), readShaMap(capturesDir)]);
   const actualSha = createHash('sha256').update(buf).digest('hex').toLowerCase();
   const expectedSha = shaMap.get(filename) ?? null;
   const frames = buf
@@ -290,10 +299,10 @@ function buildQuickPacketsFromFrames(frames) {
   return packets;
 }
 
-async function loadEvidence() {
+async function loadEvidence(capturesDir = CAPTURES_DIR) {
   const [rawMarkdown, shaMap] = await Promise.all([
     fsp.readFile(SPIKE_LOG_PATH, 'utf8'),
-    readShaMap(),
+    readShaMap(capturesDir),
   ]);
   const extractFence = (heading) => {
     const idx = rawMarkdown.indexOf(heading);
@@ -305,7 +314,7 @@ async function loadEvidence() {
   const checksums = await Promise.all(
     Array.from(shaMap.entries()).map(async ([file, expectedSha]) => {
       try {
-        const buf = await fsp.readFile(path.join(CAPTURES_DIR, file));
+        const buf = await fsp.readFile(path.join(capturesDir, file));
         const actualSha = createHash('sha256').update(buf).digest('hex').toLowerCase();
         return {
           file,
@@ -344,13 +353,13 @@ const QNX_API_INVENTORY = [
   { api: 'shm_create_handle + shm_open_handle (O_RDONLY, PID-scoped)', role: 'Zero-copy 180-ray SHM_ANON point cloud shared only with aegis-planner; UID-200 hijack denied by QNX kernel (ESRCH)', file: 'qnx/aegis_lidar.c, aegis_planner.c, aegis_infotainment.c' },
 ];
 
-async function buildAuditBundle() {
-  const scenarios = await listAvailableScenarios();
+async function buildAuditBundle(capturesDir = CAPTURES_DIR) {
+  const scenarios = await listAvailableScenarios(capturesDir);
   const [evidence, captures] = await Promise.all([
-    loadEvidence(),
+    loadEvidence(capturesDir),
     Promise.all(
       scenarios.map(async (id) => {
-        const cap = await loadCapture(id);
+        const cap = await loadCapture(id, capturesDir);
         return {
           id,
           title: SCENARIO_META[id].title,
@@ -383,113 +392,346 @@ async function buildAuditBundle() {
   };
 }
 
+function httpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function applySecurityHeaders(res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+}
+
 async function readBodyBuffer(req, limitBytes = UPLOAD_LIMIT_BYTES) {
+  const lengthHeader = req.headers['content-length'];
+  if (lengthHeader !== undefined) {
+    const declared = Number(lengthHeader);
+    if (!Number.isSafeInteger(declared) || declared < 0) throw httpError(400, 'Invalid Content-Length');
+    if (declared > limitBytes) {
+      const err = httpError(413, `Payload exceeds ${limitBytes} bytes`);
+      err.destroySocket = true;
+      throw err;
+    }
+  }
   return await new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
-    req.on('data', (chunk) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      req.off('aborted', onAborted);
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const onData = (chunk) => {
+      if (settled) return;
       total += chunk.length;
       if (total > limitBytes) {
-        const err = new Error(`Payload exceeds ${limitBytes} bytes`);
-        err.statusCode = 413;
-        reject(err);
+        const err = httpError(413, `Payload exceeds ${limitBytes} bytes`);
+        err.destroySocket = true;
         req.pause();
+        fail(err);
         return;
       }
       chunks.push(chunk);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    };
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks));
+    };
+    const onError = (err) => fail(err);
+    const onAborted = () => {
+      const err = httpError(400, 'Request body aborted');
+      err.destroySocket = true;
+      fail(err);
+    };
+    const timer = setTimeout(() => {
+      const err = httpError(408, 'Request body timeout');
+      err.destroySocket = true;
+      req.pause();
+      fail(err);
+    }, 15000);
+    req.on('data', onData);
+    req.once('end', onEnd);
+    req.once('error', onError);
+    req.once('aborted', onAborted);
   });
 }
 
 async function readJsonBody(req) {
   const buf = await readBodyBuffer(req, 1024 * 1024);
   if (buf.length === 0) return {};
-  return JSON.parse(buf.toString('utf8'));
+  let parsed;
+  try {
+    parsed = JSON.parse(buf.toString('utf8'));
+  } catch (err) {
+    if (err instanceof SyntaxError) throw httpError(400, 'Malformed JSON');
+    throw err;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw httpError(400, 'JSON body must be an object');
+  return parsed;
 }
 
-function sendJson(res, status, payload) {
-  const body = JSON.stringify(payload);
+function sendJson(res, status, payload, extraHeaders = {}) {
+  applySecurityHeaders(res);
+  const body = JSON.stringify(payload, (_key, value) => typeof value === 'bigint' ? value.toString() : value);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body),
+    ...extraHeaders,
   });
-  res.end(body);
+  res.end(res.req?.method === 'HEAD' ? undefined : body);
 }
 
-async function serveStatic(reqPath, res) {
+function sendBuffer(res, buffer, headers = {}) {
+  applySecurityHeaders(res);
+  res.writeHead(200, { 'Content-Length': buffer.length, ...headers });
+  res.end(res.req?.method === 'HEAD' ? undefined : buffer);
+}
+
+const STATIC_FILE_EXTENSIONS = new Set([
+  '.js', '.mjs', '.css', '.png', '.json', '.jsonl', '.kev', '.pcapng', '.wasm', '.svg', '.html',
+  '.ico', '.glb', '.lua', '.md',
+]);
+
+async function serveStatic(reqPath, res, distDir) {
+  applySecurityHeaders(res);
   let safePath;
   try {
     safePath = decodeURIComponent(reqPath.split('?')[0]);
   } catch {
-    res.writeHead(400);
-    res.end('Bad Request');
+    sendJson(res, 400, { error: 'Bad request' });
     return;
   }
-  let filePath = path.join(DIST_DIR, safePath === '/' ? 'index.html' : safePath);
-  if (!filePath.startsWith(DIST_DIR + path.sep) && filePath !== DIST_DIR) {
-    res.writeHead(403);
-    res.end('Forbidden');
+  if (safePath.includes('\0')) {
+    sendJson(res, 400, { error: 'Bad request' });
     return;
   }
   try {
-    const st = await fsp.stat(filePath);
-    if (st.isDirectory()) {
-      filePath = path.join(filePath, 'index.html');
+    const rootPath = await fsp.realpath(distDir);
+    const relativePath = safePath === '/' ? 'index.html' : safePath.replace(/^\/+/, '');
+    let candidate = path.resolve(rootPath, relativePath);
+    if (candidate !== rootPath && !candidate.startsWith(rootPath + path.sep)) {
+      sendJson(res, 403, { error: 'Forbidden' });
+      return;
     }
-    const content = await fsp.readFile(filePath);
-    const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'text/plain; charset=utf-8' });
-    res.end(content);
+    let st = await fsp.stat(candidate);
+    if (st.isDirectory()) candidate = path.join(candidate, 'index.html');
+    const realPath = await fsp.realpath(candidate);
+    if (realPath !== rootPath && !realPath.startsWith(rootPath + path.sep)) {
+      sendJson(res, 403, { error: 'Forbidden' });
+      return;
+    }
+    st = await fsp.stat(realPath);
+    if (!st.isFile()) throw new Error('Not a regular file');
+    const content = await fsp.readFile(realPath);
+    const ext = path.extname(realPath).toLowerCase();
+    sendBuffer(res, content, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' });
   } catch {
+    const ext = path.extname(safePath).toLowerCase();
+    if (STATIC_FILE_EXTENSIONS.has(ext)) {
+      sendJson(res, 404, { error: 'Not found' });
+      return;
+    }
     try {
-      const indexHtml = await fsp.readFile(path.join(DIST_DIR, 'index.html'));
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(indexHtml);
+      const rootPath = await fsp.realpath(distDir);
+      const indexPath = await fsp.realpath(path.join(rootPath, 'index.html'));
+      if (indexPath !== rootPath && !indexPath.startsWith(rootPath + path.sep)) {
+        sendJson(res, 403, { error: 'Forbidden' });
+        return;
+      }
+      sendBuffer(res, await fsp.readFile(indexPath), { 'Content-Type': 'text/html; charset=utf-8' });
     } catch {
-      res.writeHead(404);
-      res.end('Not built yet. Run npm run build.');
+      sendJson(res, 404, { error: 'Not built yet. Run npm run build.' });
     }
   }
 }
 
-async function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  const connector = new QnxTargetConnector({ rootDir: ROOT, qnxPort: opts.qnxPort });
+function validateTargetAddress(hostValue, portValue, allowRemoteTargets) {
+  if (typeof hostValue !== 'string') throw httpError(400, 'Target host must be a string');
+  let host = hostValue.trim();
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  if (!host || host.length > 253 || /[\s\x00-\x1f\x7f]/.test(host) || host.startsWith('-')) {
+    throw httpError(400, 'Invalid target host');
+  }
+  const ipVersion = net.isIP(host);
+  if (ipVersion === 0 && !/^[A-Za-z0-9.-]+$/.test(host)) throw httpError(400, 'Invalid target host');
+  const port = typeof portValue === 'number' ? portValue : Number(portValue);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw httpError(400, 'Port must be an integer in 1..65535');
+  const lower = host.toLowerCase();
+  const loopback = lower === 'localhost' || (ipVersion === 4 && host.startsWith('127.')) || (ipVersion === 6 && host === '::1');
+  if (!loopback && !allowRemoteTargets) throw httpError(403, 'Remote targets are disabled');
+  return { host, port };
+}
+
+function validateConnectBody(body, allowRemoteTargets) {
+  const mode = body.mode ?? 'qemu';
+  if (!['qemu', 'tcp_guardian', 'qconn', 'ssh_tracelogger', 'offline'].includes(mode)) {
+    throw httpError(400, 'Unsupported target mode');
+  }
+  if (mode === 'offline' || mode === 'qemu') return { mode };
+  const defaults = { tcp_guardian: 9100, qconn: 8000, ssh_tracelogger: 22 };
+  const { host, port } = validateTargetAddress(body.host ?? '127.0.0.1', body.port ?? defaults[mode], allowRemoteTargets);
+  const user = body.user ?? 'root';
+  if (typeof user !== 'string' || !/^[A-Za-z0-9._-]+$/.test(user) || user.startsWith('-')) {
+    throw httpError(400, 'Invalid SSH username');
+  }
+  return { mode, host, port, user };
+}
+
+function sanitizeUploadFilename(value) {
+  const base = path.basename(String(value || 'upload.trace'));
+  const clean = base.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 128);
+  return clean && clean !== '.' && clean !== '..' ? clean : 'upload.trace';
+}
+
+function apiAllowedMethods(pathname) {
+  const exact = {
+    '/api/health': ['GET'],
+    '/api/target/status': ['GET'],
+    '/api/target/connect': ['POST'],
+    '/api/target/disconnect': ['POST'],
+    '/api/target/pull-kev': ['POST'],
+    '/api/qemu/boot': ['POST'],
+    '/api/target/qconn-snapshot': ['GET'],
+    '/api/trace/upload': ['POST'],
+    '/api/tools/qnx_ipc.lua': ['GET'],
+    '/api/captures': ['GET'],
+    '/api/evidence': ['GET'],
+    '/api/audit-bundle': ['GET'],
+  };
+  if (exact[pathname]) return exact[pathname];
+  if (/^\/api\/captures\/[^/]+(?:\/(?:kev|pcapng))?$/.test(pathname)) return ['GET'];
+  return null;
+}
+
+function allowHeader(methods) {
+  return methods.includes('GET') ? 'GET, HEAD' : methods.join(', ');
+}
+
+function finiteField(value, fallback, min, max, name) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`Invalid ${name}`);
+  }
+  return value;
+}
+
+function booleanField(value, fallback, name) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') throw new Error(`Invalid ${name}`);
+  return value;
+}
+
+function sanitizeInjectPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Invalid inject payload');
+  const action = payload.action;
+  if (!['kill', 'segv', 'hog', 'devctl', 'storm'].includes(action)) throw new Error('Invalid inject action');
+  const clean = { action };
+  if (payload.proc !== undefined) {
+    if (!['brake', 'motor', 'lidar', 'planner', 'infotainment', 'mono'].includes(payload.proc)) throw new Error('Invalid inject process');
+    clean.proc = payload.proc;
+  }
+  if (action === 'kill' && !clean.proc) throw new Error('Kill requires a process');
+  if (payload.target !== undefined) {
+    if (!['brake', 'motor'].includes(payload.target)) throw new Error('Invalid inject target');
+    clean.target = payload.target;
+  }
+  if (action === 'devctl' && !clean.target) throw new Error('Devctl requires a target');
+  if (payload.signal !== undefined) {
+    if (!Number.isInteger(payload.signal) || ![2, 9, 10, 12, 15].includes(payload.signal)) throw new Error('Invalid inject signal');
+    clean.signal = payload.signal;
+  }
+  for (const [key, min, max] of [['uid', 0, 2147483647], ['brake_pct', 0, 100], ['torque_nm', -600, 600]]) {
+    if (payload[key] !== undefined) clean[key] = finiteField(payload[key], undefined, min, max, key);
+  }
+  if (payload.aeb_active !== undefined) {
+    if (!Number.isInteger(payload.aeb_active) || ![0, 1].includes(payload.aeb_active)) throw new Error('Invalid aeb_active');
+    clean.aeb_active = payload.aeb_active;
+  }
+  if (payload.hex !== undefined) {
+    if (typeof payload.hex !== 'string' || payload.hex.length > 280 || !/^[A-Fa-f0-9\s:]*$/.test(payload.hex)) {
+      throw new Error('Invalid inject hex payload');
+    }
+    const digits = payload.hex.replace(/[\s:]/g, '');
+    if (digits.length % 2 !== 0 || digits.length > 256) throw new Error('Invalid inject hex length');
+    clean.hex = payload.hex;
+  }
+  return clean;
+}
+
+export function createBridgeServer(options = {}) {
+  const opts = {
+    port: 4173,
+    qnxPort: 9101,
+    serveDist: false,
+    bootQemu: false,
+    host: '127.0.0.1',
+    allowRemoteTargets: process.env.AEGIS_ALLOW_REMOTE_TARGETS === '1',
+    ...options,
+  };
+  if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) throw new Error('Invalid bridge port');
+  if (typeof opts.host !== 'string' || !opts.host || /[\s\x00-\x1f\x7f]/.test(opts.host)) throw new Error('Invalid bridge host');
+  const capturesDir = path.resolve(options.capturesDir ?? CAPTURES_DIR);
+  const distDir = path.resolve(options.distDir ?? DIST_DIR);
+  const connector = options.connector ?? new QnxTargetConnector({ rootDir: options.rootDir ?? ROOT, qnxPort: opts.qnxPort });
 
   const server = http.createServer(async (req, res) => {
+    applySecurityHeaders(res);
     try {
-      const reqUrl = new URL(req.url ?? '/', `http://127.0.0.1:${opts.port}`);
+      const declaredLength = Number(req.headers['content-length'] ?? 0);
+      if (!Number.isSafeInteger(declaredLength) || declaredLength < 0) throw httpError(400, 'Invalid Content-Length');
+      if (declaredLength > UPLOAD_LIMIT_BYTES) {
+        const err = httpError(413, `Payload exceeds ${UPLOAD_LIMIT_BYTES} bytes`);
+        err.destroySocket = true;
+        throw err;
+      }
+      const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
       const pathname = reqUrl.pathname;
-      if (req.method === 'GET' && pathname === '/api/health') {
+      const method = req.method === 'HEAD' ? 'GET' : req.method;
+      if (method === 'GET' && pathname === '/api/health') {
         await connector.canReachGuardian();
         sendJson(res, 200, connector.status());
         return;
       }
 
-      if (req.method === 'GET' && pathname === '/api/target/status') {
+      if (method === 'GET' && pathname === '/api/target/status') {
         await connector.canReachGuardian();
         sendJson(res, 200, connector.status());
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/api/target/connect') {
-        const body = await readJsonBody(req);
+      if (method === 'POST' && pathname === '/api/target/connect') {
+        const body = validateConnectBody(await readJsonBody(req), opts.allowRemoteTargets);
         const status = await connector.connectTarget(body);
         sendJson(res, 200, status);
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/api/target/disconnect') {
+      if (method === 'POST' && pathname === '/api/target/disconnect') {
         const status = await connector.connectTarget({ mode: 'offline' });
         sendJson(res, 200, status);
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/api/target/pull-kev') {
+      if (method === 'POST' && pathname === '/api/target/pull-kev') {
         const body = await readJsonBody(req);
-        const parsed = await connector.pullLiveKev(Number(body.seconds ?? 2));
+        const seconds = Number(body.seconds ?? 2);
+        if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 30) throw httpError(400, 'Invalid capture seconds');
+        const parsed = await connector.pullLiveKev(seconds);
         sendJson(res, 200, {
           ok: true,
           header: parsed.header,
@@ -501,16 +743,17 @@ async function main() {
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/api/qemu/boot') {
+      if (method === 'POST' && pathname === '/api/qemu/boot') {
         const status = await connector.ensureQemuBooted();
         sendJson(res, 200, status);
         return;
       }
 
-      if (req.method === 'GET' && pathname === '/api/target/qconn-snapshot') {
+      if (method === 'GET' && pathname === '/api/target/qconn-snapshot') {
         const qHost = reqUrl.searchParams.get('host') || connector.host || '127.0.0.1';
-        const qPort = Number(reqUrl.searchParams.get('port') || (connector.mode === 'qconn' ? connector.port : 8000));
-        const qc = new QconnClient(qHost, qPort);
+        const qPort = reqUrl.searchParams.get('port') || (connector.mode === 'qconn' ? connector.port : 8000);
+        const target = validateTargetAddress(qHost, qPort, opts.allowRemoteTargets);
+        const qc = new QconnClient(target.host, target.port);
         let snap;
         try {
           snap = await qc.pollSnapshot(12000);
@@ -522,53 +765,58 @@ async function main() {
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/api/trace/upload') {
+      if (method === 'POST' && pathname === '/api/trace/upload') {
         const raw = await readBodyBuffer(req);
-        const fname = reqUrl.searchParams.get('filename') ?? 'upload.trace';
-        const isKev = raw.includes(Buffer.from('TRACE_HEADER_BEGIN::'));
-        if (isKev) {
-          const parsed = parseKev(raw, { sourceFile: fname, maxEvents: 500000 });
+        const fname = sanitizeUploadFilename(reqUrl.searchParams.get('filename'));
+        if (raw.length === 0) throw httpError(400, 'Empty trace upload');
+        try {
+          const isKev = raw.includes(Buffer.from('TRACE_HEADER_BEGIN::'));
+          if (isKev) {
+            const parsed = parseKev(raw, { sourceFile: fname, maxEvents: 500000 });
+            sendJson(res, 200, {
+              format: 'kev',
+              header: parsed.header,
+              summary: parsed.summary,
+              processMap: parsed.processMap,
+              abilityMap: parsed.abilityMap,
+              packets: parsed.packets.map((p) => ({ ...p, rawBytes: Array.from(p.rawBytes) })),
+            });
+            return;
+          }
+          const decoded = decodePcapng(raw, { maxPackets: 500000 });
           sendJson(res, 200, {
-            format: 'kev',
-            header: parsed.header,
-            summary: parsed.summary,
-            processMap: parsed.processMap,
-            abilityMap: parsed.abilityMap,
-            packets: parsed.packets.map((p) => ({ ...p, rawBytes: Array.from(p.rawBytes) })),
+            format: 'pcapng',
+            interfaces: decoded.interfaces,
+            summary: {
+              sourceFile: fname,
+              rawRecordCount: decoded.packets.length,
+              packetCount: decoded.packets.length,
+              processCount: 0,
+              classCounts: {},
+            },
+            packets: decoded.packets.map((p) => ({ ...p, rawBytes: Array.from(p.rawBytes) })),
           });
           return;
+        } catch (err) {
+          if (err && typeof err === 'object' && 'statusCode' in err) throw err;
+          throw httpError(400, `Invalid trace upload: ${err instanceof Error ? err.message : String(err)}`);
         }
-        const decoded = decodePcapng(raw);
-        sendJson(res, 200, {
-          format: 'pcapng',
-          interfaces: decoded.interfaces,
-          summary: {
-            sourceFile: fname,
-            rawRecordCount: decoded.packets.length,
-            packetCount: decoded.packets.length,
-            processCount: 0,
-            classCounts: {},
-          },
-          packets: decoded.packets.map((p) => ({ ...p, rawBytes: Array.from(p.rawBytes) })),
-        });
-        return;
       }
 
-      if (req.method === 'GET' && pathname === '/api/tools/qnx_ipc.lua') {
+      if (method === 'GET' && pathname === '/api/tools/qnx_ipc.lua') {
         const lua = await fsp.readFile(LUA_DISSECTOR_PATH, 'utf8');
-        res.writeHead(200, {
+        sendBuffer(res, Buffer.from(lua, 'utf8'), {
           'Content-Type': 'text/plain; charset=utf-8',
           'Content-Disposition': 'attachment; filename="qnx_ipc.lua"',
         });
-        res.end(lua);
         return;
       }
 
-      if (req.method === 'GET' && pathname === '/api/captures') {
-        const scenarios = await listAvailableScenarios();
+      if (method === 'GET' && pathname === '/api/captures') {
+        const scenarios = await listAvailableScenarios(capturesDir);
         const list = await Promise.all(
           scenarios.map(async (id) => {
-            const cap = await loadCapture(id);
+            const cap = await loadCapture(id, capturesDir);
             return {
               ...SCENARIO_META[id],
               sha256: cap.sha256,
@@ -583,115 +831,154 @@ async function main() {
         return;
       }
 
-      if (req.method === 'GET' && pathname.startsWith('/api/captures/') && pathname.endsWith('/kev')) {
+      if (method === 'GET' && pathname.startsWith('/api/captures/') && pathname.endsWith('/kev')) {
         const scenario = pathname.slice('/api/captures/'.length, -'/kev'.length);
         if (!VALID_SCENARIOS.has(scenario)) {
           sendJson(res, 404, { error: 'Unknown scenario' });
           return;
         }
-        const kevPath = path.join(CAPTURES_DIR, `${scenario}.kev`);
+        const kevPath = path.join(capturesDir, `${scenario}.kev`);
         if (!fs.existsSync(kevPath)) {
           sendJson(res, 404, { error: `Real .kev trace not captured yet for ${scenario}` });
           return;
         }
         const kevBuf = await fsp.readFile(kevPath);
-        res.writeHead(200, {
+        sendBuffer(res, kevBuf, {
           'Content-Type': 'application/octet-stream',
           'Content-Disposition': `attachment; filename="aegis-qnx-${scenario}.kev"`,
         });
-        res.end(kevBuf);
         return;
       }
 
-      if (req.method === 'GET' && pathname.startsWith('/api/captures/') && pathname.endsWith('/pcapng')) {
+      if (method === 'GET' && pathname.startsWith('/api/captures/') && pathname.endsWith('/pcapng')) {
         const scenario = pathname.slice('/api/captures/'.length, -'/pcapng'.length);
         if (!VALID_SCENARIOS.has(scenario)) {
           sendJson(res, 404, { error: 'Unknown scenario' });
           return;
         }
-        const kevPath = path.join(CAPTURES_DIR, `${scenario}.kev`);
+        const kevPath = path.join(capturesDir, `${scenario}.kev`);
         let packets;
         if (fs.existsSync(kevPath)) {
           const parsed = parseKev(await fsp.readFile(kevPath), { sourceFile: `${scenario}.kev`, maxEvents: 500000 });
           packets = parsed.packets;
         } else {
-          const cap = await loadCapture(scenario);
+          const cap = await loadCapture(scenario, capturesDir);
           packets = buildQuickPacketsFromFrames(cap.frames);
         }
         const pcapBuf = encodePcapng(packets, {
           os: 'QNX 8.0.0 x86_64',
           app: `AegisQNX (${scenario})`,
         });
-        res.writeHead(200, {
+        sendBuffer(res, Buffer.from(pcapBuf), {
           'Content-Type': 'application/octet-stream',
           'Content-Disposition': `attachment; filename="aegis-qnx-${scenario}.pcapng"`,
         });
-        res.end(Buffer.from(pcapBuf));
         return;
       }
 
-      if (req.method === 'GET' && pathname.startsWith('/api/captures/')) {
+      if (method === 'GET' && pathname.startsWith('/api/captures/')) {
         const scenario = pathname.slice('/api/captures/'.length);
         if (!VALID_SCENARIOS.has(scenario)) {
           sendJson(res, 404, { error: 'Unknown scenario' });
           return;
         }
-        const cap = await loadCapture(scenario);
+        const cap = await loadCapture(scenario, capturesDir);
         sendJson(res, 200, cap);
         return;
       }
 
-      if (req.method === 'GET' && pathname === '/api/evidence') {
-        const evidence = await loadEvidence();
+      if (method === 'GET' && pathname === '/api/evidence') {
+        const evidence = await loadEvidence(capturesDir);
         sendJson(res, 200, evidence);
         return;
       }
 
-      if (req.method === 'GET' && pathname === '/api/audit-bundle') {
-        const bundle = await buildAuditBundle();
-        res.writeHead(200, {
+      if (method === 'GET' && pathname === '/api/audit-bundle') {
+        const bundle = await buildAuditBundle(capturesDir);
+        sendBuffer(res, Buffer.from(JSON.stringify(bundle, null, 2), 'utf8'), {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Disposition': 'attachment; filename="aegis-qnx-iso26262-audit-bundle.json"',
           'Cache-Control': 'no-store',
         });
-        res.end(JSON.stringify(bundle, null, 2));
         return;
       }
 
-      if (opts.serveDist && fs.existsSync(DIST_DIR)) {
-        await serveStatic(pathname, res);
+      if (pathname === '/api' || pathname.startsWith('/api/')) {
+        const allowed = apiAllowedMethods(pathname);
+        if (allowed && !allowed.includes(method)) {
+          sendJson(res, 405, { error: 'Method not allowed' }, { Allow: allowHeader(allowed) });
+          return;
+        }
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+
+      if (opts.serveDist && fs.existsSync(distDir)) {
+        if (method !== 'GET') {
+          sendJson(res, 405, { error: 'Method not allowed' }, { Allow: 'GET, HEAD' });
+          return;
+        }
+        await serveStatic(pathname, res, distDir);
         return;
       }
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      if (!res.headersSent && !res.writableEnded) {
-        const statusCode =
-          err && typeof err === 'object' && 'statusCode' in err ? Number(err.statusCode) || 500 : 500;
+      const destroySocket = Boolean(err && typeof err === 'object' && err.destroySocket);
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        const candidate = err && typeof err === 'object' && 'statusCode' in err ? Number(err.statusCode) : 500;
+        const statusCode = Number.isInteger(candidate) && candidate >= 400 && candidate <= 499 ? candidate : 500;
         sendJson(res, statusCode, { error: err instanceof Error ? err.message : String(err) });
+      }
+      if (destroySocket) {
+        if (req.socket && !req.socket.destroyed && res.writableEnded) req.socket.destroySoon();
+        else req.destroy();
       }
     }
   });
+  server.headersTimeout = 10000;
+  server.requestTimeout = 30000;
+  server.keepAliveTimeout = 5000;
+  server.timeout = 30000;
 
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 2 * 1024 * 1024 });
+  let activeSession = null;
 
   wss.on('connection', (ws) => {
     let activeRun = null;
+    ws.isAlive = true;
+    ws.on('pong', () => { ws.isAlive = true; });
 
     const sendWs = (obj) => {
-      if (ws.readyState === ws.OPEN) {
-        ws.send(JSON.stringify(obj));
-      }
+      if (ws.readyState !== ws.OPEN) return false;
+      if (obj.type === 'frame' && ws.bufferedAmount > 4 * 1024 * 1024) return false;
+      ws.send(JSON.stringify(obj));
+      return true;
     };
 
     const stopActiveRun = () => {
-      if (activeRun) {
-        activeRun.cancelled = true;
+      const token = activeRun;
+      if (token) {
+        token.cancelled = true;
         activeRun = null;
+        if (activeSession?.token === token) activeSession = null;
       }
     };
 
+    const enqueueAction = (token, action) => {
+      if (!token || token.cancelled) return;
+      if (token.actionQueue.length >= 64) {
+        sendWs({ type: 'error', message: 'Action queue is full (64 entries)' });
+        return;
+      }
+      token.actionQueue.push(action);
+    };
+
     const runLiveSession = async ({ scenario = 'chaos_storm', mode = 'continuous', autoFault = false }) => {
+      if (activeSession && activeSession.ws !== ws && !activeSession.token.cancelled) {
+        sendWs({ type: 'error', message: 'Another WebSocket client owns the active QNX session' });
+        return;
+      }
       stopActiveRun();
       const continuous = mode === 'continuous' || !autoFault;
 
@@ -706,6 +993,7 @@ async function main() {
       evasiveEnabled: false,
     };
       activeRun = runToken;
+      activeSession = { ws, token: runToken };
 
       try {
         if (!(await connector.canReachGuardian())) {
@@ -734,11 +1022,11 @@ async function main() {
           if (!continuous) {
             if (tick === 18) triggerCutInHazard(world, 38.0, 4.0);
             if (tick === 22) {
-              runToken.actionQueue.push({ kind: 'chaos', fault: scenario });
+              enqueueAction(runToken, { kind: 'chaos', fault: scenario });
               world.faultInjected = true;
             }
             if (scenario === 'chaos_storm' && tick === 26) {
-              runToken.actionQueue.push({ kind: 'chaos', fault: 'segv_planner' });
+              enqueueAction(runToken, { kind: 'chaos', fault: 'segv_planner' });
             }
           }
 
@@ -764,7 +1052,7 @@ async function main() {
               if (!world.hazard && act.autoHazard !== false) {
                 triggerCutInHazard(world, 38.0, 4.0);
               }
-              await connector.guardian.request({ ...act.payload, type: 'inject' }, (m) => m.ack === 'inject', 8000);
+              await connector.guardian.request(Object.assign({ type: 'inject' }, act.payload), (m) => m.ack === 'inject', 8000);
               world.faultInjected = true;
               faultsRun += 1;
             }
@@ -903,9 +1191,8 @@ async function main() {
           sendWs({ type: 'error', message: err instanceof Error ? err.message : String(err) });
         }
       } finally {
-        if (activeRun === runToken) {
-          activeRun = null;
-        }
+        if (activeRun === runToken) activeRun = null;
+        if (activeSession?.token === runToken) activeSession = null;
       }
     };
 
@@ -914,60 +1201,78 @@ async function main() {
       try {
         msg = JSON.parse(raw.toString('utf8'));
       } catch {
+        sendWs({ type: 'error', message: 'Malformed WebSocket JSON' });
         return;
       }
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'start') {
-        void runLiveSession({
-          scenario: msg.scenario ?? 'chaos_storm',
-          mode: msg.mode ?? (msg.autoFault === false ? 'continuous' : 'scripted'),
-          autoFault: msg.autoFault !== false,
-        });
-      } else if (msg.type === 'chaos' && activeRun) {
-        if (VALID_SCENARIOS.has(msg.fault) || msg.fault === 'kill_motor' || msg.fault === 'shm_hijack') {
-          activeRun.actionQueue.push({
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string') {
+        sendWs({ type: 'error', message: 'Invalid WebSocket message' });
+        return;
+      }
+      try {
+        if (msg.type === 'start') {
+          const scenario = msg.scenario ?? 'chaos_storm';
+          const autoFault = booleanField(msg.autoFault, true, 'autoFault');
+          const mode = msg.mode ?? (autoFault ? 'scripted' : 'continuous');
+          if (!VALID_SCENARIOS.has(scenario)) throw new Error('Invalid scenario');
+          if (!['continuous', 'scripted'].includes(mode)) throw new Error('Invalid mode');
+          void runLiveSession({ scenario, mode, autoFault });
+          return;
+        }
+        if (msg.type === 'stop' || msg.type === 'reset') {
+          stopActiveRun();
+          sendWs({ type: 'status', phase: 'idle' });
+          return;
+        }
+        if (!activeRun) throw new Error('No active QNX session on this WebSocket');
+        if (msg.type === 'chaos') {
+          if (!VALID_SCENARIOS.has(msg.fault) && !['kill_motor', 'shm_hijack'].includes(msg.fault)) throw new Error('Invalid hazard fault');
+          enqueueAction(activeRun, {
             kind: 'chaos',
             fault: msg.fault,
-            autoHazard: msg.autoHazard !== false,
+            autoHazard: booleanField(msg.autoHazard, true, 'autoHazard'),
           });
+        } else if (msg.type === 'inject') {
+          enqueueAction(activeRun, {
+            kind: 'inject',
+            payload: sanitizeInjectPayload(msg.payload ?? msg),
+            autoHazard: booleanField(msg.autoHazard, true, 'autoHazard'),
+          });
+        } else if (msg.type === 'hazard') {
+          enqueueAction(activeRun, {
+            kind: 'hazard',
+            distM: finiteField(msg.distM, 38.0, 0, 10000, 'distM'),
+            leadSpeedMps: finiteField(msg.leadSpeedMps, 4.0, 0, 100, 'leadSpeedMps'),
+          });
+        } else if (msg.type === 'road_hazard') {
+          const hazardKind = msg.kind ?? 'cone';
+          if (typeof hazardKind !== 'string' || !/^[a-z][a-z0-9_-]{0,23}$/.test(hazardKind)) throw new Error('Invalid road hazard kind');
+          enqueueAction(activeRun, {
+            kind: 'road_hazard',
+            laneX: finiteField(msg.laneX, 0, -20, 20, 'laneX'),
+            distM: finiteField(msg.distM, 42.0, 0, 10000, 'distM'),
+            hazardKind,
+          });
+        } else if (msg.type === 'user_drive') {
+          const active = booleanField(msg.active, false, 'active');
+          activeRun.manualDrive = active
+            ? {
+                active: true,
+                throttle: finiteField(msg.throttle, 0, 0, 1, 'throttle'),
+                brake: finiteField(msg.brake, 0, 0, 1, 'brake'),
+                steer: finiteField(msg.steer, 0, -1, 1, 'steer'),
+              }
+            : null;
+        } else if (msg.type === 'stream_kev') {
+          activeRun.kevStreaming = booleanField(msg.enabled, false, 'enabled');
+        } else if (msg.type === 'set_evasive') {
+          activeRun.evasiveEnabled = booleanField(msg.enabled, false, 'enabled');
+        } else if (msg.type === 'pause') {
+          activeRun.paused = booleanField(msg.paused, false, 'paused');
+        } else {
+          throw new Error('Unknown WebSocket message type');
         }
-      } else if (msg.type === 'inject' && activeRun) {
-        activeRun.actionQueue.push({
-          kind: 'inject',
-          payload: msg.payload ?? msg,
-          autoHazard: msg.autoHazard !== false,
-        });
-      } else if (msg.type === 'hazard' && activeRun) {
-        activeRun.actionQueue.push({
-          kind: 'hazard',
-          distM: Number(msg.distM ?? 38.0),
-          leadSpeedMps: Number(msg.leadSpeedMps ?? 4.0),
-        });
-      } else if (msg.type === 'road_hazard' && activeRun) {
-        activeRun.actionQueue.push({
-          kind: 'road_hazard',
-          laneX: Number(msg.laneX ?? 0),
-          distM: Number(msg.distM ?? 42.0),
-          hazardKind: msg.kind ?? 'cone',
-        });
-      } else if (msg.type === 'user_drive' && activeRun) {
-        activeRun.manualDrive = msg.active
-          ? {
-              active: true,
-              throttle: Number(msg.throttle ?? 0),
-              brake: Number(msg.brake ?? 0),
-              steer: Number(msg.steer ?? 0),
-            }
-          : null;
-      } else if (msg.type === 'stream_kev' && activeRun) {
-        activeRun.kevStreaming = Boolean(msg.enabled);
-      } else if (msg.type === 'set_evasive' && activeRun) {
-        activeRun.evasiveEnabled = Boolean(msg.enabled);
-      } else if (msg.type === 'pause' && activeRun) {
-        activeRun.paused = Boolean(msg.paused);
-      } else if (msg.type === 'stop' || msg.type === 'reset') {
-        stopActiveRun();
-        sendWs({ type: 'status', phase: 'idle' });
+      } catch (err) {
+        sendWs({ type: 'error', message: err instanceof Error ? err.message : String(err) });
       }
     });
 
@@ -975,27 +1280,85 @@ async function main() {
     ws.on('close', stopActiveRun);
   });
 
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.isAlive === false) {
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      if (ws.readyState === ws.OPEN) ws.ping();
+    }
+  }, 30000);
+  heartbeat.unref();
+  wss.on('close', () => clearInterval(heartbeat));
+
+  let closePromise = null;
+  const close = () => {
+    if (closePromise) return closePromise;
+    clearInterval(heartbeat);
+    for (const ws of wss.clients) ws.terminate();
+    connector.shutdown();
+    closePromise = (async () => {
+      await new Promise((resolve, reject) => {
+        wss.close((err) => {
+          if (err && err.message !== 'The server is not running') reject(err);
+          else resolve();
+        });
+      });
+      if (server.listening) {
+        const closed = new Promise((resolve, reject) => {
+          server.close((err) => err ? reject(err) : resolve());
+        });
+        server.closeAllConnections();
+        await closed;
+      }
+    })();
+    return closePromise;
+  };
+
+  const listen = async () => {
+    if (server.listening) return server.address();
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(opts.port, opts.host, () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+    const address = server.address();
+    if (address && typeof address === 'object') opts.port = address.port;
+    return address;
+  };
+
+  return { server, wss, connector, options: opts, capturesDir, distDir, listen, close };
+}
+
+async function main() {
+  const bridge = createBridgeServer(parseArgs(process.argv.slice(2)));
+  const { connector, options: opts } = bridge;
   if (opts.bootQemu) {
     console.log('[aegis-bridge] Booting disposable QNX 8.0 QEMU guest...');
     await connector.ensureQemuBooted();
     console.log(`[aegis-bridge] QNX 8.0 guest online via serial 127.0.0.1:${opts.qnxPort}`);
   }
+  await bridge.listen();
+  console.log(`[aegis-bridge] Listening on http://${opts.host}:${opts.port} (serveDist=${opts.serveDist})`);
 
-  await new Promise((resolve) => {
-    server.listen(opts.port, '127.0.0.1', resolve);
-  });
-  console.log(`[aegis-bridge] Listening on http://127.0.0.1:${opts.port} (serveDist=${opts.serveDist})`);
-
+  let cleaning = false;
   const cleanup = () => {
-    connector.shutdown();
-    server.close(() => process.exit(0));
+    if (cleaning) return;
+    cleaning = true;
+    void bridge.close().then(() => process.exit(0), () => process.exit(1));
     setTimeout(() => process.exit(0), 1500).unref();
   };
   process.on('SIGINT', cleanup);
   process.on('SIGTERM', cleanup);
 }
 
-main().catch((err) => {
-  console.error('[aegis-bridge] Fatal:', err);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch((err) => {
+    console.error('[aegis-bridge] Fatal:', err);
+    process.exit(1);
+  });
+}

@@ -346,6 +346,10 @@ int main(void) {
     init_slog();
     g_brake_ability = procmgr_ability_lookup(AEGIS_ABILITY_BRAKE_WRITE);
     g_status_ability = procmgr_ability_lookup(AEGIS_ABILITY_ACTUATOR_STATUS);
+    if (g_brake_ability < 0 || g_status_ability < 0) {
+        perror("procmgr_ability_lookup brake");
+        return EXIT_FAILURE;
+    }
 
     int chid = ChannelCreate(_NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT | _NTO_CHF_FIXED_PRIORITY);
     if (chid == -1) {
@@ -407,11 +411,13 @@ int main(void) {
     }
 
     for (;;) {
-        ctp = dispatch_block(ctp);
-        if (ctp == NULL) {
+        dispatch_context_t *next_ctp = dispatch_block(ctp);
+        if (next_ctp == NULL) {
+            if (errno == EINTR) continue;
             perror("dispatch_block");
             return EXIT_FAILURE;
         }
+        ctp = next_ctp;
         dispatch_handler(ctp);
     }
 }

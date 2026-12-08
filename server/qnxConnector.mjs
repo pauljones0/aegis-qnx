@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -9,69 +10,125 @@ import { parseKev } from '../shared/kevParser.mjs';
  * Serialized line-delimited JSON TCP/serial client for AegisQNX `aegis-guardian`
  * running inside either local QNX 8.0 QEMU (`/dev/ser2` -> `127.0.0.1:9101`) or a remote QNX target (`--port`).
  */
+const GUARDIAN_MAX_LINE_BYTES = 2 * 1024 * 1024;
+const QCONN_RAW_LIMIT = 64 * 1024;
+const QCONN_CHUNKS_LIMIT = 4 * 1024 * 1024;
+const PROCESS_OUTPUT_LIMIT = 25 * 1024 * 1024;
+const LOG_TAIL_LIMIT = 32 * 1024;
+
+function validPort(value) {
+  const port = typeof value === 'number' ? value : Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid port '${value}': expected 1..65535`);
+  }
+  return port;
+}
+
+function validHost(value) {
+  if (typeof value !== 'string') throw new Error('Target host must be a string');
+  const host = value.trim();
+  if (!host || host.length > 253 || /[\s\x00-\x1f\x7f]/.test(host) || host.startsWith('-')) {
+    throw new Error('Invalid target host');
+  }
+  if (net.isIP(host) === 0 && !/^[A-Za-z0-9._:-]+$/.test(host)) throw new Error('Invalid target host');
+  return host;
+}
+
+function appendTail(previous, chunk, limit = LOG_TAIL_LIMIT) {
+  return (previous + chunk.toString('utf8')).slice(-limit);
+}
+
 export class QnxGuardianClient {
   constructor(host, port) {
-    this.host = host;
-    this.port = port;
+    this.host = validHost(host);
+    this.port = validPort(port);
     this.socket = null;
-    this.buffer = '';
+    this.buffer = Buffer.alloc(0);
     this.waiter = null;
     this.mutex = Promise.resolve();
+    this.connectPromise = null;
   }
 
   get isConnected() {
     return Boolean(this.socket && !this.socket.destroyed && this.socket.writable);
   }
 
+  rejectWaiter(err) {
+    const waiter = this.waiter;
+    this.waiter = null;
+    if (waiter) waiter.reject(err);
+  }
+
+  resetSocket(sock, err) {
+    if (sock && this.socket !== sock) return;
+    this.socket = null;
+    this.buffer = Buffer.alloc(0);
+    this.rejectWaiter(err);
+    if (sock && !sock.destroyed) sock.destroy();
+  }
+
   async connect(timeoutMs = 5000) {
     if (this.isConnected) return;
-    await new Promise((resolve, reject) => {
+    if (this.connectPromise) return await this.connectPromise;
+    const pending = new Promise((resolve, reject) => {
       const sock = net.createConnection({ host: this.host, port: this.port });
       sock.setNoDelay(true);
+      let connected = false;
+      const startupError = (err) => {
+        clearTimeout(timer);
+        if (!connected) {
+          sock.destroy();
+          reject(err);
+        }
+      };
+      const startupClose = () => {
+        if (!connected) {
+          clearTimeout(timer);
+          reject(new Error('QNX guardian socket closed during connect'));
+        }
+      };
       const timer = setTimeout(() => {
-        sock.destroy();
-        reject(new Error(`Timed out connecting to QNX guardian at ${this.host}:${this.port}`));
+        startupError(new Error(`Timed out connecting to QNX guardian at ${this.host}:${this.port}`));
       }, timeoutMs);
-
+      sock.once('error', startupError);
+      sock.once('close', startupClose);
       sock.once('connect', () => {
         clearTimeout(timer);
+        connected = true;
+        sock.off('error', startupError);
+        sock.off('close', startupClose);
         this.socket = sock;
-        this.buffer = '';
+        this.buffer = Buffer.alloc(0);
         sock.on('data', (chunk) => {
-          this.buffer += chunk.toString('utf8');
+          if (this.socket !== sock) return;
+          this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
           this.flushLines();
-        });
-        sock.on('error', (err) => {
-          if (this.waiter) {
-            const w = this.waiter;
-            this.waiter = null;
-            w.reject(err);
+          if (this.buffer.length > GUARDIAN_MAX_LINE_BYTES) {
+            this.resetSocket(sock, new Error('QNX guardian line exceeds 2 MiB'));
           }
-          this.socket = null;
         });
-        sock.on('close', () => {
-          if (this.waiter) {
-            const w = this.waiter;
-            this.waiter = null;
-            w.reject(new Error('QNX guardian socket closed'));
-          }
-          this.socket = null;
-        });
+        sock.on('error', (err) => this.resetSocket(sock, err));
+        sock.on('close', () => this.resetSocket(sock, new Error('QNX guardian socket closed')));
         resolve();
       });
-
-      sock.once('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
     });
+    this.connectPromise = pending;
+    try {
+      await pending;
+    } finally {
+      if (this.connectPromise === pending) this.connectPromise = null;
+    }
   }
 
   flushLines() {
-    while (this.waiter && this.buffer.includes('\n')) {
-      const nl = this.buffer.indexOf('\n');
-      const line = this.buffer.slice(0, nl).trim();
-      this.buffer = this.buffer.slice(nl + 1);
+    while (this.buffer.includes(0x0a)) {
+      const nl = this.buffer.indexOf(0x0a);
+      if (nl > GUARDIAN_MAX_LINE_BYTES) {
+        this.resetSocket(this.socket, new Error('QNX guardian line exceeds 2 MiB'));
+        return;
+      }
+      const line = this.buffer.subarray(0, nl).toString('utf8').trim();
+      this.buffer = this.buffer.subarray(nl + 1);
       if (!line) continue;
       let parsed;
       try {
@@ -79,38 +136,40 @@ export class QnxGuardianClient {
       } catch {
         continue;
       }
-      if (this.waiter.predicate && !this.waiter.predicate(parsed)) {
+      const waiter = this.waiter;
+      if (!waiter) continue;
+      let matches = true;
+      try {
+        matches = waiter.predicate ? Boolean(waiter.predicate(parsed)) : true;
+      } catch (err) {
+        this.waiter = null;
+        waiter.reject(err);
         continue;
       }
-      const w = this.waiter;
+      if (!matches) continue;
       this.waiter = null;
-      w.resolve(parsed);
+      waiter.resolve(parsed);
     }
   }
 
   close() {
-    if (this.socket) {
-      this.socket.destroy();
-      this.socket = null;
-    }
+    const sock = this.socket;
+    this.socket = null;
+    this.buffer = Buffer.alloc(0);
+    this.rejectWaiter(new Error('QNX guardian client closed'));
+    if (sock) sock.destroy();
   }
 
   request(payload, predicate = null, timeoutMs = 8000) {
     const run = async () => {
       await this.connect();
       return await new Promise((resolve, reject) => {
-        if (!this.socket || !this.socket.writable) {
+        const sock = this.socket;
+        if (!sock || !sock.writable) {
           reject(new Error('QNX guardian socket unavailable'));
           return;
         }
-        const timer = setTimeout(() => {
-          if (this.waiter && this.waiter.reject) {
-            this.waiter = null;
-          }
-          reject(new Error(`QNX request timeout (${payload.type})`));
-        }, timeoutMs);
-
-        this.waiter = {
+        const waiter = {
           predicate,
           resolve: (val) => {
             clearTimeout(timer);
@@ -121,8 +180,21 @@ export class QnxGuardianClient {
             reject(err);
           },
         };
-        this.socket.write(`${JSON.stringify(payload)}\n`);
-        this.flushLines();
+        const timer = setTimeout(() => {
+          if (this.waiter === waiter) this.waiter = null;
+          this.resetSocket(sock, new Error(`QNX request timeout (${payload.type})`));
+          reject(new Error(`QNX request timeout (${payload.type})`));
+        }, timeoutMs);
+        this.waiter = waiter;
+        try {
+          sock.write(`${JSON.stringify(payload)}\n`);
+          this.flushLines();
+        } catch (err) {
+          clearTimeout(timer);
+          if (this.waiter === waiter) this.waiter = null;
+          this.resetSocket(sock, err);
+          reject(err);
+        }
       });
     };
     const next = this.mutex.then(run, run);
@@ -159,32 +231,33 @@ function parseSinfoPids(buf) {
   const found = [];
   const seen = new Set();
   let cur = '';
-  for (let i = 0; i < buf.length; i += 1) {
-    const b = buf[i];
-    if (b >= 0x20 && b <= 0x7e) {
-      cur += String.fromCharCode(b);
-    } else {
-      if (cur.length >= 4) {
-        const trimmed = cur.trim();
-        if (
-          (trimmed.startsWith('/proc/') ||
-            trimmed.startsWith('proc/') ||
-            trimmed.startsWith('/usr/') ||
-            trimmed.startsWith('usr/') ||
-            trimmed.startsWith('/sbin/') ||
-            trimmed.startsWith('/bin/') ||
-            trimmed.includes('aegis-')) &&
-          !trimmed.includes(' ')
-        ) {
-          if (!seen.has(trimmed)) {
-            seen.add(trimmed);
-            found.push(trimmed);
-          }
+  const flush = () => {
+    if (cur.length >= 4) {
+      const trimmed = cur.trim();
+      if (
+        (trimmed.startsWith('/proc/') ||
+          trimmed.startsWith('proc/') ||
+          trimmed.startsWith('/usr/') ||
+          trimmed.startsWith('usr/') ||
+          trimmed.startsWith('/sbin/') ||
+          trimmed.startsWith('/bin/') ||
+          trimmed.includes('aegis-')) &&
+        !trimmed.includes(' ')
+      ) {
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          found.push(trimmed);
         }
       }
-      cur = '';
     }
+    cur = '';
+  };
+  for (let i = 0; i < buf.length; i += 1) {
+    const b = buf[i];
+    if (b >= 0x20 && b <= 0x7e) cur += String.fromCharCode(b);
+    else flush();
   }
+  flush();
   return found;
 }
 
@@ -194,8 +267,8 @@ function parseSinfoPids(buf) {
  */
 export class QconnClient {
   constructor(host, port = 8000) {
-    this.host = host;
-    this.port = port;
+    this.host = validHost(host);
+    this.port = validPort(port);
   }
 
   async inspectTarget(timeoutMs = 12000) {
@@ -208,6 +281,7 @@ export class QconnClient {
       let infoObj = { raw: '', fields: {} };
       let settleTimer = null;
       let settled = false;
+      let chunkBytes = 0;
 
       const finish = (err) => {
         if (settled) return;
@@ -245,7 +319,13 @@ export class QconnClient {
       sock.on('end', () => finish(null));
       sock.on('close', () => finish(null));
       sock.on('data', (rawChunk) => {
+        if (settled) return;
         if (stage === 'pids') {
+          chunkBytes += rawChunk.length;
+          if (chunkBytes > QCONN_CHUNKS_LIMIT) {
+            finish(new Error('qconn process response exceeds 4 MiB'));
+            return;
+          }
           chunks.push(rawChunk);
           if (settleTimer) clearTimeout(settleTimer);
           settleTimer = setTimeout(() => finish(null), 500);
@@ -253,10 +333,14 @@ export class QconnClient {
         }
 
         rawAcc = Buffer.concat([rawAcc, stripTelnetIac(rawChunk)]);
+        if (rawAcc.length > QCONN_RAW_LIMIT) {
+          finish(new Error('qconn control response exceeds 64 KiB'));
+          return;
+        }
 
         if (stage === 'banner') {
           const text = rawAcc.toString('utf8');
-          const m = text.match(/QCONN[^\r\n]*\r?\n/);
+          const m = text.match(/^QCONN(?:[ \t][\x20-\x7e]+)?\r?\n/);
           if (m) {
             banner = 'QCONN';
             const byteConsume = Buffer.byteLength(text.slice(0, m.index + m[0].length), 'utf8');
@@ -264,6 +348,7 @@ export class QconnClient {
             stage = 'info';
             sock.write('Info\r\n');
           } else {
+            if (rawAcc.includes(0x0a)) finish(new Error('Invalid QCONN banner'));
             return;
           }
         }
@@ -291,6 +376,11 @@ export class QconnClient {
             rawAcc = Buffer.alloc(0);
             stage = 'pids';
             if (trailing.length > 0) {
+              chunkBytes += trailing.length;
+              if (chunkBytes > QCONN_CHUNKS_LIMIT) {
+                finish(new Error('qconn process response exceeds 4 MiB'));
+                return;
+              }
               chunks.push(trailing);
             }
             sock.write('get pids\r\n');
@@ -321,6 +411,41 @@ export class QconnClient {
   }
 }
 
+function collectProcessOutput(proc, timeoutMs, maxBytes = PROCESS_OUTPUT_LIMIT) {
+  return new Promise((resolve, reject) => {
+    const stdout = [];
+    const stderr = [];
+    let total = 0;
+    let failure = null;
+    const timer = setTimeout(() => {
+      failure = new Error(`Subprocess timed out after ${timeoutMs} ms`);
+      proc.kill('SIGKILL');
+    }, timeoutMs);
+    const append = (target, chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        failure = new Error(`Subprocess output exceeds ${maxBytes} bytes`);
+        proc.kill('SIGKILL');
+        return;
+      }
+      target.push(chunk);
+    };
+    proc.stdout.on('data', (chunk) => append(stdout, chunk));
+    proc.stderr.on('data', (chunk) => append(stderr, chunk));
+    proc.on('error', (err) => {
+      failure = err;
+      proc.kill('SIGKILL');
+    });
+    proc.on('close', (code, signal) => {
+      clearTimeout(timer);
+      const errText = Buffer.concat(stderr).toString('utf8').trim();
+      if (failure) reject(failure);
+      else if (code !== 0) reject(new Error(errText || `Subprocess exited (code=${code}, signal=${signal})`));
+      else resolve({ stdout: Buffer.concat(stdout), stderr: errText });
+    });
+  });
+}
+
 function resolvePythonBin() {
   if (process.env.PYTHON) return process.env.PYTHON;
   for (const candidate of ['/usr/bin/python3', '/usr/local/bin/python3']) {
@@ -341,10 +466,10 @@ export class QnxTargetConnector extends EventEmitter {
   constructor({ rootDir, qnxPort = 9101 }) {
     super();
     this.rootDir = rootDir;
-    this.qnxPort = qnxPort;
+    this.qnxPort = validPort(qnxPort);
     this.mode = 'offline';
     this.host = '127.0.0.1';
-    this.port = qnxPort;
+    this.port = this.qnxPort;
     this.user = 'root';
     this.child = null;
     this.sshProc = null;
@@ -353,7 +478,7 @@ export class QnxTargetConnector extends EventEmitter {
     this.lastError = null;
     this.targetMeta = null;
     this.qconnTimer = null;
-    this.guardian = new QnxGuardianClient('127.0.0.1', qnxPort);
+    this.guardian = new QnxGuardianClient('127.0.0.1', this.qnxPort);
   }
 
   async canReachGuardian() {
@@ -374,7 +499,7 @@ export class QnxTargetConnector extends EventEmitter {
       mode: this.mode,
       host: this.host,
       port: this.port,
-      qemuConnected: this.ready || this.guardian.isConnected,
+      qemuConnected: this.guardian.isConnected,
       qemuBooting: Boolean(this.bootPromise),
       sshStreaming: Boolean(this.sshProc && !this.sshProc.killed),
       transport: this.mode === 'qemu' ? 'serial' : this.mode,
@@ -411,13 +536,15 @@ export class QnxTargetConnector extends EventEmitter {
         if (!settled) {
           settled = true;
           this.lastError = 'Timed out booting QNX 8.0 QEMU guest';
+          child.kill('SIGKILL');
+          this.guardian.close();
           reject(new Error(this.lastError));
         }
       }, 180000);
 
       child.stdout.on('data', (chunk) => {
         const text = chunk.toString('utf8');
-        stdoutBuf += text;
+        stdoutBuf = appendTail(stdoutBuf, chunk);
         if (stdoutBuf.includes('AEGIS_QEMU_LIVE') && !settled) {
           settled = true;
           clearTimeout(timer);
@@ -430,7 +557,7 @@ export class QnxTargetConnector extends EventEmitter {
       });
 
       child.stderr.on('data', (chunk) => {
-        stderrBuf += chunk.toString('utf8');
+        stderrBuf = appendTail(stderrBuf, chunk);
       });
 
       child.on('error', (err) => {
@@ -472,8 +599,13 @@ export class QnxTargetConnector extends EventEmitter {
    */
   async connectTarget(cfg) {
     const mode = cfg?.mode ?? 'qemu';
-    const host = (cfg?.host ?? '127.0.0.1').trim();
-    const user = (cfg?.user ?? 'root').trim();
+    if (!['qemu', 'tcp_guardian', 'qconn', 'ssh_tracelogger', 'offline'].includes(mode)) {
+      throw new Error(`Unsupported target mode: ${mode}`);
+    }
+    const host = validHost(cfg?.host ?? '127.0.0.1');
+    const userValue = cfg?.user ?? 'root';
+    if (typeof userValue !== 'string') throw new Error('SSH username must be a string');
+    const user = userValue.trim();
     this.lastError = null;
     this.targetMeta = null;
 
@@ -494,7 +626,7 @@ export class QnxTargetConnector extends EventEmitter {
     }
 
     if (mode === 'tcp_guardian') {
-      const port = Number(cfg?.port ?? 9100);
+      const port = validPort(cfg?.port ?? 9100);
       this.guardian.close();
       this.guardian = new QnxGuardianClient(host, port);
       await this.guardian.connect(5000);
@@ -506,7 +638,7 @@ export class QnxTargetConnector extends EventEmitter {
     }
 
     if (mode === 'qconn') {
-      const port = Number(cfg?.port ?? 8000);
+      const port = validPort(cfg?.port ?? 8000);
       const qc = new QconnClient(host, port);
       const info = await qc.inspectTarget(6000);
       this.mode = 'qconn';
@@ -526,31 +658,22 @@ export class QnxTargetConnector extends EventEmitter {
     }
 
     if (mode === 'ssh_tracelogger') {
-      const port = Number(cfg?.port ?? 22);
+      const port = validPort(cfg?.port ?? 22);
       if (host.startsWith('-') || user.startsWith('-') || !/^[A-Za-z0-9._:-]+$/.test(host) || (user && !/^[A-Za-z0-9._-]+$/.test(user))) {
         throw new Error('Invalid SSH host or username');
       }
       const targetSpec = user ? `${user}@${host}` : host;
       // Validate SSH target reachability and collect pidin + uname + tracelogger capability
-      const probeOut = await new Promise((resolve, reject) => {
-        const proc = spawn('ssh', [
-          '-o', 'BatchMode=yes',
-          '-o', 'ConnectTimeout=5',
-          '-p', String(port),
-          '--',
-          targetSpec,
-          'uname -a && pidin -f antWp | head -n 30 && slog2info | tail -n 20',
-        ], { stdio: ['ignore', 'pipe', 'pipe'] });
-        let out = '';
-        let err = '';
-        proc.stdout.on('data', (c) => { out += c.toString('utf8'); });
-        proc.stderr.on('data', (c) => { err += c.toString('utf8'); });
-        proc.on('error', (e) => reject(e));
-        proc.on('close', (code) => {
-          if (code !== 0) reject(new Error(err.trim() || `SSH exited with code ${code}`));
-          else resolve(out);
-        });
-      });
+      const probeProc = spawn('ssh', [
+        '-o', 'BatchMode=yes',
+        '-o', 'ConnectTimeout=5',
+        '-p', String(port),
+        '--',
+        targetSpec,
+        'uname -a && pidin -f antWp | head -n 30 && slog2info | tail -n 20',
+      ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const probeResult = await collectProcessOutput(probeProc, 15000);
+      const probeOut = probeResult.stdout.toString('utf8');
 
       this.mode = 'ssh_tracelogger';
       this.host = host;
@@ -571,56 +694,83 @@ export class QnxTargetConnector extends EventEmitter {
    * Capture a bounded live `.kev` burst from an attached SSH target or active Guardian QEMU session.
    */
   async pullLiveKev(seconds = 2) {
+    const durSec = Number(seconds);
+    if (!Number.isFinite(durSec) || durSec <= 0 || durSec > 30) {
+      throw new Error('Capture seconds must be a finite number in (0, 30]');
+    }
     if (this.mode === 'ssh_tracelogger') {
-      if (this.host.startsWith('-') || (this.user && this.user.startsWith('-'))) {
-        throw new Error('Invalid SSH host or username');
+      const host = validHost(this.host);
+      const port = validPort(this.port || 22);
+      if (this.user && (!/^[A-Za-z0-9._-]+$/.test(this.user) || this.user.startsWith('-'))) {
+        throw new Error('Invalid SSH username');
       }
-      const targetSpec = this.user ? `${this.user}@${this.host}` : this.host;
-      const chunks = [];
-      const kevBuf = await new Promise((resolve, reject) => {
-        const cmd = `tracelogger -a -F 2 -k 4 -b 16 -n 8 -f /dev/shmem/aegis_remote.kev && openssl base64 -in /dev/shmem/aegis_remote.kev && rm -f /dev/shmem/aegis_remote.kev`;
-        const proc = spawn('ssh', [
-          '-o', 'BatchMode=yes',
-          '-o', 'ConnectTimeout=5',
-          '-p', String(this.port || 22),
-          '--',
-          targetSpec,
-          cmd,
-        ], { stdio: ['ignore', 'pipe', 'pipe'] });
-        let err = '';
-        proc.stdout.on('data', (c) => chunks.push(c));
-        proc.stderr.on('data', (c) => { err += c.toString('utf8'); });
-        proc.on('error', (e) => reject(e));
-        proc.on('close', (code) => {
-          if (code !== 0) reject(new Error(err.trim() || `Remote tracelogger failed (code=${code})`));
-          else {
-            const b64 = Buffer.concat(chunks).toString('ascii').replace(/[^A-Za-z0-9+/=]/g, '');
-            resolve(Buffer.from(b64, 'base64'));
-          }
-        });
-      });
-      return parseKev(kevBuf, { sourceFile: `${targetSpec}:/dev/shmem/aegis_remote.kev`, maxEvents: 500000 });
+      const targetSpec = this.user ? `${this.user}@${host}` : host;
+      const remotePath = `/dev/shmem/aegis_remote_${process.pid}_${randomBytes(6).toString('hex')}.kev`;
+      const cmd = [
+        `remote=${remotePath}`,
+        `trap 'rm -f "$remote"' EXIT`,
+        `tracelogger -a -F 2 -k 4 -b 16 -n 0 -f "$remote" &`,
+        'trace_pid=$!',
+        `sleep ${durSec}`,
+        'kill -INT "$trace_pid"',
+        'wait "$trace_pid"',
+        'openssl base64 -in "$remote"',
+      ].join('\n');
+      const proc = spawn('ssh', [
+        '-o', 'BatchMode=yes',
+        '-o', 'ConnectTimeout=5',
+        '-p', String(port),
+        '--',
+        targetSpec,
+        cmd,
+      ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const result = await collectProcessOutput(proc, Math.ceil(durSec * 1000) + 15000);
+      const b64 = result.stdout.toString('ascii').replace(/\s/g, '');
+      if (b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) {
+        throw new Error('Remote tracelogger returned invalid base64');
+      }
+      const kevBuf = Buffer.from(b64, 'base64');
+      if (kevBuf.length > PROCESS_OUTPUT_LIMIT) throw new Error('Remote .kev exceeds 25 MiB');
+      return parseKev(kevBuf, { sourceFile: `${targetSpec}:${remotePath}`, maxEvents: 500000 });
     }
 
     if (this.guardian.isConnected) {
-      const durSec = Number.isFinite(seconds) && seconds > 0 ? seconds : 2;
       await this.guardian.request({ type: 'trace_start', seconds: durSec }, (m) => m.ack === 'trace_start', 6000);
       await new Promise((r) => setTimeout(r, Math.max(400, Math.min(3500, durSec * 1000))));
       await this.guardian.request({ type: 'trace_stop' }, (m) => m.ack === 'trace_stop', 6000);
 
       const b64Parts = [];
       let offset = 0;
-      for (let i = 0; i < 4000; i += 1) {
+      let b64Length = 0;
+      let sawEof = false;
+      for (let i = 0; i < 10000; i += 1) {
         const res = await this.guardian.request(
           { type: 'fetch_kev', offset, len: 3072 },
           (m) => m.ack === 'fetch_kev',
           8000,
         );
-        if (res.data) b64Parts.push(res.data);
-        offset = res.next_offset ?? offset;
-        if (res.eof || !res.data) break;
+        if (typeof res.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(res.data) || res.data.length % 4 !== 0) {
+          throw new Error('Guardian returned invalid base64 .kev chunk');
+        }
+        const nextOffset = Number(res.next_offset);
+        if (!Number.isSafeInteger(nextOffset) || nextOffset < 0 || nextOffset > PROCESS_OUTPUT_LIMIT) {
+          throw new Error('Guardian returned invalid or oversized .kev offset');
+        }
+        if (res.data) {
+          b64Parts.push(res.data);
+          b64Length += res.data.length;
+        }
+        if (res.eof === true) {
+          sawEof = true;
+          break;
+        }
+        if (nextOffset <= offset || !res.data) throw new Error('Guardian .kev stream did not advance');
+        offset = nextOffset;
       }
+      if (!sawEof) throw new Error('Guardian .kev stream exceeded its bounded chunk budget');
+      if (b64Length > Math.ceil(PROCESS_OUTPUT_LIMIT / 3) * 4 + 4) throw new Error('Live .kev exceeds 25 MiB');
       const kevBuf = Buffer.from(b64Parts.join(''), 'base64');
+      if (kevBuf.length > PROCESS_OUTPUT_LIMIT) throw new Error('Live .kev exceeds 25 MiB');
       return parseKev(kevBuf, { sourceFile: 'live-qnx:/dev/shmem/aegis_live.kev', maxEvents: 500000 });
     }
 

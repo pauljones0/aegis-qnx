@@ -100,9 +100,9 @@ static void compute_drive_telemetry(double *rpm_out, double *kw_out) {
     *kw_out = kw;
 }
 
-static void fill_status(aegis_motor_status_t *resp) {
+static void fill_status(const aegis_motor_status_t *req, aegis_motor_status_t *resp) {
     memset(resp, 0, sizeof(*resp));
-    resp->current_tick = g_wait_req.current_tick;
+    resp->current_tick = req->current_tick;
     resp->last_cmd_tick = g_last_cmd_tick;
     resp->torque_cut = g_torque_cut;
     resp->watchdog_tripped = g_watchdog_tripped;
@@ -122,7 +122,7 @@ static void reply_status_waiter(void) {
     memset(&rep, 0, sizeof(rep));
     rep.o.ret_val = EOK;
     rep.o.nbytes = (uint32_t)sizeof(aegis_motor_status_t);
-    fill_status(&rep.st);
+    fill_status(&g_wait_req, &rep.st);
     rcvid_t r = g_wait_rcvid;
     g_wait_rcvid = 0;
     g_wait_ocb = NULL;
@@ -316,7 +316,7 @@ static int motor_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o
         }
 
         aegis_motor_status_t resp;
-        fill_status(&resp);
+        fill_status(&req, &resp);
         memset(&msg->o, 0, sizeof(msg->o));
         memcpy(data, &resp, sizeof(resp));
         msg->o.ret_val = EOK;
@@ -339,6 +339,10 @@ int main(void) {
     init_slog();
     g_motor_write_ability = procmgr_ability_lookup(AEGIS_ABILITY_MOTOR_WRITE);
     g_motor_status_ability = procmgr_ability_lookup(AEGIS_ABILITY_MOTOR_STATUS);
+    if (g_motor_write_ability < 0 || g_motor_status_ability < 0) {
+        perror("procmgr_ability_lookup motor");
+        return EXIT_FAILURE;
+    }
 
     int chid = ChannelCreate(_NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT | _NTO_CHF_FIXED_PRIORITY);
     if (chid == -1) {
@@ -399,11 +403,13 @@ int main(void) {
     }
 
     for (;;) {
-        ctp = dispatch_block(ctp);
-        if (ctp == NULL) {
+        dispatch_context_t *next_ctp = dispatch_block(ctp);
+        if (next_ctp == NULL) {
+            if (errno == EINTR) continue;
             perror("dispatch_block motor");
             return EXIT_FAILURE;
         }
+        ctp = next_ctp;
         dispatch_handler(ctp);
     }
 }

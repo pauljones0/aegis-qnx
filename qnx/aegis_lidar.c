@@ -71,13 +71,15 @@ static int init_pointcloud_shm(void) {
 
 static void synthesize_pointcloud_shm(const aegis_scan_t *s) {
     if (g_shm_pc == NULL) return;
-    g_shm_pc->tick = s->tick;
-    g_shm_pc->ray_count = AEGIS_LIDAR_RAYS;
-    g_shm_pc->hazard_active = s->hazard_active;
-    g_shm_pc->flags = (uint32_t)s->target_lane;
-    g_shm_pc->min_front_m = s->obstacle_dist_m;
-    g_shm_pc->left_gap_m = s->adj_left_dist_m;
-    g_shm_pc->right_gap_m = s->adj_right_dist_m;
+    unsigned seq = atomic_load_explicit(&g_shm_pc->seq, memory_order_relaxed);
+    atomic_store_explicit(&g_shm_pc->seq, seq + 1u, memory_order_release);
+    atomic_store_explicit(&g_shm_pc->tick, s->tick, memory_order_relaxed);
+    atomic_store_explicit(&g_shm_pc->ray_count, AEGIS_LIDAR_RAYS, memory_order_relaxed);
+    atomic_store_explicit(&g_shm_pc->hazard_active, s->hazard_active, memory_order_relaxed);
+    atomic_store_explicit(&g_shm_pc->flags, (uint32_t)s->target_lane, memory_order_relaxed);
+    atomic_store_explicit(&g_shm_pc->min_front_m, s->obstacle_dist_m, memory_order_relaxed);
+    atomic_store_explicit(&g_shm_pc->left_gap_m, s->adj_left_dist_m, memory_order_relaxed);
+    atomic_store_explicit(&g_shm_pc->right_gap_m, s->adj_right_dist_m, memory_order_relaxed);
 
     for (uint32_t i = 0; i < AEGIS_LIDAR_RAYS; i++) {
         double deg = (double)i * (360.0 / (double)AEGIS_LIDAR_RAYS);
@@ -110,9 +112,10 @@ static void synthesize_pointcloud_shm(const aegis_scan_t *s) {
             dist = 10.5f;
             inten = 0.35f;
         }
-        g_shm_pc->ranges_m[i] = dist;
-        g_shm_pc->intensities[i] = inten;
+        atomic_store_explicit(&g_shm_pc->ranges_m[i], dist, memory_order_relaxed);
+        atomic_store_explicit(&g_shm_pc->intensities[i], inten, memory_order_relaxed);
     }
+    atomic_store_explicit(&g_shm_pc->seq, seq + 2u, memory_order_release);
 }
 
 static int caller_has_ability(resmgr_context_t *ctp, RESMGR_OCB_T *ocb, int ability_id, pid_t *pid_out) {
@@ -326,6 +329,10 @@ int main(void) {
     memset(&g_scan, 0, sizeof(g_scan));
     g_lidar_write_ability = procmgr_ability_lookup(AEGIS_ABILITY_LIDAR_WRITE);
     g_lidar_read_ability = procmgr_ability_lookup(AEGIS_ABILITY_LIDAR_READ);
+    if (g_lidar_write_ability < 0 || g_lidar_read_ability < 0) {
+        perror("procmgr_ability_lookup lidar");
+        return EXIT_FAILURE;
+    }
 
     int chid = ChannelCreate(_NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT | _NTO_CHF_FIXED_PRIORITY);
     if (chid == -1) {
@@ -372,11 +379,13 @@ int main(void) {
     }
 
     for (;;) {
-        ctp = dispatch_block(ctp);
-        if (ctp == NULL) {
+        dispatch_context_t *next_ctp = dispatch_block(ctp);
+        if (next_ctp == NULL) {
+            if (errno == EINTR) continue;
             perror("dispatch_block");
             return EXIT_FAILURE;
         }
+        ctp = next_ctp;
         dispatch_handler(ctp);
     }
 }

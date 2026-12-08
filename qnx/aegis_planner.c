@@ -83,6 +83,35 @@ static void ensure_lidar_shm(int lidar_fd, const aegis_pointcloud_t **pc_ptr, in
     }
 }
 
+static int read_pointcloud_snapshot(const aegis_pointcloud_t *src, aegis_pointcloud_t *out) {
+    if (src == NULL) return 0;
+    for (unsigned attempt = 0; attempt < 8u; attempt++) {
+        unsigned before = atomic_load_explicit(&src->seq, memory_order_acquire);
+        if ((before & 1u) != 0u) continue;
+        atomic_thread_fence(memory_order_acquire);
+#define COPY_POINTCLOUD_SCALAR(member) \
+        atomic_store_explicit(&out->member, atomic_load_explicit(&src->member, memory_order_relaxed), memory_order_relaxed)
+        COPY_POINTCLOUD_SCALAR(tick);
+        COPY_POINTCLOUD_SCALAR(ray_count);
+        COPY_POINTCLOUD_SCALAR(hazard_active);
+        COPY_POINTCLOUD_SCALAR(flags);
+        COPY_POINTCLOUD_SCALAR(min_front_m);
+        COPY_POINTCLOUD_SCALAR(left_gap_m);
+        COPY_POINTCLOUD_SCALAR(right_gap_m);
+#undef COPY_POINTCLOUD_SCALAR
+        for (uint32_t i = 0; i < AEGIS_LIDAR_RAYS; i++) {
+            atomic_store_explicit(&out->ranges_m[i],
+                                  atomic_load_explicit(&src->ranges_m[i], memory_order_relaxed), memory_order_relaxed);
+            atomic_store_explicit(&out->intensities[i],
+                                  atomic_load_explicit(&src->intensities[i], memory_order_relaxed), memory_order_relaxed);
+        }
+        atomic_thread_fence(memory_order_acquire);
+        unsigned after = atomic_load_explicit(&src->seq, memory_order_acquire);
+        if (before == after && (after & 1u) == 0u) return 1;
+    }
+    return 0;
+}
+
 int main(void) {
     struct sched_param sp;
     memset(&sp, 0, sizeof(sp));
@@ -137,10 +166,13 @@ int main(void) {
                 ensure_lidar_shm(lidar_fd, &shm_pc, &shm_fd);
             }
             if (scan.tick > last_tick) {
-                /* Verify zero-copy point cloud buffer matches scan epoch cleanly */
-                if (shm_pc != NULL && shm_pc->tick == scan.tick && shm_pc->ray_count == AEGIS_LIDAR_RAYS) {
-                    if (shm_pc->min_front_m < scan.obstacle_dist_m) {
-                        scan.obstacle_dist_m = shm_pc->min_front_m;
+                aegis_pointcloud_t pc_snapshot;
+                int pc_valid = read_pointcloud_snapshot(shm_pc, &pc_snapshot);
+                if (pc_valid && atomic_load_explicit(&pc_snapshot.tick, memory_order_relaxed) == scan.tick &&
+                    atomic_load_explicit(&pc_snapshot.ray_count, memory_order_relaxed) == AEGIS_LIDAR_RAYS) {
+                    double min_front = atomic_load_explicit(&pc_snapshot.min_front_m, memory_order_relaxed);
+                    if (min_front < scan.obstacle_dist_m) {
+                        scan.obstacle_dist_m = min_front;
                     }
                 }
                 aegis_cmd_t cmd;

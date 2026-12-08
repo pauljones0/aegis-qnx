@@ -1017,9 +1017,17 @@ export async function askByokCopilot({ endpoint, apiKey, model, question, packet
     sampleMatchingPackets: baseline.citedPackets,
   };
 
+  const controller = new AbortController();
+  let timeout = null;
   try {
+    const parsedUrl = new URL(targetUrl);
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new Error('BYOK endpoint must use http: or https:');
+    }
+    timeout = setTimeout(() => controller.abort(new Error('BYOK request timed out after 15 seconds')), 15000);
     const res = await fetch(targetUrl, {
       method: 'POST',
+      signal: controller.signal,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey.trim()}`,
@@ -1053,6 +1061,8 @@ export async function askByokCopilot({ endpoint, apiKey, model, question, packet
       provider: 'offline-deterministic (BYOK fallback)',
       byokError: err instanceof Error ? err.message : 'BYOK request failed',
     };
+  } finally {
+    if (timeout !== null) clearTimeout(timeout);
   }
 }
 

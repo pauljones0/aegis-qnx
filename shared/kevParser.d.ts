@@ -8,6 +8,7 @@ export interface KevHeader {
   littleEndian: boolean;
   encoding: string;
   cyclesPerSec: number;
+  cyclesPerSecBig: bigint;
   cpuNum: number;
   sysname: string;
   nodename: string;

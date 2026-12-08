@@ -1,7 +1,9 @@
 QCC ?= qcc
 OUT ?= ../.run/bin
 VARIANT ?= gcc_ntox86_64
-CFLAGS = -V$(VARIANT) -std=c11 -D_QNX_SOURCE -O2 -Wall -Wextra -Werror
+CFLAGS = -V$(VARIANT) -std=c11 -D_QNX_SOURCE -O2 -Wall -Wextra -Werror \
+         -Wshadow -Wformat=2 -Wundef -fno-common -fstack-protector-strong \
+         -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now
 
 BINS = $(OUT)/aegis-lidar $(OUT)/aegis-motor $(OUT)/aegis-brake $(OUT)/aegis-planner \
        $(OUT)/aegis-infotainment $(OUT)/aegis-mono $(OUT)/aegis-guardian

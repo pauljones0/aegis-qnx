@@ -7,10 +7,15 @@ IPC telemetry directly inside desktop Wireshark.
 """
 
 import argparse
+import collections
+import ipaddress
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 REPO_ROOT = os.path.realpath(os.environ.get("AEGIS_QNX_ROOT") or os.path.join(SCRIPT_DIR, "..", ".."))
@@ -54,6 +59,26 @@ def print_config():
     print("arg {number=5}{call=--filter}{display=Pre-Filter Expression}{type=string}{default=}")
 
 
+def validate_target(args):
+    host = args.host.strip()
+    if not host or len(host) > 253 or host.startswith("-") or any(ord(c) < 32 or ord(c) == 127 or c.isspace() for c in host):
+        raise ValueError("Invalid target host")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if re.fullmatch(r"[A-Za-z0-9.-]+", host) is None:
+            raise ValueError("Invalid target host") from None
+    if not 1 <= args.port <= 65535:
+        raise ValueError("Target port must be in 1..65535")
+    if not 1 <= args.seconds <= 30:
+        raise ValueError("Capture seconds must be in 1..30")
+    return host
+
+
+class CaptureInterrupted(Exception):
+    pass
+
+
 def run_capture(args):
     if not args.fifo:
         sys.stderr.write("Missing --fifo path for --capture\n")
@@ -62,16 +87,18 @@ def run_capture(args):
     node_bin = find_node()
     if args.source == "file":
         kev_file = args.kev_file or DEFAULT_KEV
-        cmd = [node_bin, QNXSHARK_BIN, "convert", kev_file, "-"]
+        cmd = [node_bin, QNXSHARK_BIN, "convert"]
         if args.filter:
             cmd.extend(["--filter", args.filter])
+        cmd.extend(["--", kev_file, "-"])
     else:
+        host = validate_target(args)
         mode = "ssh" if args.source == "ssh" else "tcp_guardian"
+        target = f"[{host}]:{args.port}" if ":" in host else f"{host}:{args.port}"
         cmd = [
             node_bin,
             QNXSHARK_BIN,
             "attach",
-            f"{args.host}:{args.port}",
             "--mode",
             mode,
             "--seconds",
@@ -81,12 +108,33 @@ def run_capture(args):
         ]
         if args.filter:
             cmd.extend(["--filter", args.filter])
+        cmd.extend(["--", target])
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     assert proc.stdout is not None
     assert proc.stderr is not None
+    stderr_parts = collections.deque(maxlen=16)
 
+    def drain_stderr():
+        while True:
+            chunk = proc.stderr.read(4096)
+            if not chunk:
+                break
+            stderr_parts.append(chunk)
+
+    stderr_thread = threading.Thread(target=drain_stderr, name="qnxshark-stderr", daemon=True)
+    stderr_thread.start()
     pipe_closed = False
+    interrupted = False
+
+    def handle_signal(signum, _frame):
+        if proc.poll() is None:
+            proc.terminate()
+        raise CaptureInterrupted(signum)
+
+    previous_handlers = {}
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        previous_handlers[sig] = signal.signal(sig, handle_signal)
     try:
         try:
             with open(args.fifo, "wb") as fifo_out:
@@ -98,7 +146,11 @@ def run_capture(args):
                     fifo_out.flush()
         except BrokenPipeError:
             pipe_closed = True
+        except CaptureInterrupted:
+            interrupted = True
     finally:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
         if proc.poll() is None:
             proc.terminate()
             try:
@@ -106,9 +158,12 @@ def run_capture(args):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+        stderr_thread.join(timeout=2)
 
-    stderr_txt = proc.stderr.read().decode("utf-8", errors="replace")
+    stderr_txt = b"".join(stderr_parts).decode("utf-8", errors="replace")
     rc = proc.returncode if proc.returncode is not None else proc.wait()
+    if interrupted:
+        return
     if pipe_closed and rc in (0, 1, -13, 141, -15, 143):
         return
     if rc not in (0, None, -15, 143):
@@ -144,7 +199,10 @@ def main():
         print_config()
         return
     if args.capture:
-        run_capture(args)
+        try:
+            run_capture(args)
+        except ValueError as exc:
+            parser.error(str(exc))
         return
 
     parser.print_help()

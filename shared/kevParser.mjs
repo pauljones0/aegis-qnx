@@ -290,8 +290,9 @@ function parseKevHeader(bytes) {
   const encoder = new TextEncoder();
   const beginMarker = encoder.encode('TRACE_HEADER_BEGIN::');
   const endMarker = encoder.encode('TRACE_HEADER_END::');
-  const beginIdx = findSubarray(bytes, beginMarker);
-  const endIdx = findSubarray(bytes, endMarker);
+  const searchWindow = bytes.subarray(0, Math.min(bytes.length, 64 * 1024));
+  const beginIdx = findSubarray(searchWindow, beginMarker);
+  const endIdx = findSubarray(searchWindow, endMarker);
   if (beginIdx < 0 || endIdx < 0 || endIdx <= beginIdx) {
     throw new Error('Invalid QNX .kev file: missing TRACE_HEADER_BEGIN/END markers');
   }
@@ -318,6 +319,11 @@ function parseKevHeader(bytes) {
   const cyclesPerSec = BigInt(Number.isFinite(rawCycles) && rawCycles > 0 ? rawCycles : 1000000000);
   const littleEndian = (fields.LITTLE_ENDIAN ?? 'TRUE').toUpperCase() !== 'FALSE';
 
+  const eventsOffset = headerEndOffset + syspageLen;
+  if (!Number.isSafeInteger(eventsOffset) || eventsOffset > bytes.length) {
+    throw new Error('Invalid QNX .kev file: events offset exceeds input length');
+  }
+
   return {
     raw: rawHeader,
     fields,
@@ -339,7 +345,7 @@ function parseKevHeader(bytes) {
     syspageLen,
     fileName: fields.FILE_NAME ?? '',
     args: fields.TRACELOGGER_ARGS ?? '',
-    eventsOffset: headerEndOffset + syspageLen,
+    eventsOffset,
   };
 }
 
@@ -376,7 +382,10 @@ function inferPrioForName(procName) {
  */
 export function parseKev(input, options = {}) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  const maxEvents = options.maxEvents ?? 60000;
+  const rawMaxEvents = Number(options.maxEvents ?? 60000);
+  const maxEvents = Number.isFinite(rawMaxEvents)
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(rawMaxEvents)))
+    : 60000;
   const header = parseKevHeader(bytes);
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const le = header.littleEndian;
@@ -395,7 +404,7 @@ export function parseKev(input, options = {}) {
   const combineInFlight = new Map();
   const decodedRecords = [];
 
-  for (let off = header.eventsOffset; off + 16 <= bytes.length; off += 16) {
+  for (let off = header.eventsOffset; maxEvents > 0 && off + 16 <= bytes.length; off += 16) {
     const h = dv.getUint32(off, le);
     const d0 = dv.getUint32(off + 4, le);
     const d1 = dv.getUint32(off + 8, le);
@@ -435,22 +444,31 @@ export function parseKev(input, options = {}) {
     const deltaCycles = baseCycles !== null && fullCycles >= baseCycles ? fullCycles - baseCycles : 0n;
     const tUs = Number((deltaCycles * 10000000n) / header.cyclesPerSecBig) / 10;
 
+    const combineKey = `${cpu}:${cls}:${ev}`;
     if (structType === 1) {
-      combineInFlight.set(`${cpu}:${cls}:${ev}`, [{ off, d0, d1, d2, tUs }]);
+      if (!combineInFlight.has(combineKey) && combineInFlight.size >= 256) {
+        const oldest = combineInFlight.keys().next().value;
+        if (oldest !== undefined) combineInFlight.delete(oldest);
+      }
+      combineInFlight.delete(combineKey);
+      combineInFlight.set(combineKey, [{ off, d0, d1, d2, tUs }]);
       continue;
     }
     if (structType === 2) {
-      const arr = combineInFlight.get(`${cpu}:${cls}:${ev}`);
-      if (arr) arr.push({ off, d0, d1, d2, tUs });
+      const arr = combineInFlight.get(combineKey);
+      if (arr) {
+        if (arr.length >= 64) combineInFlight.delete(combineKey);
+        else arr.push({ off, d0, d1, d2, tUs });
+      }
       continue;
     }
 
     let recEntries;
     let rawChunk;
     if (structType === 3) {
-      const arr = combineInFlight.get(`${cpu}:${cls}:${ev}`) ?? [];
-      combineInFlight.delete(`${cpu}:${cls}:${ev}`);
-      arr.push({ off, d0, d1, d2, tUs });
+      const arr = combineInFlight.get(combineKey) ?? [];
+      combineInFlight.delete(combineKey);
+      if (arr.length < 64) arr.push({ off, d0, d1, d2, tUs });
       recEntries = arr;
       rawChunk = new Uint8Array(arr.length * 16);
       for (let k = 0; k < arr.length; k += 1) {

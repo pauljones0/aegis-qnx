@@ -1,7 +1,7 @@
 /**
  * RFC-compliant PCAPNG binary encoder & decoder for QNX 8.0 Kernel & IPC Traces.
  * Uses LINKTYPE_USER0 (147) with the self-describing "AQNX" wire envelope so
- * captures round-trip losslessly AND dissect natively in desktop Wireshark via qnx_ipc.lua.
+ * captures round-trip losslessly and dissect natively through qnx_ipc.lua.
  * Pure ESM with zero dependencies (runs in both Node.js and Web Browsers).
  */
 
@@ -10,8 +10,10 @@ const IDB_BLOCK_TYPE = 0x00000001;
 const EPB_BLOCK_TYPE = 0x00000006;
 const SHB_BYTE_ORDER_MAGIC = 0x1a2b3c4d;
 const LINKTYPE_USER0 = 147;
-const AQNX_MAGIC = [0x41, 0x51, 0x4e, 0x58]; // "AQNX"
+const AQNX_MAGIC = [0x41, 0x51, 0x4e, 0x58];
 const AQNX_HDR_LEN = 60;
+const AQNX_SNAPLEN = 65535;
+const DEFAULT_MAX_PACKETS = 500000;
 
 const PROTO_TO_ID = {
   RESMGR: 0,
@@ -28,23 +30,153 @@ const PROTO_TO_ID = {
   SYSTEM: 11,
   USER: 12,
 };
-
 const ID_TO_PROTO = Object.fromEntries(Object.entries(PROTO_TO_ID).map(([k, v]) => [v, k]));
+const SEV_TO_ID = { nominal: 0, allow: 1, warn: 2, crit: 3 };
+const ID_TO_SEV = ['nominal', 'allow', 'warn', 'crit'];
+const SOURCE_TAG_TO_ID = { wire: 1, kev: 2, crafted: 3, derived: 4 };
+const ID_TO_SOURCE_TAG = { 1: 'wire', 2: 'kev', 3: 'crafted', 4: 'derived' };
 
-const SEV_TO_ID = {
-  nominal: 0,
-  allow: 1,
-  warn: 2,
-  crit: 3,
+const STRUCT_ID_NAMES = {
+  1: 'aegis_scan_t (72B LE)',
+  2: 'aegis_cmd_t (40B LE)',
+  3: 'aegis_motor_cmd_t (40B LE)',
+  4: 'aegis_motor_status_t (72B LE)',
+  5: 'aegis_actuator_status_t (64B LE)',
+  6: 'struct _pulse (24B LE)',
+  7: 'QNX traceevent_t (.kev)',
+  8: 'aegis_lidar_shm_t (24B LE)',
 };
 
-const ID_TO_SEV = ['nominal', 'allow', 'warn', 'crit'];
+const field = (name, cType, offset, length, unit = '', precision = 3, hex = false) => ({
+  name, cType, offset, length, unit, precision, hex,
+});
+
+const STRUCT_LAYOUTS = {
+  1: {
+    size: 72,
+    defaultSlice: { offset: 24, length: 8, name: 'obstacle_dist_m' },
+    fields: [
+      field('tick', 'uint32_t', 0, 4),
+      field('hazard_active', 'uint32_t', 4, 4),
+      field('track_count', 'uint32_t', 8, 4),
+      field('target_lane', 'uint32_t', 12, 4),
+      field('ego_speed_mps', 'double', 16, 8, ' m/s'),
+      field('obstacle_dist_m', 'double', 24, 8, ' m'),
+      field('obstacle_rel_mps', 'double', 32, 8, ' m/s'),
+      field('lane_offset_m', 'double', 40, 8, ' m'),
+      field('target_speed_mps', 'double', 48, 8, ' m/s'),
+      field('adj_left_dist_m', 'double', 56, 8, ' m'),
+      field('adj_right_dist_m', 'double', 64, 8, ' m'),
+    ],
+  },
+  2: {
+    size: 40,
+    defaultSlice: { offset: 16, length: 8, name: 'brake_pct' },
+    fields: [
+      field('tick', 'uint32_t', 0, 4),
+      field('aeb_active', 'uint32_t', 4, 4),
+      field('source_pid', 'int32_t', 8, 4),
+      field('flags', 'uint32_t', 12, 4),
+      field('brake_pct', 'double', 16, 8, '%', 1),
+      field('motor_torque_nm', 'double', 24, 8, ' N*m', 1),
+      field('steer_rad', 'double', 32, 8, ' rad', 4),
+    ],
+  },
+  3: {
+    size: 40,
+    defaultSlice: { offset: 16, length: 8, name: 'torque_nm' },
+    fields: [
+      field('tick', 'uint32_t', 0, 4),
+      field('torque_cut', 'uint32_t', 4, 4),
+      field('source_pid', 'int32_t', 8, 4),
+      field('mode', 'uint32_t', 12, 4),
+      field('torque_nm', 'double', 16, 8, ' N*m', 1),
+      field('regen_pct', 'double', 24, 8, '%', 1),
+      field('target_speed_mps', 'double', 32, 8, ' m/s', 2),
+    ],
+  },
+  4: {
+    size: 72,
+    defaultSlice: { offset: 40, length: 8, name: 'motor_torque_nm' },
+    fields: [
+      field('current_tick', 'uint32_t', 0, 4),
+      field('last_cmd_tick', 'uint32_t', 4, 4),
+      field('torque_cut', 'uint32_t', 8, 4),
+      field('watchdog_tripped', 'uint32_t', 12, 4),
+      field('rogue_blocks', 'uint32_t', 16, 4),
+      field('last_err', 'int32_t', 20, 4),
+      field('pid', 'int32_t', 24, 4),
+      field('ability_denied_uid', 'uint32_t', 28, 4),
+      field('ability_denied_pid', 'int32_t', 32, 4),
+      field('reserved', 'uint32_t', 36, 4),
+      field('torque_nm', 'double', 40, 8, ' N*m', 1),
+      field('rpm', 'double', 48, 8, ' rpm', 0),
+      field('power_kw', 'double', 56, 8, ' kW', 1),
+      field('regen_pct', 'double', 64, 8, '%', 1),
+    ],
+  },
+  5: {
+    size: 64,
+    defaultSlice: { offset: 48, length: 8, name: 'brake_pct' },
+    fields: [
+      field('current_tick', 'uint32_t', 0, 4),
+      field('hazard_active', 'uint32_t', 4, 4),
+      field('last_cmd_tick', 'uint32_t', 8, 4),
+      field('aeb_active', 'uint32_t', 12, 4),
+      field('watchdog_tripped', 'uint32_t', 16, 4),
+      field('rogue_blocks', 'uint32_t', 20, 4),
+      field('last_err', 'int32_t', 24, 4),
+      field('pid', 'int32_t', 28, 4),
+      field('ability_denied_uid', 'uint32_t', 32, 4),
+      field('ability_denied_pid', 'int32_t', 36, 4),
+      field('motor_cut_requested', 'uint32_t', 40, 4),
+      field('reserved', 'uint32_t', 44, 4),
+      field('brake_pct', 'double', 48, 8, '%', 1),
+      field('steer_rad', 'double', 56, 8, ' rad', 4),
+    ],
+  },
+  6: {
+    size: 24,
+    defaultSlice: { offset: 8, length: 4, name: 'value.sival_int' },
+    fields: [
+      field('type', 'uint16_t', 0, 2),
+      field('subtype', 'uint16_t', 2, 2),
+      field('code', 'int8_t', 4, 1),
+      field('zero[3]', 'uint8_t[3]', 5, 3, '', 0, true),
+      field('value.sival_int', 'int32_t', 8, 4),
+      field('value.sival_ptr', 'uint64_t', 8, 8, '', 0, true),
+      field('scoid', 'int32_t', 16, 4),
+    ],
+  },
+  7: {
+    size: 16,
+    defaultSlice: { offset: 4, length: 4, name: 'cycle_lsb' },
+    fields: [
+      field('traceevent_header', 'uint32_t', 0, 4, '', 0, true),
+      field('cycle_lsb', 'uint32_t', 4, 4, '', 0, true),
+      field('data[1]', 'uint32_t', 8, 4, '', 0, true),
+      field('data[2]', 'uint32_t', 12, 4, '', 0, true),
+    ],
+  },
+  8: {
+    size: 24,
+    defaultSlice: { offset: 0, length: 8, name: 'shm_handle' },
+    fields: [
+      field('shm_handle', 'shm_handle_t', 0, 8, '', 0, true),
+      field('tick', 'uint32_t', 8, 4),
+      field('ray_count', 'uint32_t', 12, 4),
+      field('authorized_pid', 'pid_t', 16, 4),
+      field('byte_len', 'uint32_t', 20, 4, ' B'),
+    ],
+  },
+};
 
 function align4(n) {
   return (n + 3) & ~3;
 }
 
 function buildOption(code, valueBytes) {
+  if (valueBytes.length > 65535) throw new Error('PCAPNG option exceeds uint16 length');
   const padded = align4(valueBytes.length);
   const out = new Uint8Array(4 + padded);
   const dv = new DataView(out.buffer);
@@ -55,7 +187,7 @@ function buildOption(code, valueBytes) {
 }
 
 function buildOptEnd() {
-  return new Uint8Array(4); // code=0, len=0
+  return new Uint8Array(4);
 }
 
 function concatBytes(chunks) {
@@ -84,20 +216,6 @@ function errCodeToNum(code) {
   return 99;
 }
 
-const SOURCE_TAG_TO_ID = {
-  wire: 1,
-  kev: 2,
-  crafted: 3,
-  derived: 4,
-};
-
-const ID_TO_SOURCE_TAG = {
-  1: 'wire',
-  2: 'kev',
-  3: 'crafted',
-  4: 'derived',
-};
-
 function resolveSourceTag(pkt) {
   if (pkt.sourceTag && SOURCE_TAG_TO_ID[pkt.sourceTag]) return pkt.sourceTag;
   if (pkt.kevClass !== undefined && pkt.kevClass !== null) return 'kev';
@@ -105,7 +223,7 @@ function resolveSourceTag(pkt) {
 }
 
 function inferStructType(pkt) {
-  const abi = (pkt.abiLabel ?? '').toLowerCase();
+  const abi = String(pkt.abiLabel ?? '').toLowerCase();
   if (abi.includes('aegis_scan_t')) return 1;
   if (abi.includes('aegis_cmd_t')) return 2;
   if (abi.includes('aegis_motor_cmd_t')) return 3;
@@ -114,7 +232,7 @@ function inferStructType(pkt) {
   if (abi.includes('_pulse')) return 6;
   if (abi.includes('.kev')) return 7;
   if (abi.includes('aegis_lidar_shm_t')) return 8;
-  const op = (pkt.op ?? '').toUpperCase();
+  const op = String(pkt.op ?? '').toUpperCase();
   if (op.includes('GET_LIDAR_SHM')) return 8;
   if (op.includes('SET_SCAN') || op.includes('WAIT_SCAN')) return 1;
   if (op.includes('SET_TORQUE') || op.includes('TORQUE_CUT')) return 3;
@@ -124,44 +242,58 @@ function inferStructType(pkt) {
   return 0;
 }
 
-const STRUCT_ID_NAMES = {
-  1: 'aegis_scan_t (72B LE)',
-  2: 'aegis_cmd_t (40B LE)',
-  3: 'aegis_motor_cmd_t (40B LE)',
-  4: 'aegis_motor_status_t (72B LE)',
-  5: 'aegis_actuator_status_t (64B LE)',
-  6: 'struct _pulse (24B LE)',
-  7: 'QNX traceevent_t (.kev)',
-  8: 'aegis_lidar_shm_t (24B LE)',
-};
+function truncateUtf8(bytes, maxLength) {
+  if (bytes.length <= maxLength) return bytes;
+  let end = maxLength;
+  while (end > 0 && (bytes[end - 1] & 0xc0) === 0x80) end -= 1;
+  if (end > 0) {
+    const leadIndex = end - 1;
+    const lead = bytes[leadIndex];
+    const expected = lead < 0x80 ? 1 : (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : 4;
+    if (leadIndex + expected > maxLength) return bytes.subarray(0, leadIndex);
+  }
+  return bytes.subarray(0, maxLength);
+}
 
 function encodeAqnxPacket(pkt, encoder) {
-  const srcB = encoder.encode(pkt.src ?? '');
-  const dstB = encoder.encode(pkt.dst ?? '');
-  const opB = encoder.encode(pkt.op ?? '');
-  const abB = encoder.encode(pkt.abilityName ?? '');
-  const errB = encoder.encode(pkt.errCode ?? 'EOK');
-  const infoB = encoder.encode(pkt.info ?? '');
-  const metaLen = srcB.length + dstB.length + opB.length + abB.length + errB.length + infoB.length;
-  const maxPayloadLen = Math.max(0, 65535 - AQNX_HDR_LEN - metaLen);
   const rawPayload = pkt.rawBytes instanceof Uint8Array ? pkt.rawBytes : new Uint8Array(0);
-  const payload = rawPayload.length > maxPayloadLen ? rawPayload.subarray(0, maxPayloadLen) : rawPayload;
-
-  const totalLen = AQNX_HDR_LEN + metaLen + payload.length;
+  let remaining = AQNX_SNAPLEN - AQNX_HDR_LEN;
+  const payload = rawPayload.subarray(0, Math.min(rawPayload.length, remaining));
+  remaining -= payload.length;
+  const encoded = {};
+  for (const [key, value] of [
+    ['op', pkt.op ?? ''],
+    ['src', pkt.src ?? ''],
+    ['dst', pkt.dst ?? ''],
+    ['abilityName', pkt.abilityName ?? ''],
+    ['errCode', pkt.errCode ?? 'EOK'],
+    ['info', pkt.info ?? ''],
+  ]) {
+    const bytes = truncateUtf8(encoder.encode(String(value)), remaining);
+    encoded[key] = bytes;
+    remaining -= bytes.length;
+  }
+  const srcB = encoded.src;
+  const dstB = encoded.dst;
+  const opB = encoded.op;
+  const abB = encoded.abilityName;
+  const errB = encoded.errCode;
+  const infoB = encoded.info;
+  const totalLen = AQNX_HDR_LEN + srcB.length + dstB.length + opB.length + abB.length + errB.length + infoB.length + payload.length;
+  if (totalLen > AQNX_SNAPLEN) throw new Error('AQNX frame exceeds 65535-byte snaplen');
   const out = new Uint8Array(totalLen);
   const dv = new DataView(out.buffer);
-
   out.set(AQNX_MAGIC, 0);
-  dv.setUint8(4, 1); // version
+  dv.setUint8(4, 1);
   dv.setUint8(5, pkt.arch === 'mono' ? 1 : 0);
   dv.setUint8(6, PROTO_TO_ID[pkt.proto] ?? 7);
   dv.setUint8(7, SEV_TO_ID[pkt.severity] ?? 0);
   dv.setUint32(8, (pkt.tick ?? 0) >>> 0, true);
   dv.setUint16(12, (pkt.cpu ?? 0) & 0xffff, true);
   const srcId = SOURCE_TAG_TO_ID[resolveSourceTag(pkt)] ?? 1;
-  const corrEnc = Math.min(0xfff, Math.max(0, Number(pkt.corrId ?? 0) | 0));
-  const flagsVal = (payload.length > 0 ? 1 : 0) | ((srcId & 0x7) << 1) | ((corrEnc & 0xfff) << 4);
-  dv.setUint16(14, flagsVal, true);
+  const rawCorr = Number(pkt.corrId ?? 0);
+  const corrEnc = Number.isFinite(rawCorr) ? Math.min(0xfff, Math.max(0, Math.trunc(rawCorr))) : 0;
+  dv.setUint16(14, (payload.length > 0 ? 1 : 0) | ((srcId & 0x7) << 1) | ((corrEnc & 0xfff) << 4), true);
   dv.setInt32(16, (pkt.srcPid ?? 0) | 0, true);
   dv.setInt32(20, (pkt.dstPid ?? 0) | 0, true);
   dv.setUint32(24, (pkt.srcUid ?? 0) >>> 0, true);
@@ -179,7 +311,6 @@ function encodeAqnxPacket(pkt, encoder) {
   dv.setUint16(54, infoB.length, true);
   dv.setUint16(56, inferStructType(pkt), true);
   dv.setUint16(58, payload.length, true);
-
   let off = AQNX_HDR_LEN;
   for (const part of [srcB, dstB, opB, abB, errB, infoB, payload]) {
     out.set(part, off);
@@ -188,20 +319,14 @@ function encodeAqnxPacket(pkt, encoder) {
   return out;
 }
 
-/**
- * Encode QnxTracePacket[] into an RFC-compliant binary `.pcapng` buffer.
- * @param {Array<Record<string, any>>} packets
- * @param {{ os?: string; app?: string; iface?: string }} [meta]
- * @returns {Uint8Array}
- */
+/** Encode QnxTracePacket[] into a binary PCAPNG buffer. */
 export function encodePcapng(packets, meta = {}) {
+  if (!Array.isArray(packets)) throw new TypeError('packets must be an array');
   const enc = new TextEncoder();
   const blocks = [];
-
-  // 1. Section Header Block (SHB)
   const shbOpts = concatBytes([
-    buildOption(3, enc.encode(meta.os ?? 'QNX 8.0.0 x86_64')), // shb_os
-    buildOption(4, enc.encode(meta.app ?? 'AegisQNX Kernel Trace Debugger')), // shb_userappl
+    buildOption(3, enc.encode(meta.os ?? 'QNX 8.0.0 x86_64')),
+    buildOption(4, enc.encode(meta.app ?? 'AegisQNX Kernel Trace Debugger')),
     buildOptEnd(),
   ]);
   const shbTotal = 28 + shbOpts.length;
@@ -210,19 +335,17 @@ export function encodePcapng(packets, meta = {}) {
   shbDv.setUint32(0, SHB_BLOCK_TYPE, true);
   shbDv.setUint32(4, shbTotal, true);
   shbDv.setUint32(8, SHB_BYTE_ORDER_MAGIC, true);
-  shbDv.setUint16(12, 1, true); // major 1
-  shbDv.setUint16(14, 0, true); // minor 0
-  shbDv.setInt32(16, -1, true); // section_length = -1 (64-bit unknown)
+  shbDv.setUint16(12, 1, true);
+  shbDv.setUint16(14, 0, true);
+  shbDv.setInt32(16, -1, true);
   shbDv.setInt32(20, -1, true);
   shb.set(shbOpts, 24);
   shbDv.setUint32(shbTotal - 4, shbTotal, true);
   blocks.push(shb);
 
-  // 2. Interface Description Block (IDB) - LINKTYPE_USER0 (147), microsecond resolution (10^-6)
-  const tsResol = new Uint8Array([6]);
   const idbOpts = concatBytes([
-    buildOption(2, enc.encode(meta.iface ?? 'qnx8-neutrino-ipc')), // if_name
-    buildOption(9, tsResol), // if_tsresol = 10^-6
+    buildOption(2, enc.encode(meta.iface ?? 'qnx8-neutrino-ipc')),
+    buildOption(9, new Uint8Array([6])),
     buildOptEnd(),
   ]);
   const idbTotal = 20 + idbOpts.length;
@@ -231,246 +354,202 @@ export function encodePcapng(packets, meta = {}) {
   idbDv.setUint32(0, IDB_BLOCK_TYPE, true);
   idbDv.setUint32(4, idbTotal, true);
   idbDv.setUint16(8, LINKTYPE_USER0, true);
-  idbDv.setUint16(10, 0, true); // reserved
-  idbDv.setUint32(12, 65535, true); // snaplen
+  idbDv.setUint16(10, 0, true);
+  idbDv.setUint32(12, AQNX_SNAPLEN, true);
   idb.set(idbOpts, 16);
   idbDv.setUint32(idbTotal - 4, idbTotal, true);
   blocks.push(idb);
 
-  // 3. Enhanced Packet Blocks (EPB)
-  for (let i = 0; i < packets.length; i += 1) {
-    const pkt = packets[i];
+  for (const pkt of packets) {
     const pktBytes = encodeAqnxPacket(pkt, enc);
     const capLen = pktBytes.length;
     const paddedCap = align4(capLen);
     const epbTotal = 32 + paddedCap;
     const epb = new Uint8Array(epbTotal);
     const dv = new DataView(epb.buffer);
-
-    const rawTs = pkt.tUs ?? (pkt.tSec ?? 0) * 1_000_000;
-    const tsUs = BigInt(Number.isFinite(rawTs) ? Math.max(0, Math.round(rawTs)) : 0);
-    const tsHigh = Number((tsUs >> 32n) & 0xffffffffn);
-    const tsLow = Number(tsUs & 0xffffffffn);
-
+    const rawTs = pkt.tUs ?? Number(pkt.tSec ?? 0) * 1_000_000;
+    const tsUs = typeof rawTs === 'bigint'
+      ? (rawTs > 0n ? rawTs : 0n)
+      : BigInt(Number.isFinite(rawTs) ? Math.max(0, Math.round(rawTs)) : 0);
     dv.setUint32(0, EPB_BLOCK_TYPE, true);
     dv.setUint32(4, epbTotal, true);
-    dv.setUint32(8, 0, true); // interface_id 0
-    dv.setUint32(12, tsHigh, true);
-    dv.setUint32(16, tsLow, true);
+    dv.setUint32(8, 0, true);
+    dv.setUint32(12, Number((tsUs >> 32n) & 0xffffffffn), true);
+    dv.setUint32(16, Number(tsUs & 0xffffffffn), true);
     dv.setUint32(20, capLen, true);
     dv.setUint32(24, capLen, true);
     epb.set(pktBytes, 28);
     dv.setUint32(epbTotal - 4, epbTotal, true);
     blocks.push(epb);
   }
-
   return concatBytes(blocks);
 }
 
-/**
- * Decode a binary `.pcapng` buffer into QnxTracePacket[] and section metadata.
- * Supports AQNX frames cleanly and gracefully decodes generic PCAPNG packets as hex frames.
- * @param {Uint8Array | ArrayBuffer} input
- */
-export function decodePcapng(input) {
+function readStructField(dv, rawBytes, spec) {
+  const { offset, cType, unit, precision, hex } = spec;
+  if (cType === 'double') {
+    return {
+      name: spec.name,
+      cType,
+      value: `${dv.getFloat64(offset, true).toFixed(precision)}${unit}`,
+      offset,
+      length: spec.length,
+    };
+  }
+  let value;
+  if (cType === 'int8_t') value = String(dv.getInt8(offset));
+  else if (cType === 'uint8_t[3]') value = Array.from(rawBytes.subarray(offset, offset + 3), (b) => b.toString(16).padStart(2, '0')).join('');
+  else if (cType === 'uint16_t') value = String(dv.getUint16(offset, true));
+  else if (cType === 'uint32_t') value = String(dv.getUint32(offset, true));
+  else if (cType === 'int32_t' || cType === 'pid_t') value = String(dv.getInt32(offset, true));
+  else if (cType === 'uint64_t' || cType === 'shm_handle_t') value = dv.getBigUint64(offset, true);
+  else throw new Error(`Unsupported ABI field type: ${cType}`);
+  if (hex && typeof value !== 'string') value = `0x${value.toString(16).padStart(spec.length * 2, '0')}`;
+  else if (hex && cType !== 'uint8_t[3]') value = `0x${value}`;
+  else value = `${value}${unit}`;
+  return { name: spec.name, cType: spec.cType, value: String(value), offset: spec.offset, length: spec.length };
+}
+
+export function buildPcapngStructLayers(structId, rawBytes, meta) {
+  const layers = [{
+    id: 'pcapng',
+    title: 'PCAPNG Frame (LINKTYPE_USER0 / AQNX)',
+    badge: `${meta.tsUs} us`,
+    defaultOpen: structId === 0,
+    fields: [
+      { name: 'src -> dst', cType: 'qnx_endpoint', value: `${meta.src} (pid=${meta.srcPid}, uid=${meta.srcUid}, p${meta.srcPrio}) -> ${meta.dst} (pid=${meta.dstPid})`, offset: 0, length: 0 },
+      { name: 'op', cType: 'char*', value: meta.op, offset: 0, length: 0 },
+      { name: 'status', cType: 'errno_t', value: meta.errCode, offset: 0, length: 0 },
+      { name: 'ability', cType: 'char*', value: meta.abilityName || 'none', offset: 0, length: 0 },
+      ...(meta.corrId ? [{ name: 'corr_id', cType: 'uint32_t', value: String(meta.corrId), offset: 0, length: 0 }] : []),
+    ],
+  }];
+  let defaultSlice = { offset: 0, length: Math.min(8, rawBytes.length), name: 'payload' };
+  const layout = STRUCT_LAYOUTS[structId];
+  if (!layout || rawBytes.length < layout.size) return { defaultSlice, layers };
+  const dv = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+  defaultSlice = { ...layout.defaultSlice };
+  layers.unshift({
+    id: structId === 7 ? 'kev' : 'c11',
+    title: structId === 7 ? 'QNX 8.0 Kernel Trace Event (.kev)' : `C11 Struct: ${STRUCT_ID_NAMES[structId]}`,
+    badge: `${layout.size} B`,
+    defaultOpen: true,
+    fields: layout.fields.map((spec) => readStructField(dv, rawBytes, spec)),
+  });
+  return { defaultSlice, layers };
+}
+
+function parseIdbOptions(bytes, start, end, littleEndian, dv, iface) {
+  let cursor = start;
+  while (cursor + 4 <= end) {
+    const code = dv.getUint16(cursor, littleEndian);
+    const len = dv.getUint16(cursor + 2, littleEndian);
+    cursor += 4;
+    if (cursor + len > end) throw new Error('Invalid .pcapng: IDB option exceeds block bounds');
+    if (code === 0) {
+      if (len !== 0) throw new Error('Invalid .pcapng: nonzero end-of-options length');
+      return;
+    }
+    if (code === 9) {
+      if (len !== 1) throw new Error('Invalid .pcapng: if_tsresol length must be 1');
+      const raw = dv.getUint8(cursor);
+      iface.tsBase = (raw & 0x80) !== 0 ? 2 : 10;
+      iface.tsExponent = raw & 0x7f;
+    }
+    cursor += align4(len);
+    if (cursor > end) throw new Error('Invalid .pcapng: IDB option padding exceeds block bounds');
+  }
+  if (cursor !== end) throw new Error('Invalid .pcapng: truncated IDB option header');
+}
+
+function normalizeTimestampToUs(raw, iface) {
+  const base = iface?.tsBase ?? 10;
+  const exponent = iface?.tsExponent ?? 6;
+  const ticksPerSecond = base === 2 ? 1n << BigInt(exponent) : 10n ** BigInt(exponent);
+  return (raw * 1000000n) / ticksPerSecond;
+}
+
+function isZeroTail(bytes, off) {
+  for (let i = off; i < bytes.length; i += 1) if (bytes[i] !== 0) return false;
+  return true;
+}
+
+/** Decode PCAPNG into QnxTracePacket[] and interface metadata. */
+export function decodePcapng(input, options = {}) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const rawMax = options.maxPackets ?? DEFAULT_MAX_PACKETS;
+  if (!Number.isSafeInteger(rawMax) || rawMax < 0) throw new RangeError('maxPackets must be a non-negative safe integer');
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const dec = new TextDecoder('utf-8');
   const packets = [];
   const interfaces = [];
-  if (bytes.length < 28) {
-    throw new Error('Invalid .pcapng file: shorter than 28-byte Section Header Block');
-  }
-  const firstType = dv.getUint32(0, true);
-  const firstTypeBE = dv.getUint32(0, false);
-  if (firstType !== SHB_BLOCK_TYPE && firstTypeBE !== SHB_BLOCK_TYPE) {
+  if (bytes.length < 28) throw new Error('Invalid .pcapng file: shorter than 28-byte Section Header Block');
+  if (dv.getUint32(0, true) !== SHB_BLOCK_TYPE && dv.getUint32(0, false) !== SHB_BLOCK_TYPE) {
     throw new Error('Invalid .pcapng file: missing Section Header Block (0x0A0D0D0A)');
   }
   let littleEndian = true;
   let prevUs = 0;
   let off = 0;
-
-  while (off + 12 <= bytes.length) {
-    const bType = dv.getUint32(off, littleEndian);
-    if (bType === SHB_BLOCK_TYPE) {
-      // Detect endianness from byte-order magic at offset +8
+  while (off < bytes.length) {
+    if (isZeroTail(bytes, off)) break;
+    if (off + 12 > bytes.length) throw new Error('Invalid .pcapng: truncated block header');
+    let bType = dv.getUint32(off, littleEndian);
+    if (dv.getUint32(off, true) === SHB_BLOCK_TYPE || dv.getUint32(off, false) === SHB_BLOCK_TYPE) {
+      if (off + 28 > bytes.length) throw new Error('Invalid .pcapng: truncated Section Header Block');
       const magicLE = dv.getUint32(off + 8, true);
-      littleEndian = magicLE === SHB_BYTE_ORDER_MAGIC;
+      const magicBE = dv.getUint32(off + 8, false);
+      if (magicLE === SHB_BYTE_ORDER_MAGIC) littleEndian = true;
+      else if (magicBE === SHB_BYTE_ORDER_MAGIC) littleEndian = false;
+      else throw new Error('Invalid .pcapng: invalid SHB byte-order magic');
+      bType = SHB_BLOCK_TYPE;
     }
     const blockLen = dv.getUint32(off + 4, littleEndian);
     if (blockLen < 12 || blockLen % 4 !== 0 || off + blockLen > bytes.length) {
-      break;
+      throw new Error('Invalid .pcapng: invalid or truncated block length');
     }
-
-    if (bType === IDB_BLOCK_TYPE && blockLen >= 20) {
-      const linkType = dv.getUint16(off + 8, littleEndian);
-      const snapLen = dv.getUint32(off + 12, littleEndian);
-      interfaces.push({ linkType, snapLen });
-    } else if (bType === EPB_BLOCK_TYPE && blockLen >= 32) {
+    const trailingLen = dv.getUint32(off + blockLen - 4, littleEndian);
+    if (trailingLen !== blockLen) throw new Error('Invalid .pcapng: leading/trailing block length mismatch');
+    if (bType === SHB_BLOCK_TYPE) {
+      if (blockLen < 28) throw new Error('Invalid .pcapng: SHB length must be at least 28 bytes');
+    } else if (bType === IDB_BLOCK_TYPE) {
+      if (blockLen < 20) throw new Error('Invalid .pcapng: IDB length must be at least 20 bytes');
+      const iface = {
+        linkType: dv.getUint16(off + 8, littleEndian),
+        snapLen: dv.getUint32(off + 12, littleEndian),
+        tsBase: 10,
+        tsExponent: 6,
+      };
+      parseIdbOptions(bytes, off + 16, off + blockLen - 4, littleEndian, dv, iface);
+      interfaces.push(iface);
+    } else if (bType === EPB_BLOCK_TYPE) {
+      if (blockLen < 32) {
+        off += blockLen;
+        continue;
+      }
+      const capLen = dv.getUint32(off + 20, littleEndian);
+      if (capLen > blockLen - 32) throw new Error('Invalid .pcapng: EPB captured length exceeds block payload');
+      if (packets.length >= rawMax) {
+        off += blockLen;
+        continue;
+      }
+      const interfaceId = dv.getUint32(off + 8, littleEndian);
       const tsHigh = BigInt(dv.getUint32(off + 12, littleEndian));
       const tsLow = BigInt(dv.getUint32(off + 16, littleEndian));
-      const tsUs = Number((tsHigh << 32n) | tsLow);
-      const capLen = dv.getUint32(off + 20, littleEndian);
+      const tsUsBig = normalizeTimestampToUs((tsHigh << 32n) | tsLow, interfaces[interfaceId]);
+      const tsUs = Number(tsUsBig);
       const dataStart = off + 28;
-      const pktData = bytes.subarray(dataStart, Math.min(dataStart + capLen, off + blockLen - 4));
-
+      const pktData = bytes.subarray(dataStart, dataStart + capLen);
       const deltaUs = packets.length === 0 ? 0 : Math.max(0, tsUs - prevUs);
       prevUs = tsUs;
-
-      const isAqnx =
-        pktData.length >= AQNX_HDR_LEN &&
-        pktData[0] === AQNX_MAGIC[0] &&
-        pktData[1] === AQNX_MAGIC[1] &&
-        pktData[2] === AQNX_MAGIC[2] &&
-        pktData[3] === AQNX_MAGIC[3];
-
-      if (isAqnx) {
+      const hasMagic = pktData.length >= 4 && AQNX_MAGIC.every((value, index) => pktData[index] === value);
+      if (hasMagic && pktData.length < AQNX_HDR_LEN) throw new Error('Invalid .pcapng: truncated AQNX header');
+      if (hasMagic) {
         const pdv = new DataView(pktData.buffer, pktData.byteOffset, pktData.byteLength);
+        if (pdv.getUint8(4) !== 1) throw new Error('Invalid .pcapng: unsupported AQNX version');
         const arch = pdv.getUint8(5) === 1 ? 'mono' : 'qnx';
         const proto = ID_TO_PROTO[pdv.getUint8(6)] ?? 'RESMGR';
         const severity = ID_TO_SEV[pdv.getUint8(7)] ?? 'nominal';
         const tick = pdv.getUint32(8, true);
-function buildPcapngStructLayers(structId, rawBytes, meta) {
-  const layers = [
-    {
-      id: 'pcapng',
-      title: 'PCAPNG Frame (LINKTYPE_USER0 / AQNX)',
-      badge: `${meta.tsUs} us`,
-      defaultOpen: structId === 0,
-      fields: [
-        { name: 'src -> dst', cType: 'qnx_endpoint', value: `${meta.src} (pid=${meta.srcPid}, uid=${meta.srcUid}, p${meta.srcPrio}) -> ${meta.dst} (pid=${meta.dstPid})`, offset: 0, length: 0 },
-        { name: 'op', cType: 'char*', value: meta.op, offset: 0, length: 0 },
-        { name: 'status', cType: 'errno_t', value: meta.errCode, offset: 0, length: 0 },
-        { name: 'ability', cType: 'char*', value: meta.abilityName || 'none', offset: 0, length: 0 },
-        ...(meta.corrId ? [{ name: 'corr_id', cType: 'uint32_t', value: String(meta.corrId), offset: 0, length: 0 }] : []),
-      ],
-    },
-  ];
-  let defaultSlice = { offset: 0, length: Math.min(8, rawBytes.length), name: 'payload' };
-  const dv = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
-
-  if (structId === 1 && rawBytes.length >= 72) {
-    defaultSlice = { offset: 24, length: 8, name: 'obstacle_dist_m' };
-    layers.unshift({
-      id: 'c11',
-      title: 'C11 Struct: aegis_scan_t (72B LE)',
-      badge: '72 B',
-      defaultOpen: true,
-      fields: [
-        { name: 'tick', cType: 'uint32_t', value: String(dv.getUint32(0, true)), offset: 0, length: 4 },
-        { name: 'hazard_active', cType: 'uint32_t', value: String(dv.getUint32(4, true)), offset: 4, length: 4 },
-        { name: 'ego_speed_mps', cType: 'double', value: `${dv.getFloat64(16, true).toFixed(3)} m/s`, offset: 16, length: 8 },
-        { name: 'obstacle_dist_m', cType: 'double', value: `${dv.getFloat64(24, true).toFixed(3)} m`, offset: 24, length: 8 },
-        { name: 'obstacle_rel_mps', cType: 'double', value: `${dv.getFloat64(32, true).toFixed(3)} m/s`, offset: 32, length: 8 },
-      ],
-    });
-  } else if (structId === 2 && rawBytes.length >= 40) {
-    defaultSlice = { offset: 16, length: 8, name: 'brake_pct' };
-    layers.unshift({
-      id: 'c11',
-      title: 'C11 Struct: aegis_cmd_t (40B LE)',
-      badge: '40 B',
-      defaultOpen: true,
-      fields: [
-        { name: 'tick', cType: 'uint32_t', value: String(dv.getUint32(0, true)), offset: 0, length: 4 },
-        { name: 'aeb_active', cType: 'uint32_t', value: String(dv.getUint32(4, true)), offset: 4, length: 4 },
-        { name: 'source_pid', cType: 'int32_t', value: String(dv.getInt32(8, true)), offset: 8, length: 4 },
-        { name: 'brake_pct', cType: 'double', value: `${dv.getFloat64(16, true).toFixed(1)}%`, offset: 16, length: 8 },
-        { name: 'motor_torque_nm', cType: 'double', value: `${dv.getFloat64(24, true).toFixed(1)} N*m`, offset: 24, length: 8 },
-        { name: 'steer_rad', cType: 'double', value: `${dv.getFloat64(32, true).toFixed(4)} rad`, offset: 32, length: 8 },
-      ],
-    });
-  } else if (structId === 3 && rawBytes.length >= 40) {
-    defaultSlice = { offset: 16, length: 8, name: 'torque_nm' };
-    layers.unshift({
-      id: 'c11',
-      title: 'C11 Struct: aegis_motor_cmd_t (40B LE)',
-      badge: '40 B',
-      defaultOpen: true,
-      fields: [
-        { name: 'tick', cType: 'uint32_t', value: String(dv.getUint32(0, true)), offset: 0, length: 4 },
-        { name: 'torque_cut', cType: 'uint32_t', value: String(dv.getUint32(4, true)), offset: 4, length: 4 },
-        { name: 'source_pid', cType: 'int32_t', value: String(dv.getInt32(8, true)), offset: 8, length: 4 },
-        { name: 'mode', cType: 'uint32_t', value: String(dv.getUint32(12, true)), offset: 12, length: 4 },
-        { name: 'torque_nm', cType: 'double', value: `${dv.getFloat64(16, true).toFixed(1)} N*m`, offset: 16, length: 8 },
-        { name: 'regen_pct', cType: 'double', value: `${dv.getFloat64(24, true).toFixed(1)}%`, offset: 24, length: 8 },
-        { name: 'target_speed_mps', cType: 'double', value: `${dv.getFloat64(32, true).toFixed(2)} m/s`, offset: 32, length: 8 },
-      ],
-    });
-  } else if (structId === 4 && rawBytes.length >= 72) {
-    defaultSlice = { offset: 40, length: 8, name: 'motor_torque_nm' };
-    layers.unshift({
-      id: 'c11',
-      title: 'C11 Struct: aegis_motor_status_t (72B LE)',
-      badge: '72 B',
-      defaultOpen: true,
-      fields: [
-        { name: 'current_tick', cType: 'uint32_t', value: String(dv.getUint32(0, true)), offset: 0, length: 4 },
-        { name: 'rogue_blocks', cType: 'uint32_t', value: String(dv.getUint32(16, true)), offset: 16, length: 4 },
-        { name: 'motor_torque_nm', cType: 'double', value: `${dv.getFloat64(40, true).toFixed(1)} N*m`, offset: 40, length: 8 },
-        { name: 'motor_rpm', cType: 'double', value: `${dv.getFloat64(48, true).toFixed(0)} rpm`, offset: 48, length: 8 },
-        { name: 'inverter_kw', cType: 'double', value: `${dv.getFloat64(56, true).toFixed(1)} kW`, offset: 56, length: 8 },
-      ],
-    });
-  } else if (structId === 5 && rawBytes.length >= 64) {
-    defaultSlice = { offset: 48, length: 8, name: 'brake_pct' };
-    layers.unshift({
-      id: 'c11',
-      title: 'C11 Struct: aegis_actuator_status_t (64B LE)',
-      badge: '64 B',
-      defaultOpen: true,
-      fields: [
-        { name: 'current_tick', cType: 'uint32_t', value: String(dv.getUint32(0, true)), offset: 0, length: 4 },
-        { name: 'rogue_blocks', cType: 'uint32_t', value: String(dv.getUint32(20, true)), offset: 20, length: 4 },
-        { name: 'brake_pct', cType: 'double', value: `${dv.getFloat64(48, true).toFixed(1)}%`, offset: 48, length: 8 },
-        { name: 'steer_rad', cType: 'double', value: `${dv.getFloat64(56, true).toFixed(4)} rad`, offset: 56, length: 8 },
-      ],
-    });
-  } else if (structId === 6 && rawBytes.length >= 24) {
-    defaultSlice = { offset: 8, length: 4, name: 'value.sival_int' };
-    layers.unshift({
-      id: 'c11',
-      title: 'C11 Struct: struct _pulse (24B LE)',
-      badge: '24 B',
-      defaultOpen: true,
-      fields: [
-        { name: 'code', cType: 'int8_t', value: String(dv.getInt8(4)), offset: 4, length: 1 },
-        { name: 'value.sival_int', cType: 'int32_t', value: String(dv.getInt32(8, true)), offset: 8, length: 4 },
-      ],
-    });
-  } else if (structId === 7 && rawBytes.length >= 16) {
-    defaultSlice = { offset: 4, length: 4, name: 'cycle_lsb' };
-    layers.unshift({
-      id: 'kev',
-      title: 'QNX 8.0 Kernel Trace Event (.kev)',
-      badge: `${rawBytes.length} B`,
-      defaultOpen: true,
-      fields: [
-        { name: 'traceevent_header', cType: 'uint32_t', value: `0x${dv.getUint32(0, true).toString(16).padStart(8, '0')}`, offset: 0, length: 4 },
-        { name: 'cycle_lsb', cType: 'uint32_t', value: `0x${dv.getUint32(4, true).toString(16).padStart(8, '0')}`, offset: 4, length: 4 },
-        { name: 'data[1]', cType: 'uint32_t', value: `0x${dv.getUint32(8, true).toString(16).padStart(8, '0')}`, offset: 8, length: 4 },
-        { name: 'data[2]', cType: 'uint32_t', value: `0x${dv.getUint32(12, true).toString(16).padStart(8, '0')}`, offset: 12, length: 4 },
-      ],
-    });
-  } else if (structId === 8 && rawBytes.length >= 24) {
-    defaultSlice = { offset: 0, length: 8, name: 'shm_handle' };
-    layers.unshift({
-      id: 'c11',
-      title: 'C11 Struct: aegis_lidar_shm_t (24B LE)',
-      badge: '24 B',
-      defaultOpen: true,
-      fields: [
-        { name: 'shm_handle', cType: 'shm_handle_t', value: `0x${dv.getBigUint64(0, true).toString(16)}`, offset: 0, length: 8 },
-        { name: 'tick', cType: 'uint32_t', value: String(dv.getUint32(8, true)), offset: 8, length: 4 },
-        { name: 'ray_count', cType: 'uint32_t', value: String(dv.getUint32(12, true)), offset: 12, length: 4 },
-        { name: 'authorized_pid', cType: 'pid_t', value: String(dv.getInt32(16, true)), offset: 16, length: 4 },
-        { name: 'byte_len', cType: 'uint32_t', value: `${dv.getUint32(20, true)} B`, offset: 20, length: 4 },
-      ],
-    });
-  }
-  return { defaultSlice, layers };
-}
-
         const cpu = pdv.getUint16(12, true);
         const aqFlags = pdv.getUint16(14, true);
         const srcTag = ID_TO_SOURCE_TAG[(aqFlags >> 1) & 0x7] ?? 'kev';
@@ -492,12 +571,14 @@ function buildPcapngStructLayers(structId, rawBytes, meta) {
         const infoLen = pdv.getUint16(54, true);
         const structId = pdv.getUint16(56, true);
         const payloadLen = pdv.getUint16(58, true);
-
         let cursor = AQNX_HDR_LEN;
         const readStr = (len) => {
-          const s = dec.decode(pktData.subarray(cursor, cursor + len));
+          if (!Number.isSafeInteger(cursor + len) || cursor + len > pktData.length) {
+            throw new Error('Invalid .pcapng: AQNX metadata exceeds packet bounds');
+          }
+          const value = dec.decode(pktData.subarray(cursor, cursor + len));
           cursor += len;
-          return s;
+          return value;
         };
         const src = readStr(srcLen);
         const dst = readStr(dstLen);
@@ -505,11 +586,11 @@ function buildPcapngStructLayers(structId, rawBytes, meta) {
         const abilityName = readStr(abLen);
         const errCode = readStr(errLen);
         const info = readStr(infoLen);
+        if (cursor + payloadLen > pktData.length) throw new Error('Invalid .pcapng: AQNX payload exceeds packet bounds');
         const rawBytes = pktData.slice(cursor, cursor + payloadLen);
         const { defaultSlice, layers } = buildPcapngStructLayers(structId, rawBytes, {
           tsUs, src, srcPid, srcUid, srcPrio, dst, dstPid, op, errCode, abilityName, corrId,
         });
-
         packets.push({
           no: packets.length + 1,
           frameIndex: Math.max(0, tick - 1),
@@ -572,20 +653,16 @@ function buildPcapngStructLayers(structId, rawBytes, meta) {
           abiLabel: `Raw PCAPNG (${rawBytes.length}B)`,
           sourceTag: 'wire',
           defaultSlice: { offset: 0, length: Math.min(16, rawBytes.length), name: 'raw_frame' },
-          layers: [
-            {
-              id: 'raw',
-              title: 'PCAPNG Raw Frame',
-              defaultOpen: true,
-              fields: [{ name: 'cap_len', cType: 'uint32_t', value: `${rawBytes.length} bytes`, offset: 0, length: Math.min(16, rawBytes.length) }],
-            },
-          ],
+          layers: [{
+            id: 'raw',
+            title: 'PCAPNG Raw Frame',
+            defaultOpen: true,
+            fields: [{ name: 'cap_len', cType: 'uint32_t', value: `${rawBytes.length} bytes`, offset: 0, length: Math.min(16, rawBytes.length) }],
+          }],
         });
       }
     }
-
     off += blockLen;
   }
-
   return { interfaces, packets, littleEndian };
 }

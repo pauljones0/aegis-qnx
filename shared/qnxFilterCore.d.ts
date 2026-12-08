@@ -31,7 +31,7 @@ export const QUICK_FILTERS: FilterChipSpec[];
 export const FILTER_FIELD_SPECS: FilterFieldSpec[];
 
 export function getFieldValue(pkt: Record<string, unknown>, field: string): string | number;
-export function compileDisplayFilter<T = Record<string, unknown>>(expr: string): CompiledFilter<T>;
+export function compileDisplayFilter<T = Record<string, unknown>>(expr: string | null | undefined): CompiledFilter<T>;
 export function getFilterCompletions(
   expr: string,
   packets?: Array<Record<string, unknown>>,

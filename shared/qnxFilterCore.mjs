@@ -50,6 +50,10 @@ function tokenize(input) {
   const tokens = [];
   let i = 0;
   const n = input.length;
+  const addToken = (token) => {
+    tokens.push(token);
+    if (tokens.length > 512) throw new Error('Filter exceeds the 512-token limit');
+  };
 
   while (i < n) {
     if (/\s/.test(input[i])) {
@@ -58,38 +62,38 @@ function tokenize(input) {
     }
     const two = input.slice(i, i + 2);
     if (two === '&&') {
-      tokens.push({ type: 'and' });
+      addToken({ type: 'and' });
       i += 2;
       continue;
     }
     if (two === '||') {
-      tokens.push({ type: 'or' });
+      addToken({ type: 'or' });
       i += 2;
       continue;
     }
     if (two === '==' || two === '!=' || two === '>=' || two === '<=') {
-      tokens.push({ type: 'op', value: two });
+      addToken({ type: 'op', value: two });
       i += 2;
       continue;
     }
     const ch = input[i];
     if (ch === '(') {
-      tokens.push({ type: 'lparen' });
+      addToken({ type: 'lparen' });
       i += 1;
       continue;
     }
     if (ch === ')') {
-      tokens.push({ type: 'rparen' });
+      addToken({ type: 'rparen' });
       i += 1;
       continue;
     }
     if (ch === '!') {
-      tokens.push({ type: 'not' });
+      addToken({ type: 'not' });
       i += 1;
       continue;
     }
     if (ch === '>' || ch === '<' || ch === '~') {
-      tokens.push({ type: 'op', value: ch });
+      addToken({ type: 'op', value: ch });
       i += 1;
       continue;
     }
@@ -101,12 +105,16 @@ function tokenize(input) {
       i += 1;
       let val = '';
       while (i < n && input[i] !== quote) {
+        if (input[i] === '\\') {
+          i += 1;
+          if (i >= n || !['"', "'", '\\'].includes(input[i])) throw new Error('Invalid backslash escape in string literal');
+        }
         val += input[i];
         i += 1;
       }
       if (i >= n) throw new Error('Unterminated string literal');
       i += 1;
-      tokens.push({ type: 'word', value: val });
+      addToken({ type: 'word', value: val });
       continue;
     }
 
@@ -119,11 +127,11 @@ function tokenize(input) {
       throw new Error(`Unexpected token '${input[i]}'`);
     }
     const lower = word.toLowerCase();
-    if (lower === 'and') tokens.push({ type: 'and' });
-    else if (lower === 'or') tokens.push({ type: 'or' });
-    else if (lower === 'not') tokens.push({ type: 'not' });
-    else if (lower === 'contains' || lower === 'matches') tokens.push({ type: 'op', value: 'contains' });
-    else tokens.push({ type: 'word', value: word });
+    if (lower === 'and') addToken({ type: 'and' });
+    else if (lower === 'or') addToken({ type: 'or' });
+    else if (lower === 'not') addToken({ type: 'not' });
+    else if (lower === 'contains' || lower === 'matches') addToken({ type: 'op', value: 'contains' });
+    else addToken({ type: 'word', value: word });
   }
   return tokens;
 }
@@ -192,7 +200,7 @@ function makeComparisonPredicate(field, op, rhsRaw) {
   const rhsUpper = rhsRaw.toUpperCase();
   const rhsNum = Number(rhsRaw);
 
-  if (NUMERIC_FIELDS.has(field) && (Number.isNaN(rhsNum) || rhsRaw.trim() === '')) {
+  if (NUMERIC_FIELDS.has(field) && (!Number.isFinite(rhsNum) || rhsRaw.trim() === '')) {
     throw new Error(`Numeric value expected for '${field}' (got '${rhsRaw}')`);
   }
 
@@ -244,19 +252,18 @@ function evalComparison(pkt, field, op, rhsLower, rhsNum) {
     }
   }
 
-  const lhsLower = String(raw).toLowerCase();
+  const endpointEquality = field === 'src' || field === 'dst'
+    ? String(field === 'src' ? pkt.src ?? '' : pkt.dst ?? '').toLowerCase()
+    : null;
+  const lhsLower = endpointEquality ?? String(raw).toLowerCase();
   if (op === '==') {
     if (rhsLower === '') return lhsLower === '';
-    if (field === 'src' || field === 'dst') {
-      return lhsLower === rhsLower || lhsLower.includes(rhsLower);
-    }
+    if (endpointEquality !== null) return lhsLower === rhsLower || lhsLower.includes(rhsLower);
     return lhsLower === rhsLower;
   }
   if (op === '!=') {
     if (rhsLower === '') return lhsLower !== '';
-    if (field === 'src' || field === 'dst') {
-      return !lhsLower.includes(rhsLower);
-    }
+    if (endpointEquality !== null) return !lhsLower.includes(rhsLower);
     return lhsLower !== rhsLower;
   }
   return false;
@@ -271,9 +278,7 @@ function freeTextMatch(pkt, needleLower) {
     String(pkt.errCode ?? '').toLowerCase().includes(needleLower) ||
     String(pkt.abilityName ?? '').toLowerCase().includes(needleLower) ||
     String(pkt.info ?? '').toLowerCase().includes(needleLower) ||
-    String(pkt.srcPid ?? '').includes(needleLower) ||
     String(pkt.srcUid ?? '').includes(needleLower) ||
-    String(pkt.dstPid ?? '').includes(needleLower) ||
     `t${pkt.tick}`.includes(needleLower)
   );
 }
@@ -283,9 +288,13 @@ function freeTextMatch(pkt, needleLower) {
  * @param {string} expr
  */
 export function compileDisplayFilter(expr) {
-  const trimmed = (expr ?? '').trim();
+  const source = String(expr ?? '');
+  const trimmed = source.trim();
   if (!trimmed) {
     return { valid: true, predicate: () => true };
+  }
+  if (source.length > 4096) {
+    return { valid: false, error: 'Filter exceeds the 4096-character limit', predicate: () => true };
   }
 
   try {
@@ -293,35 +302,42 @@ export function compileDisplayFilter(expr) {
     if (tokens.length === 0) return { valid: true, predicate: () => true };
 
     let pos = 0;
+    let recursionDepth = 0;
     const peek = () => tokens[pos];
     const consume = () => tokens[pos++];
+    const enterNested = () => {
+      recursionDepth += 1;
+      if (recursionDepth > 64) throw new Error('Filter exceeds the 64-level nesting limit');
+    };
 
     const parseOr = () => {
-      let left = parseAnd();
+      const terms = [parseAnd()];
       while (peek()?.type === 'or') {
         consume();
-        const right = parseAnd();
-        const prevLeft = left;
-        left = (p) => prevLeft(p) || right(p);
+        terms.push(parseAnd());
       }
-      return left;
+      return (p) => terms.some((term) => term(p));
     };
 
     const parseAnd = () => {
-      let left = parseUnary();
+      const terms = [parseUnary()];
       while (peek()?.type === 'and') {
         consume();
-        const right = parseUnary();
-        const prevLeft = left;
-        left = (p) => prevLeft(p) && right(p);
+        terms.push(parseUnary());
       }
-      return left;
+      return (p) => terms.every((term) => term(p));
     };
 
     const parseUnary = () => {
       if (peek()?.type === 'not') {
         consume();
-        const inner = parseUnary();
+        enterNested();
+        let inner;
+        try {
+          inner = parseUnary();
+        } finally {
+          recursionDepth -= 1;
+        }
         return (p) => !inner(p);
       }
       return parsePrimary();
@@ -333,7 +349,13 @@ export function compileDisplayFilter(expr) {
 
       if (tok.type === 'lparen') {
         consume();
-        const inner = parseOr();
+        enterNested();
+        let inner;
+        try {
+          inner = parseOr();
+        } finally {
+          recursionDepth -= 1;
+        }
         if (peek()?.type !== 'rparen') {
           throw new Error('Missing closing )');
         }
@@ -388,25 +410,97 @@ export function compileDisplayFilter(expr) {
  * @param {Array<Record<string, any>>} packets
  * @param {number} [limit]
  */
-export function getFilterCompletions(expr, packets = [], limit = 9) {
-  const input = expr ?? '';
-  // Extract the trailing clause after the last logical combinator
-  const clauseMatch = input.match(/(?:^|(?:\&\&|\|\||!|\(|\band\b|\bor\b|\bnot\b)\s*)([^()&|!]*)$/i);
-  const tailRaw = clauseMatch ? clauseMatch[1] : input;
-  const clauseStart = input.length - tailRaw.length;
-  const tail = tailRaw.trimStart();
-  const leadSpaces = tailRaw.length - tail.length;
-  const activeStart = clauseStart + leadSpaces;
+function isCompletionIdentChar(c) {
+  return c !== undefined && /[A-Za-z0-9_]/.test(c);
+}
 
-  // 1. Completing "field op value_prefix"
-  const valMatch = tail.match(/^([a-zA-Z_]+)\s*(==|!=|>=|<=|>|<|contains|~)\s*("[^"]*"?|'[^']*'?|[^\s]*)$/);
-  if (valMatch) {
-    const field = valMatch[1].toLowerCase();
-    const partialVal = valMatch[3].replace(/^["']|["']$/g, '').toLowerCase();
+function findCompletionClauseStart(input) {
+  let start = 0;
+  let quote = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const c = input[i];
+    if (quote) {
+      if (c === '\\') i += 1;
+      else if (c === quote) quote = '';
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      continue;
+    }
+    if (c === '(' || c === '!') {
+      start = i + 1;
+      continue;
+    }
+    if ((c === '&' || c === '|') && input[i + 1] === c) {
+      start = i + 2;
+      i += 1;
+      continue;
+    }
+    if (/[A-Za-z]/.test(c) && !isCompletionIdentChar(input[i - 1])) {
+      let end = i + 1;
+      while (isCompletionIdentChar(input[end])) end += 1;
+      const word = input.slice(i, end).toLowerCase();
+      if (!isCompletionIdentChar(input[end]) && ['and', 'or', 'not'].includes(word)) start = end;
+      i = end - 1;
+    }
+  }
+  return start;
+}
+
+function scanCompletionOperator(tail, start) {
+  const two = tail.slice(start, start + 2);
+  if (['==', '!=', '>=', '<='].includes(two)) return { op: two, end: start + 2 };
+  if (tail[start] === '>' || tail[start] === '<' || tail[start] === '~') return { op: tail[start], end: start + 1 };
+  if (tail.slice(start, start + 8).toLowerCase() === 'contains' && !isCompletionIdentChar(tail[start + 8])) {
+    return { op: 'contains', end: start + 8 };
+  }
+  return null;
+}
+
+function quotedValueClosed(value) {
+  if (!value.startsWith('"') && !value.startsWith("'")) return true;
+  const quote = value[0];
+  for (let i = 1; i < value.length; i += 1) {
+    if (value[i] === '\\') i += 1;
+    else if (value[i] === quote) return true;
+  }
+  return false;
+}
+
+export function getFilterCompletions(expr, packets = [], limit = 9) {
+  const input = String(expr ?? '');
+  const maxItems = Number.isFinite(Number(limit)) ? Math.max(0, Math.floor(Number(limit))) : 9;
+  if (maxItems === 0) return [];
+  const clauseStart = findCompletionClauseStart(input);
+  const tailRaw = input.slice(clauseStart);
+  const tail = tailRaw.trimStart();
+  const activeStart = clauseStart + tailRaw.length - tail.length;
+
+  let fieldEnd = 0;
+  while (fieldEnd < tail.length && /[a-zA-Z_]/.test(tail[fieldEnd])) fieldEnd += 1;
+  const field = tail.slice(0, fieldEnd).toLowerCase();
+  let operatorStart = fieldEnd;
+  while (operatorStart < tail.length && /\s/.test(tail[operatorStart])) operatorStart += 1;
+  const operator = fieldEnd > 0 ? scanCompletionOperator(tail, operatorStart) : null;
+
+  if (operator) {
     const spec = FILTER_FIELD_SPECS.find((s) => s.name === field);
     if (!spec) return [];
-
-    const valStart = activeStart + tail.length - valMatch[3].length;
+    let valueStart = operator.end;
+    while (valueStart < tail.length && /\s/.test(tail[valueStart])) valueStart += 1;
+    const valueRaw = tail.slice(valueStart);
+    const valueCore = valueRaw.trimEnd();
+    if (valueCore && quotedValueClosed(valueCore) && valueRaw.length > valueCore.length) {
+      return [
+        { kind: 'logic', label: '&&', detail: 'Logical AND', insertText: '&& ', replaceStart: input.length, replaceEnd: input.length },
+        { kind: 'logic', label: '||', detail: 'Logical OR', insertText: '|| ', replaceStart: input.length, replaceEnd: input.length },
+      ];
+    }
+    let partialVal = valueRaw;
+    if (partialVal.startsWith('"') || partialVal.startsWith("'")) partialVal = partialVal.slice(1);
+    if ((partialVal.endsWith('"') || partialVal.endsWith("'")) && quotedValueClosed(valueRaw)) partialVal = partialVal.slice(0, -1);
+    partialVal = partialVal.toLowerCase();
     const freq = new Map();
     for (let i = 0; i < Math.min(packets.length, 3000); i += 1) {
       const p = packets[i];
@@ -419,39 +513,30 @@ export function getFilterCompletions(expr, packets = [], limit = 9) {
       if (!v) continue;
       freq.set(v, (freq.get(v) ?? 0) + 1);
     }
-
     const candidates = new Set([
-      ...Array.from(freq.entries())
-        .sort((a, b) => b[1] - a[1])
-        .map(([k]) => k),
+      ...Array.from(freq.entries()).sort((a, b) => b[1] - a[1]).map(([k]) => k),
       ...spec.examples,
     ]);
-
     const items = [];
     for (const cand of candidates) {
       if (partialVal && !cand.toLowerCase().includes(partialVal)) continue;
       const needsQuotes = /[\s/]/.test(cand) && !cand.startsWith('"');
-      const insertText = needsQuotes ? `"${cand}"` : cand;
       const count = freq.get(cand);
       items.push({
         kind: 'value',
         label: cand,
         detail: count ? `${count} frames` : `example ${field}`,
-        insertText,
-        replaceStart: valStart,
+        insertText: needsQuotes ? `"${cand}"` : cand,
+        replaceStart: activeStart + valueStart,
         replaceEnd: input.length,
       });
-      if (items.length >= limit) break;
+      if (items.length >= maxItems) break;
     }
     return items;
   }
 
-  // 2. Completing operator right after known field name ("err " or "tick")
-  const opMatch = tail.match(/^([a-zA-Z_]+)\s+$/);
-  if (opMatch && KNOWN_FIELDS.has(opMatch[1].toLowerCase())) {
-    const field = opMatch[1].toLowerCase();
-    const isNum = NUMERIC_FIELDS.has(field);
-    const ops = isNum ? ['== ', '!= ', '>= ', '<= ', '> ', '< '] : ['== ', '!= ', 'contains '];
+  if (fieldEnd > 0 && operatorStart > fieldEnd && operatorStart === tail.length && KNOWN_FIELDS.has(field)) {
+    const ops = NUMERIC_FIELDS.has(field) ? ['== ', '!= ', '>= ', '<= ', '> ', '< '] : ['== ', '!= ', 'contains '];
     return ops.map((opStr) => ({
       kind: 'op',
       label: opStr.trim(),
@@ -462,19 +547,9 @@ export function getFilterCompletions(expr, packets = [], limit = 9) {
     }));
   }
 
-  // 3. Completing full clause end ("err == EPERM " -> suggest combinators)
-  const doneClause = tail.match(/^([a-zA-Z_]+)\s*(==|!=|>=|<=|>|<|contains|~)\s*(?:"[^"]*"|\S+)\s+$/);
-  if (doneClause) {
-    return [
-      { kind: 'logic', label: '&&', detail: 'Logical AND', insertText: '&& ', replaceStart: input.length, replaceEnd: input.length },
-      { kind: 'logic', label: '||', detail: 'Logical OR', insertText: '|| ', replaceStart: input.length, replaceEnd: input.length },
-    ];
-  }
-
-  // 4. Completing field names (empty or partial word)
   const partialField = tail.toLowerCase();
   const fieldItems = FILTER_FIELD_SPECS.filter((f) => !partialField || f.name.startsWith(partialField) || f.hint.toLowerCase().includes(partialField))
-    .slice(0, limit)
+    .slice(0, maxItems)
     .map((f) => ({
       kind: 'field',
       label: f.name,
@@ -483,8 +558,7 @@ export function getFilterCompletions(expr, packets = [], limit = 9) {
       replaceStart: activeStart,
       replaceEnd: input.length,
     }));
-
-  if (!partialField && fieldItems.length < limit) {
+  if (!partialField && fieldItems.length < maxItems) {
     fieldItems.unshift(
       {
         kind: 'snippet',
@@ -504,6 +578,5 @@ export function getFilterCompletions(expr, packets = [], limit = 9) {
       },
     );
   }
-
-  return fieldItems.slice(0, limit);
+  return fieldItems.slice(0, maxItems);
 }

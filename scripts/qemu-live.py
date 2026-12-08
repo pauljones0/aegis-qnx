@@ -20,6 +20,23 @@ import tty
 ROOT = Path(__file__).resolve().parent.parent
 IMG_OUT = ROOT / ".run" / "image" / "output"
 PROMPT_RE = re.compile(rb"(?m)^# [ \t]*$")
+BOOT_RE = re.compile(rb"(?m)^QNX aegis-qnx 8\.0\.0 .* x86_64$")
+GUARDIAN_RE = re.compile(rb"AEGIS_GUARDIAN_READY transport=serial")
+MAX_TRANSCRIPT_BYTES = 1024 * 1024
+
+
+def port_number(value: str) -> int:
+    port = int(value, 10)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be in 1..65535")
+    return port
+
+
+def bound_transcript(transcript: bytearray) -> int:
+    removed = max(0, len(transcript) - MAX_TRANSCRIPT_BYTES)
+    if removed:
+        del transcript[:removed]
+    return removed
 
 
 def resolve_qemu_cmd() -> list[str]:
@@ -54,7 +71,7 @@ def resolve_qemu_cmd() -> list[str]:
     )
 
 
-def qemu_command(serial_port: int) -> list[str]:
+def qemu_command(serial_port: int, tcp_port: int, qconn_port: int) -> list[str]:
     cmd = resolve_qemu_cmd()
     if os.access("/dev/kvm", os.R_OK | os.W_OK):
         cmd += ["-enable-kvm", "-cpu", "host"]
@@ -67,37 +84,40 @@ def qemu_command(serial_port: int) -> list[str]:
         "-serial", "stdio",
         "-chardev", f"socket,id=tele,host=127.0.0.1,port={serial_port},server=on,wait=off",
         "-device", "isa-serial,chardev=tele",
-        "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:9100-:9100,hostfwd=tcp:127.0.0.1:8000-:8000",
+        "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{tcp_port}-:9100,hostfwd=tcp:127.0.0.1:{qconn_port}-:8000",
         "-device", "virtio-net-pci,netdev=n0",
         "-object", "rng-random,filename=/dev/urandom,id=rng0",
         "-device", "virtio-rng-pci,rng=rng0",
     ]
 
 
-def wait_for(master: int, transcript: bytearray, logf, pattern: bytes, timeout: float, start: int = 0) -> None:
+def wait_for(master: int, transcript: bytearray, logf, rx: re.Pattern[bytes], timeout: float, start: int = 0) -> None:
     deadline = time.monotonic() + timeout
-    rx = re.compile(pattern)
     while True:
-        chunk = transcript[start:].replace(b"\r", b"")
+        safe_start = min(max(0, start), len(transcript))
+        chunk = transcript[safe_start:].replace(b"\r", b"")
         if rx.search(chunk):
             return
         rem = deadline - time.monotonic()
         if rem <= 0:
             tail = chunk[-1200:].decode("utf-8", errors="replace")
-            raise TimeoutError(f"Timed out waiting for {pattern!r}. Tail:\n{tail}")
+            raise TimeoutError(f"Timed out waiting for {rx.pattern!r}. Tail:\n{tail}")
         ready, _, _ = select.select([master], [], [], rem)
         if ready:
             data = os.read(master, 8192)
             if not data:
                 raise RuntimeError("QEMU exited unexpectedly")
             transcript.extend(data)
+            start = max(0, start - bound_transcript(transcript))
             logf.write(data)
             logf.flush()
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Keep disposable QNX 8.0 QEMU session live on serial TCP")
-    ap.add_argument("--port", type=int, default=9101)
+    ap.add_argument("--port", type=port_number, default=9101)
+    ap.add_argument("--tcp-port", type=port_number, default=9100)
+    ap.add_argument("--qconn-port", type=port_number, default=8000)
     args = ap.parse_args()
 
     for name in ("ifs.bin", "disk-qemu", "disk-qemu.vmdk"):
@@ -131,18 +151,18 @@ def main() -> int:
         tty.setraw(slave)
         logf = log_path.open("wb")
         proc = subprocess.Popen(
-            qemu_command(args.port), cwd=boot_dir, stdin=slave, stdout=slave, stderr=slave
+            qemu_command(args.port, args.tcp_port, args.qconn_port), cwd=boot_dir, stdin=slave, stdout=slave, stderr=slave
         )
         os.close(slave)
 
         transcript = bytearray()
-        wait_for(master, transcript, logf, rb"(?m)^QNX aegis-qnx 8\.0\.0 .* x86_64$", timeout=150.0)
+        wait_for(master, transcript, logf, BOOT_RE, timeout=150.0)
         os.write(master, b"\r")
         wait_for(master, transcript, logf, PROMPT_RE, timeout=30.0)
 
         start = len(transcript)
         os.write(master, b"/proc/boot/aegis-guardian --serial /dev/ser2 &\r")
-        wait_for(master, transcript, logf, rb"AEGIS_GUARDIAN_READY transport=serial", timeout=30.0, start=start)
+        wait_for(master, transcript, logf, GUARDIAN_RE, timeout=30.0, start=start)
 
         print(f"AEGIS_QEMU_LIVE port={args.port}", flush=True)
 
