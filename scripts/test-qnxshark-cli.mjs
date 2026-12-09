@@ -48,7 +48,8 @@ async function main() {
   assert.equal(version, shortVersion);
   assert.match(version, /^qnxshark \d+\.\d+\.\d+/);
   assert.equal(spawnSync(nodeBin, [QNXSHARK, '--not-a-flag'], { encoding: 'utf8' }).status, 2);
-  console.log('[PASS] qnxshark --version/-v and usage exit=2');
+  assert.equal(spawnSync(nodeBin, [QNXSHARK, 'attach', '--', '-oProxyCommand=bad'], { encoding: 'utf8' }).status, 2);
+  console.log('[PASS] qnxshark --version/-v, SSH option-smuggling rejection, usage exit=2');
 
   // 2. Inspect with display filter (--json)
   const inspRaw = execFileSync(
@@ -73,6 +74,22 @@ async function main() {
   );
   assert.equal(stdinInspect.status, 0, stdinInspect.stderr);
   assert.equal(JSON.parse(stdinInspect.stdout).totalPackets, 1);
+  assert.equal(JSON.parse(stdinInspect.stdout).file, 'stdin');
+  const lateHeaderInput = Buffer.concat([Buffer.alloc(100), fs.readFileSync(CHAOS_KEV)]);
+  const lateHeaderInspect = spawnSync(
+    nodeBin,
+    [QNXSHARK, 'inspect', '--max-events', '1', '--limit', '1', '--json', '--', '-'],
+    { input: lateHeaderInput, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+  );
+  assert.equal(lateHeaderInspect.status, 0, lateHeaderInspect.stderr);
+  assert.equal(JSON.parse(lateHeaderInspect.stdout).kind, 'kev', 'stdin sniffing must cover the parser 64 KiB window');
+  const stdinDiagnose = spawnSync(
+    nodeBin,
+    [QNXSHARK, 'diagnose', '--max-events', '1', '--json', '--', '-'],
+    { input: fs.readFileSync(CHAOS_KEV), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+  );
+  assert.equal(stdinDiagnose.status, 0, stdinDiagnose.stderr);
+  assert.equal(JSON.parse(stdinDiagnose.stdout).file, 'stdin');
   const stdinConvert = spawnSync(
     nodeBin,
     [QNXSHARK, 'convert', '--max-events', '1', '--stdout', '--', '-'],
@@ -80,7 +97,8 @@ async function main() {
   );
   assert.equal(stdinConvert.status, 0, stdinConvert.stderr.toString('utf8'));
   assert.equal(decodePcapng(stdinConvert.stdout).packets.length, 1);
-  console.log('[PASS] qnxshark stdin input + -- sentinel + awaited binary stdout');
+  assert.ok(stdinConvert.stdout.includes(Buffer.from('qnxshark CLI (stdin)')));
+  console.log('[PASS] qnxshark stdin label + 64 KiB sniff + -- sentinel + awaited binary stdout');
 
   // 3. Convert .kev -> .pcapng and decode round-trip
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qnxshark-cli-'));
@@ -102,6 +120,8 @@ async function main() {
     const inspPcap = JSON.parse(inspPcapRaw);
     assert.equal(inspPcap.kind, 'pcapng');
     assert.equal(inspPcap.totalPackets, decoded.packets.length);
+    const limitedPcap = JSON.parse(execFileSync(nodeBin, [QNXSHARK, 'inspect', outPcap, '--max-events', '1', '--json'], { encoding: 'utf8' }));
+    assert.equal(limitedPcap.totalPackets, 1, '--max-events must also bound PCAPNG decoding');
     console.log(`[PASS] qnxshark convert (.kev -> .pcapng -> inspect): ${decoded.packets.length} packets`);
 
     // 4. Diagnose --json verifies causal findings with #no citations

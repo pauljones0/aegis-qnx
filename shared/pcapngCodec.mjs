@@ -258,9 +258,7 @@ function truncateUtf8(bytes, maxLength) {
 function encodeAqnxPacket(pkt, encoder) {
   const rawPayload = pkt.rawBytes instanceof Uint8Array ? pkt.rawBytes : new Uint8Array(0);
   let remaining = AQNX_SNAPLEN - AQNX_HDR_LEN;
-  const payload = rawPayload.subarray(0, Math.min(rawPayload.length, remaining));
-  remaining -= payload.length;
-  const encoded = {};
+  const full = {};
   for (const [key, value] of [
     ['op', pkt.op ?? ''],
     ['src', pkt.src ?? ''],
@@ -269,10 +267,30 @@ function encodeAqnxPacket(pkt, encoder) {
     ['errCode', pkt.errCode ?? 'EOK'],
     ['info', pkt.info ?? ''],
   ]) {
-    const bytes = truncateUtf8(encoder.encode(String(value)), remaining);
-    encoded[key] = bytes;
-    remaining -= bytes.length;
+    full[key] = encoder.encode(String(value));
   }
+
+  const structId = inferStructType(pkt);
+  const structReserve = Math.min(rawPayload.length, STRUCT_LAYOUTS[structId]?.size ?? 0);
+  const infoReserve = Math.min(full.info.length, 1024);
+  const encoded = {};
+  const coreKeys = ['src', 'dst', 'op', 'abilityName', 'errCode'];
+  for (let i = 0; i < coreKeys.length; i += 1) {
+    const key = coreKeys[i];
+    let reservedAfter = structReserve + infoReserve;
+    for (let j = i + 1; j < coreKeys.length; j += 1) {
+      reservedAfter += Math.min(full[coreKeys[j]].length, 64);
+    }
+    const maxLength = Math.max(0, Math.min(full[key].length, remaining - reservedAfter));
+    encoded[key] = truncateUtf8(full[key], maxLength);
+    remaining -= encoded[key].length;
+  }
+
+  const maxPayloadLen = Math.max(0, Math.min(rawPayload.length, remaining - infoReserve));
+  const payload = rawPayload.subarray(0, maxPayloadLen);
+  remaining -= payload.length;
+  encoded.info = truncateUtf8(full.info, remaining);
+  remaining -= encoded.info.length;
   const srcB = encoded.src;
   const dstB = encoded.dst;
   const opB = encoded.op;
@@ -400,11 +418,12 @@ function readStructField(dv, rawBytes, spec) {
   if (cType === 'int8_t') value = String(dv.getInt8(offset));
   else if (cType === 'uint8_t[3]') value = Array.from(rawBytes.subarray(offset, offset + 3), (b) => b.toString(16).padStart(2, '0')).join('');
   else if (cType === 'uint16_t') value = String(dv.getUint16(offset, true));
-  else if (cType === 'uint32_t') value = String(dv.getUint32(offset, true));
+  else if (cType === 'uint32_t') value = dv.getUint32(offset, true);
   else if (cType === 'int32_t' || cType === 'pid_t') value = String(dv.getInt32(offset, true));
   else if (cType === 'uint64_t' || cType === 'shm_handle_t') value = dv.getBigUint64(offset, true);
   else throw new Error(`Unsupported ABI field type: ${cType}`);
-  if (hex && typeof value !== 'string') value = `0x${value.toString(16).padStart(spec.length * 2, '0')}`;
+  if (hex && cType === 'uint32_t') value = `0x${value.toString(16).padStart(8, '0')}`;
+  else if (hex && typeof value !== 'string') value = `0x${value.toString(16).padStart(spec.length * 2, '0')}`;
   else if (hex && cType !== 'uint8_t[3]') value = `0x${value}`;
   else value = `${value}${unit}`;
   return { name: spec.name, cType: spec.cType, value: String(value), offset: spec.offset, length: spec.length };
@@ -511,6 +530,7 @@ export function decodePcapng(input, options = {}) {
     if (trailingLen !== blockLen) throw new Error('Invalid .pcapng: leading/trailing block length mismatch');
     if (bType === SHB_BLOCK_TYPE) {
       if (blockLen < 28) throw new Error('Invalid .pcapng: SHB length must be at least 28 bytes');
+      interfaces.length = 0;
     } else if (bType === IDB_BLOCK_TYPE) {
       if (blockLen < 20) throw new Error('Invalid .pcapng: IDB length must be at least 20 bytes');
       const iface = {
@@ -522,10 +542,7 @@ export function decodePcapng(input, options = {}) {
       parseIdbOptions(bytes, off + 16, off + blockLen - 4, littleEndian, dv, iface);
       interfaces.push(iface);
     } else if (bType === EPB_BLOCK_TYPE) {
-      if (blockLen < 32) {
-        off += blockLen;
-        continue;
-      }
+      if (blockLen < 32) throw new Error('Invalid .pcapng: EPB length must be at least 32 bytes');
       const capLen = dv.getUint32(off + 20, littleEndian);
       if (capLen > blockLen - 32) throw new Error('Invalid .pcapng: EPB captured length exceeds block payload');
       if (packets.length >= rawMax) {

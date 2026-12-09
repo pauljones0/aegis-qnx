@@ -47,6 +47,7 @@ export class QnxGuardianClient {
     this.waiter = null;
     this.mutex = Promise.resolve();
     this.connectPromise = null;
+    this.pendingSocket = null;
   }
 
   get isConnected() {
@@ -72,11 +73,13 @@ export class QnxGuardianClient {
     if (this.connectPromise) return await this.connectPromise;
     const pending = new Promise((resolve, reject) => {
       const sock = net.createConnection({ host: this.host, port: this.port });
+      this.pendingSocket = sock;
       sock.setNoDelay(true);
       let connected = false;
       const startupError = (err) => {
         clearTimeout(timer);
         if (!connected) {
+          if (this.pendingSocket === sock) this.pendingSocket = null;
           sock.destroy();
           reject(err);
         }
@@ -84,6 +87,7 @@ export class QnxGuardianClient {
       const startupClose = () => {
         if (!connected) {
           clearTimeout(timer);
+          if (this.pendingSocket === sock) this.pendingSocket = null;
           reject(new Error('QNX guardian socket closed during connect'));
         }
       };
@@ -94,6 +98,13 @@ export class QnxGuardianClient {
       sock.once('close', startupClose);
       sock.once('connect', () => {
         clearTimeout(timer);
+        if (this.pendingSocket !== sock) {
+          connected = true;
+          sock.destroy();
+          reject(new Error('QNX guardian client closed during connect'));
+          return;
+        }
+        this.pendingSocket = null;
         connected = true;
         sock.off('error', startupError);
         sock.off('close', startupClose);
@@ -153,6 +164,10 @@ export class QnxGuardianClient {
   }
 
   close() {
+    const pending = this.pendingSocket;
+    this.pendingSocket = null;
+    this.connectPromise = null;
+    if (pending) pending.destroy();
     const sock = this.socket;
     this.socket = null;
     this.buffer = Buffer.alloc(0);
@@ -203,14 +218,46 @@ export class QnxGuardianClient {
   }
 }
 
-function stripTelnetIac(buf) {
+function stripTelnetIac(buf, state) {
+  const data = state.pending.length > 0 ? Buffer.concat([state.pending, buf]) : buf;
+  state.pending = Buffer.alloc(0);
   const out = [];
-  for (let i = 0; i < buf.length; i += 1) {
-    if (buf[i] === 0xff && i + 2 < buf.length && buf[i + 1] >= 0xfb && buf[i + 1] <= 0xfe) {
-      i += 2;
+  for (let i = 0; i < data.length; i += 1) {
+    if (state.inSubnegotiation) {
+      if (data[i] !== 0xff) continue;
+      if (i + 1 >= data.length) {
+        state.pending = data.subarray(i);
+        break;
+      }
+      const command = data[i + 1];
+      i += 1;
+      if (command === 0xf0) state.inSubnegotiation = false;
       continue;
     }
-    out.push(buf[i]);
+    if (data[i] !== 0xff) {
+      out.push(data[i]);
+      continue;
+    }
+    if (i + 1 >= data.length) {
+      state.pending = data.subarray(i);
+      break;
+    }
+    const command = data[i + 1];
+    if (command === 0xff) {
+      out.push(0xff);
+      i += 1;
+    } else if (command === 0xfa) {
+      state.inSubnegotiation = true;
+      i += 1;
+    } else if (command >= 0xfb && command <= 0xfe) {
+      if (i + 2 >= data.length) {
+        state.pending = data.subarray(i);
+        break;
+      }
+      i += 2;
+    } else {
+      i += 1;
+    }
   }
   return Buffer.from(out);
 }
@@ -276,6 +323,7 @@ export class QconnClient {
       const sock = net.createConnection({ host: this.host, port: this.port });
       const chunks = [];
       let rawAcc = Buffer.alloc(0);
+      const telnetState = { pending: Buffer.alloc(0), inSubnegotiation: false };
       let stage = 'banner';
       let banner = '';
       let infoObj = { raw: '', fields: {} };
@@ -320,19 +368,20 @@ export class QconnClient {
       sock.on('close', () => finish(null));
       sock.on('data', (rawChunk) => {
         if (settled) return;
+        const cleanChunk = stripTelnetIac(rawChunk, telnetState);
         if (stage === 'pids') {
           chunkBytes += rawChunk.length;
           if (chunkBytes > QCONN_CHUNKS_LIMIT) {
             finish(new Error('qconn process response exceeds 4 MiB'));
             return;
           }
-          chunks.push(rawChunk);
+          if (cleanChunk.length > 0) chunks.push(cleanChunk);
           if (settleTimer) clearTimeout(settleTimer);
           settleTimer = setTimeout(() => finish(null), 500);
           return;
         }
 
-        rawAcc = Buffer.concat([rawAcc, stripTelnetIac(rawChunk)]);
+        rawAcc = Buffer.concat([rawAcc, cleanChunk]);
         if (rawAcc.length > QCONN_RAW_LIMIT) {
           finish(new Error('qconn control response exceeds 64 KiB'));
           return;
@@ -340,7 +389,7 @@ export class QconnClient {
 
         if (stage === 'banner') {
           const text = rawAcc.toString('utf8');
-          const m = text.match(/^QCONN(?:[ \t][\x20-\x7e]+)?\r?\n/);
+          const m = text.match(/^QCONN(?:[ \t][^\r\n]*)?\r?\n/);
           if (m) {
             banner = 'QCONN';
             const byteConsume = Buffer.byteLength(text.slice(0, m.index + m[0].length), 'utf8');
@@ -367,12 +416,9 @@ export class QconnClient {
         }
 
         if (stage === 'sinfo') {
-          const okCrLf = rawAcc.indexOf('OK\r\n');
-          const okLf = okCrLf >= 0 ? -1 : rawAcc.indexOf('OK\n');
-          const okIdx = okCrLf >= 0 ? okCrLf : okLf;
-          const okLen = okCrLf >= 0 ? 4 : 3;
-          if (okIdx >= 0) {
-            const trailing = rawAcc.subarray(okIdx + okLen);
+          const okMatch = rawAcc.toString('latin1').match(/(?:^|\r?\n)OK\r?\n/);
+          if (okMatch) {
+            const trailing = rawAcc.subarray(okMatch.index + okMatch[0].length);
             rawAcc = Buffer.alloc(0);
             stage = 'pids';
             if (trailing.length > 0) {
@@ -446,6 +492,30 @@ function collectProcessOutput(proc, timeoutMs, maxBytes = PROCESS_OUTPUT_LIMIT) 
   });
 }
 
+function signalProcessGroup(child, signal) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (child.pid && process.platform !== 'win32') {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch (err) {
+      if (err?.code === 'ESRCH') return;
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // The process exited between the liveness check and signal.
+  }
+}
+
+function terminateProcessGroup(child) {
+  signalProcessGroup(child, 'SIGTERM');
+  const killTimer = setTimeout(() => signalProcessGroup(child, 'SIGKILL'), 3000);
+  killTimer.unref?.();
+  child.once('exit', () => clearTimeout(killTimer));
+}
+
 function resolvePythonBin() {
   if (process.env.PYTHON) return process.env.PYTHON;
   for (const candidate of ['/usr/bin/python3', '/usr/local/bin/python3']) {
@@ -472,7 +542,6 @@ export class QnxTargetConnector extends EventEmitter {
     this.port = this.qnxPort;
     this.user = 'root';
     this.child = null;
-    this.sshProc = null;
     this.bootPromise = null;
     this.ready = false;
     this.lastError = null;
@@ -501,7 +570,6 @@ export class QnxTargetConnector extends EventEmitter {
       port: this.port,
       qemuConnected: this.guardian.isConnected,
       qemuBooting: Boolean(this.bootPromise),
-      sshStreaming: Boolean(this.sshProc && !this.sshProc.killed),
       transport: this.mode === 'qemu' ? 'serial' : this.mode,
       qnxRelease: 'QNX aegis-qnx 8.0.0 x86_64',
       targetMeta: this.targetMeta,
@@ -520,39 +588,55 @@ export class QnxTargetConnector extends EventEmitter {
     }
 
     this.lastError = null;
+    this.guardian.close();
+    const guardian = new QnxGuardianClient('127.0.0.1', this.qnxPort);
+    this.guardian = guardian;
     this.bootPromise = new Promise((resolve, reject) => {
       const pyBin = resolvePythonBin();
       const qemuScript = path.join(this.rootDir, 'scripts', 'qemu-live.py');
       const child = spawn(pyBin, [qemuScript, '--port', String(this.qnxPort)], {
         cwd: this.rootDir,
         stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true,
       });
       this.child = child;
       let stdoutBuf = '';
       let stderrBuf = '';
       let settled = false;
+      let markerSeen = false;
 
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
           this.lastError = 'Timed out booting QNX 8.0 QEMU guest';
-          child.kill('SIGKILL');
-          this.guardian.close();
+          terminateProcessGroup(child);
+          guardian.close();
           reject(new Error(this.lastError));
         }
       }, 180000);
 
       child.stdout.on('data', (chunk) => {
-        const text = chunk.toString('utf8');
         stdoutBuf = appendTail(stdoutBuf, chunk);
-        if (stdoutBuf.includes('AEGIS_QEMU_LIVE') && !settled) {
-          settled = true;
+        if (stdoutBuf.includes('AEGIS_QEMU_LIVE') && !markerSeen && !settled) {
+          markerSeen = true;
           clearTimeout(timer);
-          this.ready = true;
           this.mode = 'qemu';
           this.host = '127.0.0.1';
           this.port = this.qnxPort;
-          resolve();
+          guardian.connect(5000).then(() => {
+            if (settled) return;
+            settled = true;
+            this.ready = true;
+            resolve();
+          }, (err) => {
+            if (settled) return;
+            settled = true;
+            this.ready = false;
+            this.lastError = `QNX guardian did not connect after QEMU boot: ${err.message}`;
+            terminateProcessGroup(child);
+            guardian.close();
+            reject(new Error(this.lastError));
+          });
         }
       });
 
@@ -562,9 +646,11 @@ export class QnxTargetConnector extends EventEmitter {
 
       child.on('error', (err) => {
         clearTimeout(timer);
-        this.ready = false;
-        this.child = null;
-        this.guardian.close();
+        if (this.child === child) {
+          this.ready = false;
+          this.child = null;
+          if (this.guardian === guardian) guardian.close();
+        }
         if (!settled) {
           settled = true;
           this.lastError = err.message;
@@ -574,9 +660,11 @@ export class QnxTargetConnector extends EventEmitter {
 
       child.on('exit', (code, sig) => {
         clearTimeout(timer);
-        this.ready = false;
-        this.child = null;
-        this.guardian.close();
+        if (this.child === child) {
+          this.ready = false;
+          this.child = null;
+          if (this.guardian === guardian) guardian.close();
+        }
         if (!settled) {
           settled = true;
           this.lastError = stderrBuf.trim() || `qemu-live.py exited (code=${code}, sig=${sig})`;
@@ -588,8 +676,6 @@ export class QnxTargetConnector extends EventEmitter {
     });
 
     await this.bootPromise;
-    this.guardian = new QnxGuardianClient('127.0.0.1', this.qnxPort);
-    await this.guardian.connect(5000);
     return this.status();
   }
 
@@ -608,11 +694,6 @@ export class QnxTargetConnector extends EventEmitter {
     const user = userValue.trim();
     this.lastError = null;
     this.targetMeta = null;
-
-    if (this.sshProc && !this.sshProc.killed) {
-      this.sshProc.kill('SIGTERM');
-      this.sshProc = null;
-    }
 
     if (mode === 'offline') {
       this.guardian.close();
@@ -711,7 +792,7 @@ export class QnxTargetConnector extends EventEmitter {
         `trap 'rm -f "$remote"' EXIT`,
         `tracelogger -a -F 2 -k 4 -b 16 -n 0 -f "$remote" &`,
         'trace_pid=$!',
-        `sleep ${durSec}`,
+        `sleep ${durSec.toFixed(2)}`,
         'kill -INT "$trace_pid"',
         'wait "$trace_pid"',
         'openssl base64 -in "$remote"',
@@ -739,9 +820,9 @@ export class QnxTargetConnector extends EventEmitter {
       await new Promise((r) => setTimeout(r, Math.max(400, Math.min(3500, durSec * 1000))));
       await this.guardian.request({ type: 'trace_stop' }, (m) => m.ack === 'trace_stop', 6000);
 
-      const b64Parts = [];
+      const chunks = [];
       let offset = 0;
-      let b64Length = 0;
+      let totalBytes = 0;
       let sawEof = false;
       for (let i = 0; i < 10000; i += 1) {
         const res = await this.guardian.request(
@@ -756,21 +837,27 @@ export class QnxTargetConnector extends EventEmitter {
         if (!Number.isSafeInteger(nextOffset) || nextOffset < 0 || nextOffset > PROCESS_OUTPUT_LIMIT) {
           throw new Error('Guardian returned invalid or oversized .kev offset');
         }
-        if (res.data) {
-          b64Parts.push(res.data);
-          b64Length += res.data.length;
+        const chunk = Buffer.from(res.data, 'base64');
+        if (res.bytes !== undefined && Number(res.bytes) !== chunk.length) {
+          throw new Error('Guardian .kev chunk byte count mismatch');
+        }
+        if (totalBytes + chunk.length > PROCESS_OUTPUT_LIMIT) throw new Error('Live .kev exceeds 25 MiB');
+        if (nextOffset !== offset + chunk.length) {
+          throw new Error('Guardian .kev stream offset mismatch');
+        }
+        if (chunk.length > 0) {
+          chunks.push(chunk);
+          totalBytes += chunk.length;
         }
         if (res.eof === true) {
           sawEof = true;
           break;
         }
-        if (nextOffset <= offset || !res.data) throw new Error('Guardian .kev stream did not advance');
+        if (chunk.length === 0) throw new Error('Guardian .kev stream did not advance');
         offset = nextOffset;
       }
       if (!sawEof) throw new Error('Guardian .kev stream exceeded its bounded chunk budget');
-      if (b64Length > Math.ceil(PROCESS_OUTPUT_LIMIT / 3) * 4 + 4) throw new Error('Live .kev exceeds 25 MiB');
-      const kevBuf = Buffer.from(b64Parts.join(''), 'base64');
-      if (kevBuf.length > PROCESS_OUTPUT_LIMIT) throw new Error('Live .kev exceeds 25 MiB');
+      const kevBuf = Buffer.concat(chunks, totalBytes);
       return parseKev(kevBuf, { sourceFile: 'live-qnx:/dev/shmem/aegis_live.kev', maxEvents: 500000 });
     }
 
@@ -805,6 +892,7 @@ export class QnxTargetConnector extends EventEmitter {
         inFlight = false;
       }
     }, intervalMs);
+    this.qconnTimer.unref?.();
   }
 
   stopQconnPolling() {
@@ -817,12 +905,7 @@ export class QnxTargetConnector extends EventEmitter {
   shutdown() {
     this.stopQconnPolling();
     this.guardian.close();
-    if (this.sshProc && !this.sshProc.killed) {
-      this.sshProc.kill('SIGTERM');
-    }
-    if (this.child && !this.child.killed) {
-      this.child.kill('SIGTERM');
-    }
+    if (this.child) terminateProcessGroup(this.child);
     this.ready = false;
   }
 }

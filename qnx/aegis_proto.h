@@ -190,6 +190,28 @@ typedef struct {
 #define AEGIS_ASSERT_OFFSET(type, field, expected) \
     _Static_assert(offsetof(type, field) == (expected), #type "." #field " wire offset changed")
 
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "aegis seqlock requires always-lock-free atomic int");
+_Static_assert(sizeof(atomic_uint) == sizeof(uint32_t), "aegis seqlock sequence must be 32-bit");
+_Static_assert(sizeof(_Atomic double) == sizeof(uint64_t), "aegis pointcloud doubles must be 64-bit");
+_Static_assert(sizeof(_Atomic float) == sizeof(uint32_t), "aegis pointcloud floats must be 32-bit");
+_Static_assert(__atomic_always_lock_free(sizeof(_Atomic double), 0),
+               "aegis pointcloud requires lock-free atomic doubles");
+_Static_assert(__atomic_always_lock_free(sizeof(_Atomic float), 0),
+               "aegis pointcloud requires lock-free atomic floats");
+_Static_assert(sizeof(aegis_pointcloud_t) == 1488, "aegis_pointcloud_t shared-memory layout changed");
+_Static_assert(_Alignof(aegis_pointcloud_t) == _Alignof(uint64_t),
+               "aegis_pointcloud_t alignment changed");
+AEGIS_ASSERT_OFFSET(aegis_pointcloud_t, seq, 0);
+AEGIS_ASSERT_OFFSET(aegis_pointcloud_t, tick, 4);
+AEGIS_ASSERT_OFFSET(aegis_pointcloud_t, ray_count, 8);
+AEGIS_ASSERT_OFFSET(aegis_pointcloud_t, hazard_active, 12);
+AEGIS_ASSERT_OFFSET(aegis_pointcloud_t, flags, 16);
+AEGIS_ASSERT_OFFSET(aegis_pointcloud_t, min_front_m, 24);
+AEGIS_ASSERT_OFFSET(aegis_pointcloud_t, left_gap_m, 32);
+AEGIS_ASSERT_OFFSET(aegis_pointcloud_t, right_gap_m, 40);
+AEGIS_ASSERT_OFFSET(aegis_pointcloud_t, ranges_m, 48);
+AEGIS_ASSERT_OFFSET(aegis_pointcloud_t, intensities, 768);
+
 _Static_assert(sizeof(aegis_scan_t) == 72, "aegis_scan_t size must remain 72B");
 AEGIS_ASSERT_OFFSET(aegis_scan_t, tick, 0);
 AEGIS_ASSERT_OFFSET(aegis_scan_t, hazard_active, 4);

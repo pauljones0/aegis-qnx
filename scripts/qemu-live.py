@@ -151,7 +151,12 @@ def main() -> int:
         tty.setraw(slave)
         logf = log_path.open("wb")
         proc = subprocess.Popen(
-            qemu_command(args.port, args.tcp_port, args.qconn_port), cwd=boot_dir, stdin=slave, stdout=slave, stderr=slave
+            qemu_command(args.port, args.tcp_port, args.qconn_port),
+            cwd=boot_dir,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            start_new_session=True,
         )
         os.close(slave)
 
@@ -180,11 +185,17 @@ def main() -> int:
                 logf.flush()
     finally:
         if proc is not None and proc.poll() is None:
-            proc.terminate()
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             try:
                 proc.wait(timeout=8)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 proc.wait()
         if master >= 0:
             try:

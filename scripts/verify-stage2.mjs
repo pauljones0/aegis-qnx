@@ -144,6 +144,16 @@ async function main() {
         `planner ${first.qnx.procs.planner.pid}->${last.qnx.procs.planner.pid}`,
     );
 
+    const pullRes = await fetch(`${baseUrl}/api/target/pull-kev`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seconds: 0.01 }),
+    });
+    if (pullRes.status !== 200) assert.fail(`Live .kev pull failed: ${await pullRes.text()}`);
+    const pulled = await pullRes.json();
+    assert.equal(pulled.ok, true);
+    assert(pulled.summary.rawRecordCount > 0, 'Default-path trace_start returned an empty .kev');
+    assert(pulled.packets.length > 0, 'Default-path trace_start returned no decoded packets');
+    console.log(`Verified live default-path trace_start/fetch_kev (${pulled.summary.rawRecordCount} raw records, ${pulled.packets.length} packets)`);
+
     const qcRes = await fetch(`${baseUrl}/api/target/qconn-snapshot`);
     assert.equal(qcRes.status, 200, `Expected qconn-snapshot 200, got ${qcRes.status}`);
     const qc = await qcRes.json();

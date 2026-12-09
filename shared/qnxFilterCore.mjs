@@ -147,9 +147,9 @@ export function getFieldValue(pkt, field) {
     case 'proto':
       return pkt.proto ?? '';
     case 'src':
-      return `${pkt.src ?? ''} ${pkt.srcPid ?? ''}`;
+      return pkt.src ?? '';
     case 'dst':
-      return `${pkt.dst ?? ''} ${pkt.dstPid ?? ''}`;
+      return pkt.dst ?? '';
     case 'pid':
       return pkt.srcPid ?? 0;
     case 'uid':
@@ -279,6 +279,8 @@ function freeTextMatch(pkt, needleLower) {
     String(pkt.abilityName ?? '').toLowerCase().includes(needleLower) ||
     String(pkt.info ?? '').toLowerCase().includes(needleLower) ||
     String(pkt.srcUid ?? '').includes(needleLower) ||
+    String(pkt.srcPid ?? '').includes(needleLower) ||
+    String(pkt.dstPid ?? '').includes(needleLower) ||
     `t${pkt.tick}`.includes(needleLower)
   );
 }
@@ -428,7 +430,7 @@ function findCompletionClauseStart(input) {
       quote = c;
       continue;
     }
-    if (c === '(' || c === '!') {
+    if (c === '(' || (c === '!' && input[i + 1] !== '=')) {
       start = i + 1;
       continue;
     }
@@ -454,6 +456,9 @@ function scanCompletionOperator(tail, start) {
   if (tail[start] === '>' || tail[start] === '<' || tail[start] === '~') return { op: tail[start], end: start + 1 };
   if (tail.slice(start, start + 8).toLowerCase() === 'contains' && !isCompletionIdentChar(tail[start + 8])) {
     return { op: 'contains', end: start + 8 };
+  }
+  if (tail.slice(start, start + 7).toLowerCase() === 'matches' && !isCompletionIdentChar(tail[start + 7])) {
+    return { op: 'contains', end: start + 7 };
   }
   return null;
 }

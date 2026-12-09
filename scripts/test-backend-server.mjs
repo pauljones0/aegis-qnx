@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { createBridgeServer } from '../server/bridge.mjs';
-import { QconnClient, QnxGuardianClient } from '../server/qnxConnector.mjs';
+import { QconnClient, QnxGuardianClient, QnxTargetConnector } from '../server/qnxConnector.mjs';
 import { encodePcapng } from '../shared/pcapngCodec.mjs';
 import { buildGenericKev } from '../shared/kevSynth.mjs';
 
@@ -54,8 +55,8 @@ class WsHarness {
     });
   }
 
-  static async open(url) {
-    const socket = new WebSocket(url);
+  static async open(url, origin) {
+    const socket = new WebSocket(url, origin === undefined ? {} : { headers: { Origin: origin } });
     await new Promise((resolve, reject) => {
       socket.once('open', resolve);
       socket.once('error', reject);
@@ -75,7 +76,7 @@ class WsHarness {
       entry.timer = setTimeout(() => {
         const pendingIndex = this.pending.indexOf(entry);
         if (pendingIndex >= 0) this.pending.splice(pendingIndex, 1);
-        reject(new Error('Timed out waiting for WebSocket message'));
+        reject(new Error(`Timed out waiting for WebSocket message: ${predicate.toString()}; queued=${this.queue.map((m) => m.type).join(',')}`));
       }, timeoutMs);
       this.pending.push(entry);
     });
@@ -90,11 +91,35 @@ class WsHarness {
   }
 }
 
+async function expectWsOriginRejected(url, origin) {
+  const socket = new WebSocket(url, { headers: { Origin: origin } });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Origin ${origin} rejection timed out`)), 2000);
+    socket.once('open', () => {
+      clearTimeout(timer);
+      socket.close();
+      reject(new Error(`Origin ${origin} was accepted`));
+    });
+    socket.once('error', (err) => {
+      clearTimeout(timer);
+      try {
+        assert.match(err.message, /403/);
+        resolve();
+      } catch (assertion) {
+        reject(assertion);
+      }
+    });
+  });
+}
+
 class MockGuardianServer {
   constructor() {
     this.requests = [];
     this.connections = 0;
     this.noiseOnConnect = false;
+    this.stepDelayMs = 0;
+    this.inFlight = 0;
+    this.maxInFlight = 0;
     this.sockets = new Set();
     this.server = net.createServer((socket) => this.onConnection(socket));
   }
@@ -130,11 +155,18 @@ class MockGuardianServer {
           continue;
         }
         if (req.type === 'step') {
-          socket.write(`${JSON.stringify({
-            tick: req.tick,
-            mono: { alive: true, motor_torque_nm: 20, brake_pct: 0 },
-            qnx: { brake_pct: 0, motor: { torque_nm: 20 }, procs: { motor: { alive: true } } },
-          })}\n`);
+          this.inFlight += 1;
+          this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+          const respond = () => {
+            this.inFlight -= 1;
+            if (!socket.destroyed) socket.write(`${JSON.stringify({
+              tick: req.tick,
+              mono: { alive: true, motor_torque_nm: 20, brake_pct: 0 },
+              qnx: { brake_pct: 0, motor: { torque_nm: 20 }, procs: { motor: { alive: true } } },
+            })}\n`);
+          };
+          if (this.stepDelayMs > 0) setTimeout(respond, this.stepDelayMs);
+          else respond();
           continue;
         }
         if (['reset', 'chaos', 'inject', 'trace_start', 'trace_stop'].includes(req.type)) {
@@ -194,6 +226,39 @@ async function response(pathname, options = {}) {
   let body = text;
   if (text && (res.headers.get('content-type') ?? '').includes('application/json')) body = JSON.parse(text);
   return { res, text, body };
+}
+
+function chunkedUpload(port, pathname, bytes) {
+  return new Promise((resolve, reject) => {
+    let received = null;
+    const req = http.request({
+      host: '127.0.0.1', port, path: pathname, method: 'POST',
+      headers: { 'Transfer-Encoding': 'chunked', 'Content-Type': 'application/octet-stream' },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        received = { status: res.statusCode, connection: res.headers.connection, body: Buffer.concat(chunks).toString('utf8') };
+        resolve(received);
+      });
+    });
+    req.on('error', (err) => {
+      if (received) resolve(received);
+      else reject(err);
+    });
+    let offset = 0;
+    const writeNext = () => {
+      if (received || req.destroyed || offset >= bytes.length) {
+        if (!req.destroyed && offset >= bytes.length) req.end();
+        return;
+      }
+      const end = Math.min(bytes.length, offset + 1024 * 1024);
+      req.write(bytes.subarray(offset, end));
+      offset = end;
+      setImmediate(writeNext);
+    };
+    writeNext();
+  });
 }
 
 async function testHttp(bridge, connector, fixture) {
@@ -272,6 +337,46 @@ async function testHttp(bridge, connector, fixture) {
   });
   assert.equal(result.res.status, 400);
 
+  result = await response(`${base}/api/target/connect`, {
+    method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{"mode":"offline"}',
+  });
+  assert.equal(result.res.status, 415);
+  result = await response(`${base}/api/target/connect`, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example' }, body: '{"mode":"offline"}',
+  });
+  assert.equal(result.res.status, 403);
+  result = await response(`${base}/api/target/connect`, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: '{"mode":"offline"}',
+  });
+  assert.equal(result.res.status, 200);
+  result = await response(`${base}/api/target/disconnect`, { method: 'POST' });
+  assert.equal(result.res.status, 200, 'Bodyless POST without Content-Type must remain supported');
+  result = await response(`${base}/api/target/connect`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mode: 'tcp_guardian', host: '::ffff:169.254.169.254', port: 9100 }),
+  });
+  assert.equal(result.res.status, 400);
+  result = await response(`${base}/api/target/connect`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: '{"__proto__":{"polluted":"yes"},"mode":"offline"}',
+  });
+  assert.equal(result.res.status, 200);
+  assert.equal({}.polluted, undefined);
+  assert.equal(Object.prototype.polluted, undefined);
+  for (const body of [
+    { mode: 'ssh_tracelogger', host: '-oProxyCommand=bad', user: 'root', port: 22 },
+    { mode: 'ssh_tracelogger', host: '127.0.0.1', user: '-oProxyCommand=bad', port: 22 },
+  ]) {
+    result = await response(`${base}/api/target/connect`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.equal(result.res.status, 400);
+  }
+  result = await response(`${base}/%2e%2e%2foutside.txt`);
+  assert.ok([400, 403].includes(result.res.status));
+  result = await response(`${base}/api/captures/rogue_motor`);
+  assert.equal(result.res.status, 404);
+
   for (const invalid of [Buffer.from('bad'), Buffer.from('TRACE_HEADER_BEGIN::bad')]) {
     result = await response(`${base}/api/trace/upload?filename=bad.kev`, { method: 'POST', body: invalid });
     assert.equal(result.res.status, 400);
@@ -296,12 +401,21 @@ async function testHttp(bridge, connector, fixture) {
   assert.equal(result.res.status, 200);
   assert.equal(result.body.format, 'kev');
   assert.ok(result.body.summary.packetCount > 0);
+  result = await response(`${base}/api/trace/upload?filename=magic-first.pcapng`, {
+    method: 'POST', body: encodePcapng([], { app: 'TRACE_HEADER_BEGIN:: valid PCAPNG metadata' }),
+  });
+  assert.equal(result.res.status, 200);
+  assert.equal(result.body.format, 'pcapng', 'SHB magic must take precedence over marker text');
 
   result = await response(`${base}/api/trace/upload`, {
     method: 'POST', body: new Uint8Array(25 * 1024 * 1024 + 1),
   });
   assert.equal(result.res.status, 413);
-  console.log('[PASS] HTTP health/captures/API routing/methods/HEAD/uploads/413/SSRF/security/static containment');
+  assert.equal(result.res.headers.get('connection'), 'close');
+  const streamed = await chunkedUpload(bridge.options.port, '/api/trace/upload', new Uint8Array(25 * 1024 * 1024 + 1));
+  assert.equal(streamed.status, 413);
+  assert.equal(streamed.connection, 'close');
+  console.log('[PASS] HTTP Origin/CSRF/Content-Type/SSRF/proto-pollution/SSH/path/404/upload/chunked-413 defenses');
 
   const allowConnector = {
     configs: [],
@@ -321,6 +435,19 @@ async function testHttp(bridge, connector, fixture) {
     await allowed.close();
   }
   console.log('[PASS] Explicit allow-remote-targets opt-in');
+}
+
+async function testWebSocketOrigins(bridge) {
+  const url = `ws://127.0.0.1:${bridge.options.port}/ws`;
+  for (const origin of ['https://evil.example', 'null', 'http://127.0.0.1:1', 'file://localhost/tmp']) {
+    await expectWsOriginRejected(url, origin);
+  }
+  for (const origin of [`http://127.0.0.1:${bridge.options.port}`, 'http://localhost:5173', 'http://[::1]:5173']) {
+    const client = await WsHarness.open(url, origin);
+    await client.close();
+  }
+  assert.equal(bridge.wss.options.maxPayload, 64 * 1024);
+  console.log('[PASS] WebSocket CSWSH Origin 403 matrix + same-origin/Vite acceptance + 64 KiB maxPayload');
 }
 
 async function testWebSockets(bridge, mock) {
@@ -363,6 +490,10 @@ async function testWebSockets(bridge, mock) {
 
   first.send({ type: 'user_drive', active: true, throttle: null });
   await first.next((m) => m.type === 'error' && /Invalid throttle/.test(m.message));
+  first.send({ type: 'inject', payload: { action: 'devctl', target: 'motor', uid: 1.5 } });
+  await first.next((m) => m.type === 'error' && /Invalid uid/.test(m.message));
+  first.send({ type: 'inject', payload: { action: 'devctl', target: 'motor', hex: '00\n01' } });
+  await first.next((m) => m.type === 'error' && /Invalid inject hex/.test(m.message));
   for (let i = 0; i < 100; i += 1) first.send({ type: 'chaos', fault: 'cpu_flood' });
   await first.next((m) => m.type === 'error' && /64 entries/.test(m.message));
 
@@ -381,8 +512,17 @@ async function testWebSockets(bridge, mock) {
 
   const third = await WsHarness.open(url);
   blockFrames = true;
+  let livePulls = 0;
+  bridge.connector.pullLiveKev = async () => {
+    livePulls += 1;
+    return { summary: { packetCount: 1 }, packets: [{ no: 1, rawBytes: new Uint8Array([0x90]) }] };
+  };
   third.send({ type: 'start', scenario: 'baseline_cruise', mode: 'continuous', autoFault: false });
   await third.next((m) => m.type === 'status' && m.phase === 'running');
+  third.send({ type: 'stream_kev', enabled: true });
+  await waitFor(() => livePulls > 0);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(third.queue.some((m) => m.type === 'live_kev_batch'), false, 'Backpressured live_kev_batch must be shed');
   third.send({ type: 'start', scenario: 'invalid', mode: 'continuous' });
   await third.next((m) => m.type === 'error' && /Invalid scenario/.test(m.message));
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -392,7 +532,111 @@ async function testWebSockets(bridge, mock) {
   third.send({ type: 'stop' });
   await third.next((m) => m.type === 'status' && m.phase === 'idle');
   await third.close();
-  console.log('[PASS] WS single-writer arbitration/schema allowlist/queue bound/heartbeat/backpressure/lifecycle');
+
+  mock.stepDelayMs = 25;
+  mock.maxInFlight = 0;
+  const fourth = await WsHarness.open(url);
+  fourth.send({ type: 'start', scenario: 'baseline_cruise', mode: 'continuous', autoFault: false });
+  fourth.send({ type: 'start', scenario: 'baseline_cruise', mode: 'continuous', autoFault: false });
+  await fourth.next((m) => m.type === 'status' && m.phase === 'running');
+  fourth.send({ type: 'start', scenario: 'baseline_cruise', mode: 'continuous', autoFault: false });
+  await fourth.next((m) => m.type === 'status' && m.phase === 'running');
+  await fourth.next((m) => m.type === 'frame');
+  assert.equal(mock.maxInFlight, 1, 'Rapid restart must not overlap Guardian RPCs');
+  fourth.send({ type: 'stop' });
+  await fourth.next((m) => m.type === 'status' && m.phase === 'idle');
+  await fourth.close();
+  mock.stepDelayMs = 0;
+  console.log('[PASS] WS single-writer/schema/queue/heartbeat/frame+live_kev_batch backpressure/serialized-restart lifecycle');
+}
+
+function connectorWithKevChunks(chunks, nextOffsetOverride = null) {
+  const connector = new QnxTargetConnector({ rootDir: ROOT, qnxPort: 9101 });
+  connector.mode = 'qemu';
+  let fetchCount = 0;
+  connector.guardian = {
+    isConnected: true,
+    async request(payload) {
+      if (payload.type === 'trace_start' || payload.type === 'trace_stop') return { ack: payload.type };
+      if (payload.type !== 'fetch_kev') throw new Error(`Unexpected ${payload.type}`);
+      const index = fetchCount++;
+      const chunk = chunks[index];
+      if (!chunk) throw new Error('Unexpected extra fetch');
+      return {
+        ack: 'fetch_kev',
+        offset: payload.offset,
+        next_offset: nextOffsetOverride ?? payload.offset + chunk.length,
+        bytes: chunk.length,
+        data: Buffer.from(chunk).toString('base64'),
+        eof: index === chunks.length - 1,
+      };
+    },
+  };
+  return { connector, fetchCount: () => fetchCount };
+}
+
+async function testPullLiveKevBounds() {
+  const kev = Buffer.from(buildGenericKev({ seed: 0x41, durationMs: 12 }));
+  const paddedChunks = [kev.subarray(0, 1), kev.subarray(1, 3)];
+  for (let offset = 3; offset < kev.length; offset += 3072) paddedChunks.push(kev.subarray(offset, Math.min(kev.length, offset + 3072)));
+  const padded = connectorWithKevChunks(paddedChunks);
+  const paddedResult = await padded.connector.pullLiveKev(0.01);
+  assert.ok(paddedResult.packets.length > 0);
+  assert.equal(paddedResult.summary.sourceFile, 'live-qnx:/dev/shmem/aegis_live.kev');
+
+  const exactBytes = Buffer.alloc(Math.ceil(kev.length / 3072) * 3072);
+  kev.copy(exactBytes);
+  const exactChunks = [];
+  for (let offset = 0; offset < exactBytes.length; offset += 3072) exactChunks.push(exactBytes.subarray(offset, offset + 3072));
+  const exact = connectorWithKevChunks(exactChunks);
+  const exactResult = await exact.connector.pullLiveKev(0.01);
+  assert.ok(exactResult.packets.length > 0);
+  assert.equal(exact.fetchCount(), exactChunks.length);
+  assert.equal(exactChunks[exactChunks.length - 1].toString('base64').includes('='), false);
+
+  const hostile = connectorWithKevChunks([Buffer.alloc(25 * 1024 * 1024 + 1, 0x41)], 1);
+  await assert.rejects(hostile.connector.pullLiveKev(0.01), /25 MiB/);
+  assert.equal(hostile.fetchCount(), 1, 'Oversized hostile chunk must stop on the first loop iteration');
+  console.log('[PASS] pullLiveKev per-chunk padded base64 + exact-multiple EOF + first-iteration 25 MiB hostile cap');
+}
+
+async function testFragmentedGuardianAndMidConnectClose() {
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('data', () => {
+      const bytes = Buffer.from('{"ack":"reset","fragmented":true}\n');
+      let index = 0;
+      const writeByte = () => {
+        if (socket.destroyed || index >= bytes.length) return;
+        socket.write(bytes.subarray(index, index + 1));
+        index += 1;
+        setImmediate(writeByte);
+      };
+      writeByte();
+    });
+  });
+  const port = await listen(server);
+  try {
+    const client = new QnxGuardianClient('127.0.0.1', port);
+    const reply = await client.request({ type: 'reset' }, (m) => m.ack === 'reset', 2000);
+    assert.equal(reply.fragmented, true);
+    client.close();
+
+    const pending = client.connect(1000);
+    client.close();
+    await assert.rejects(pending, /closed/);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(client.isConnected, false);
+    assert.equal(client.socket, null);
+    assert.equal(client.pendingSocket, null);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await closeNet(server);
+  }
+  console.log('[PASS] Guardian byte-fragmented JSON framing + mid-connect close destroys pending socket');
 }
 
 async function testGuardianRecovery(mock) {
@@ -461,6 +705,59 @@ async function testQconn(bridge) {
   console.log('[PASS] qconn banner validation/loopback snapshot/final EOF process token');
 }
 
+async function testFragmentedQconn() {
+  const writeBytes = (socket, bytes, done = null) => {
+    let index = 0;
+    const next = () => {
+      if (socket.destroyed) return;
+      if (index >= bytes.length) {
+        if (done) done();
+        return;
+      }
+      socket.write(bytes.subarray(index, index + 1));
+      index += 1;
+      setImmediate(next);
+    };
+    next();
+  };
+  const server = net.createServer((socket) => {
+    socket.on('error', () => {});
+    let stage = 'info';
+    let input = '';
+    writeBytes(socket, Buffer.concat([Buffer.from([0xff, 0xfb, 0x01]), Buffer.from('QCONN \t\r\n')]));
+    socket.on('data', (chunk) => {
+      input += chunk.toString('utf8');
+      if (stage === 'info' && input.includes('Info')) {
+        input = '';
+        stage = 'sinfo';
+        writeBytes(socket, Buffer.concat([
+          Buffer.from([0xff, 0xfa, 0x01, 0x02, 0x03, 0xff, 0xf0]),
+          Buffer.from('OS=QNX VERSION=8.0.0\r\n'),
+          Buffer.from([0xff, 0xfd, 0x03]),
+        ]));
+      } else if (stage === 'sinfo' && input.includes('service sinfo')) {
+        input = '';
+        stage = 'pids';
+        writeBytes(socket, Buffer.from('NOT_OK\r\nOK\r\n'));
+      } else if (stage === 'pids' && input.includes('get pids')) {
+        input = '';
+        stage = 'done';
+        writeBytes(socket, Buffer.from('header\0/proc/boot/aegis-guardian'), () => socket.end());
+      }
+    });
+  });
+  const port = await listen(server);
+  try {
+    const snapshot = await new QconnClient('127.0.0.1', port).inspectTarget(3000);
+    assert.equal(snapshot.banner, 'QCONN');
+    assert.equal(snapshot.info.VERSION, '8.0.0');
+    assert.ok(snapshot.processes.includes('/proc/boot/aegis-guardian'));
+  } finally {
+    await closeNet(server);
+  }
+  console.log('[PASS] qconn byte-at-a-time IAC WILL/DO + SB/SE + trailing-space banner + line-anchored OK');
+}
+
 async function main() {
   await fsp.mkdir(RUN_ROOT, { recursive: true });
   const fixture = await fsp.mkdtemp(path.join(RUN_ROOT, 'backend-fixture-'));
@@ -490,8 +787,12 @@ async function main() {
     await bridge.listen();
     await testHttp(bridge, connector, { capturesDir, distDir });
     await testQconn(bridge);
+    await testWebSocketOrigins(bridge);
     await testWebSockets(bridge, mock);
+    await testFragmentedGuardianAndMidConnectClose();
     await testGuardianRecovery(mock);
+    await testFragmentedQconn();
+    await testPullLiveKevBounds();
     console.log('ALL BACKEND HTTP/WS/CONNECTOR SECURITY TESTS PASSED!');
   } finally {
     if (bridge) await bridge.close();

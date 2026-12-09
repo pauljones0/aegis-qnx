@@ -464,6 +464,8 @@ ability aegis/actuator_status allow { root nonroot };
 ability aegis/motor_status    allow { root nonroot };
 
 # === Supervisor: aegis-guardian (UID 0, Prio 20) ===
+# Guardian inspects process state but needs neither debugger attachment nor
+# network-namespace changes; keep those abilities out of this policy type.
 allow_attach aegis_guardian_t {
     /dev/name/local/_tracelog
 };
@@ -488,10 +490,8 @@ allow aegis_guardian_t self:ability {
     rlimit
     signal
     wait
-    network/jailroot
     network/reuseport
     xprocess_query:0-
-    xprocess_debug:0-
     xprocess_mem_read:0-
     settypeid:aegis_brake_t,aegis_motor_t,aegis_lidar_t,aegis_planner_t,aegis_ivi_t,aegis_mono_t
     channel_connect:devb_t,devc_t,devc_t__run,slogger_t,slogger_t__run,random_t,random_t__run,pipe_t,pipe_t__run,mqueue_t,mqueue_t__run,io_sock_t,io_sock_t__run,dumper_t,dumper_t__run,aegis_brake_t,aegis_motor_t,aegis_lidar_t,aegis_planner_t,aegis_ivi_t,aegis_mono_t

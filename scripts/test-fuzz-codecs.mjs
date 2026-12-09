@@ -98,6 +98,36 @@ function testKevFuzz() {
   console.log(`[PASS] parseKev deterministic/adversarial mutations=${CASES}, accepted=${accepted}, rejected=${rejected}, combine keys=300 chunks/key=68`);
 }
 
+function testRealCaptureCorpus() {
+  const names = ['baseline_cruise', 'kill_lidar', 'segv_planner', 'cpu_flood', 'rogue_brake', 'rogue_motor', 'chaos_storm'];
+  const random = prng(0xa3510011);
+  let accepted = 0;
+  let rejected = 0;
+  let mutations = 0;
+  for (let fileIndex = 0; fileIndex < names.length; fileIndex += 1) {
+    const name = names[fileIndex];
+    const bytes = fs.readFileSync(path.join(ROOT, 'captures', `${name}.kev`));
+    const original = parseKev(bytes, { sourceFile: `${name}.kev`, maxEvents: 5000 });
+    assert.ok(original.packets.length > 0, `${name} corpus must contain decodable packets`);
+    for (let i = 0; i < 48; i += 1) {
+      const candidate = mutate(bytes, random, i + fileIndex * 48);
+      mutations += 1;
+      try {
+        const parsed = parseKev(candidate, { sourceFile: `${name}.kev`, maxEvents: 256 });
+        assert.ok(parsed.summary.rawRecordCount <= 256);
+        assert.ok(parsed.packets.length <= 256);
+        assert.ok(parsed.header.eventsOffset <= candidate.length);
+        accepted += 1;
+      } catch (err) {
+        assert.ok(err instanceof Error);
+        rejected += 1;
+      }
+    }
+  }
+  assert.ok(accepted > 0 && rejected > 0);
+  console.log(`[PASS] Real captures corpus=7/7, mutations=${mutations}, accepted=${accepted}, rejected=${rejected}`);
+}
+
 function bareBlock(type, body, littleEndian) {
   const total = 12 + ((body.length + 3) & ~3);
   const out = new Uint8Array(total);
@@ -200,6 +230,49 @@ function testPcapngFuzz() {
   const badMagic = encodePcapng([]).slice();
   badMagic[8] ^= 1;
   assert.throws(() => decodePcapng(badMagic), /byte-order magic/);
+  const shortEpb = Buffer.concat([Buffer.from(encodePcapng([])), Buffer.from(bareBlock(6, new Uint8Array(16), true))]);
+  assert.throws(() => decodePcapng(shortEpb), /EPB length must be at least 32/);
+  const twoSections = Buffer.concat([Buffer.from(encodePcapng([])), Buffer.from(encodePcapng([]))]);
+  assert.equal(decodePcapng(twoSections).interfaces.length, 1, 'A second SHB must reset interface scope');
+
+  const core = {
+    src: 'aegis-planner', dst: '/dev/aegis/lidar', op: 'DCMD_AEGIS_SET_SCAN',
+    abilityName: 'aegis/lidar_write', errCode: 'EOK', abiLabel: 'aegis_scan_t',
+  };
+  const structBytes = Uint8Array.from({ length: 72 }, (_, i) => (i * 3 + 1) & 0xff);
+  const structPacket = decodePcapng(encodePcapng([{ ...core, info: 'i'.repeat(70000), rawBytes: structBytes }])).packets[0];
+  assert.deepEqual(structPacket.rawBytes, structBytes, '70 KiB info must not displace a 72B C struct');
+  for (const key of ['src', 'dst', 'op', 'abilityName', 'errCode']) assert.equal(structPacket[key], core[key]);
+  const binary = new Uint8Array(65500).fill(0x90);
+  const binaryPacket = decodePcapng(encodePcapng([{ ...core, abiLabel: '', info: 'binary', rawBytes: binary }])).packets[0];
+  assert.ok(binaryPacket.rawBytes.length > 65000 && binaryPacket.rawBytes.length < binary.length);
+  assert.ok(binaryPacket.rawBytes.every((value) => value === 0x90));
+  for (const key of ['src', 'dst', 'op', 'abilityName', 'errCode']) assert.equal(binaryPacket[key], core[key]);
+
+  for (const text of ['é', '€', '😀']) {
+    const boundary = decodePcapng(encodePcapng([{ src: text.repeat(50000), rawBytes: new Uint8Array(0) }])).packets[0];
+    assert.equal(boundary.src.includes('\ufffd'), false, `UTF-8 split for ${text}`);
+    assert.ok(new TextEncoder().encode(boundary.src).length <= 65475);
+  }
+
+  let junkTotal = 0;
+  const junkValues = [null, undefined, -1, 0, 1, Number.NaN, Number.POSITIVE_INFINITY, 'x', {}, [], true];
+  for (let i = 0; i < 256; i += 1) {
+    const junk = {
+      tick: junkValues[i % junkValues.length],
+      tUs: junkValues[(i + 2) % junkValues.length],
+      src: junkValues[(i + 3) % junkValues.length],
+      dst: junkValues[(i + 4) % junkValues.length],
+      op: junkValues[(i + 5) % junkValues.length],
+      errCode: junkValues[(i + 6) % junkValues.length],
+      info: junkValues[(i + 7) % junkValues.length],
+      rawBytes: i % 3 === 0 ? new Uint8Array([0x90, 0x00, 0xff]) : junkValues[(i + 8) % junkValues.length],
+    };
+    const junkDecoded = decodePcapng(encodePcapng([junk]));
+    assert.equal(junkDecoded.packets.length, 1);
+    junkTotal += 1;
+  }
+  assert.equal(junkTotal, 256);
 
   assert.equal(decodePcapng(barePcapng(9, 1000n, true)).packets[0].tUs, 1);
   assert.equal(decodePcapng(barePcapng(0x82, 8n, false)).packets[0].tUs, 2000000);
@@ -209,9 +282,60 @@ function testPcapngFuzz() {
   assert.ok(hugeDecoded.packets[0].rawBytes.length + 60 <= 65535);
   const utfBoundary = decodePcapng(encodePcapng([{ src: 'é'.repeat(40000), rawBytes: new Uint8Array(0) }]));
   assert.equal(utfBoundary.packets[0].src.includes('\ufffd'), false);
-  assert.equal(new TextEncoder().encode(utfBoundary.packets[0].src).length, 65474);
+  assert.equal(new TextEncoder().encode(utfBoundary.packets[0].src).length, 65472);
+  assert.equal(utfBoundary.packets[0].errCode, 'EOK');
   assert.ok(accepted > 0 && rejected > 0);
   console.log(`[PASS] PCAPNG round-trip/mutations=${CASES}, accepted=${accepted}, rejected=${rejected}; endian/tsresol/trailing-length/UTF-8/snaplen invariants`);
+}
+
+function testFilterAlgebra() {
+  const random = prng(0xa3510012);
+  const packets = Array.from({ length: 24 }, (_, i) => ({
+    no: i + 1,
+    proto: ['ABILITY', 'SCHED', 'SIGNAL'][i % 3],
+    errCode: i % 4 === 0 ? 'EPERM' : 'EOK',
+    src: i % 2 === 0 ? 'planner' : 'lidar',
+    dst: i % 3 === 0 ? '/dev/aegis/motor' : 'kernel',
+    srcPid: 1000 + i,
+    dstPid: 2000 + i,
+    srcUid: i % 5 === 0 ? 200 : 102,
+    tick: i,
+  }));
+  const expressions = ['proto == ABILITY', 'err == EPERM', 'tick >= 10', 'src contains planner', 'uid == 200', 'dst contains motor'];
+  const compiled = new Map(expressions.map((expr) => [expr, compileDisplayFilter(expr)]));
+  for (const result of compiled.values()) assert.equal(result.valid, true);
+  const pred = (expr) => {
+    if (!compiled.has(expr)) {
+      const result = compileDisplayFilter(expr);
+      assert.equal(result.valid, true, `${expr}: ${result.error}`);
+      compiled.set(expr, result);
+    }
+    return compiled.get(expr).predicate;
+  };
+  const equivalent = (left, right) => {
+    for (const packet of packets) assert.equal(pred(left)(packet), pred(right)(packet), `${left} <=> ${right}`);
+  };
+  let trials = 0;
+  for (let i = 0; i < 192; i += 1) {
+    const a = expressions[Math.floor(random() * expressions.length)];
+    const b = expressions[Math.floor(random() * expressions.length)];
+    const c = expressions[Math.floor(random() * expressions.length)];
+    equivalent(`(${a}) && (${a})`, a);
+    equivalent(`(${a}) || (${a})`, a);
+    equivalent(`(${a}) || (${b})`, `(${b}) || (${a})`);
+    equivalent(`(${a}) && (${b})`, `(${b}) && (${a})`);
+    equivalent(`!(${a}) && (${a})`, `(${a}) && !(${a})`);
+    equivalent(`(${a}) && ((${b}) || (${c}))`, `((${a}) && (${b})) || ((${a}) && (${c}))`);
+    equivalent(`(${a}) || ((${b}) && (${c}))`, `((${a}) || (${b})) && ((${a}) || (${c}))`);
+    equivalent(`(${a}) || (${b}) && (${c})`, `(${a}) || ((${b}) && (${c}))`);
+    for (const packet of packets) {
+      assert.equal(pred(`!(${a})`)(packet), !pred(a)(packet));
+      assert.equal(pred(`(${a}) && !(${a})`)(packet), false);
+      assert.equal(pred(`(${a}) || !(${a})`)(packet), true);
+    }
+    trials += 1;
+  }
+  console.log(`[PASS] Randomized filter boolean algebra trials=${trials}: idempotence/union/intersection/complement/distributivity/precedence`);
 }
 
 function testFilterFuzz() {
@@ -250,8 +374,13 @@ function testFilterFuzz() {
   const grouped = compileDisplayFilter('err == EPERM || (proto == SCHED || uid == 200)');
   for (const packet of packets) assert.equal(flat.predicate(packet), grouped.predicate(packet));
   assert.equal(compileDisplayFilter('src == 42').predicate({ src: 'aegis-planner', srcPid: 42 }), false);
-  assert.equal(compileDisplayFilter('src contains 42').predicate({ src: 'aegis-planner', srcPid: 42 }), true);
-  console.log(`[PASS] Filter parser/completions mutations=${CASES}; escape/depth/token/length/PID-separation properties`);
+  assert.equal(compileDisplayFilter('src contains 42').predicate({ src: 'aegis-planner', srcPid: 42 }), false);
+  assert.equal(compileDisplayFilter('dst contains 4321').predicate({ dst: '/dev/aegis/motor', dstPid: 4321 }), false);
+  assert.equal(compileDisplayFilter('42').predicate({ src: 'aegis-planner', srcPid: 42 }), true);
+  assert.equal(compileDisplayFilter('4321').predicate({ dst: '/dev/aegis/motor', dstPid: 4321 }), true);
+  assert.ok(getFilterCompletions('err != ', packets).some((item) => item.kind === 'value'));
+  assert.ok(getFilterCompletions('src matches ', packets).some((item) => item.kind === 'value'));
+  console.log(`[PASS] Filter parser/completions mutations=${CASES}; escape/depth/token/length/pure-src-dst/bare-PID/!=/matches properties`);
 }
 
 function extractAqnxFrames(pcap) {
@@ -303,7 +432,7 @@ async function testLuaFuzz() {
 local registered_proto = nil
 function Proto(name, desc) return { name = name, desc = desc, fields = {} } end
 ProtoField = {}
-for _, k in ipairs({"string", "uint8", "uint16", "uint32", "int32", "uint64", "double"}) do
+for _, k in ipairs({"string", "bytes", "uint8", "uint16", "uint32", "int32", "uint64", "double"}) do
   ProtoField[k] = function(abbr, name, base_mode, vs) return { abbr = abbr, name = name, type = k } end
 end
 base = { DEC = 1, HEX = 2 }
@@ -366,7 +495,9 @@ print(string.format("LUA_FUZZ_OK count=%d", #inputs))
 
 async function main() {
   testKevFuzz();
+  testRealCaptureCorpus();
   testPcapngFuzz();
+  testFilterAlgebra();
   testFilterFuzz();
   await testLuaFuzz();
   console.log('ALL DETERMINISTIC CODEC/FILTER/LUA FUZZ TESTS PASSED!');

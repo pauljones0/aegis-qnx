@@ -602,7 +602,7 @@ export function analyzeQnxTrace(packets, meta = {}) {
       tone: epermPkts.length > 0 ? 'allow' : 'nominal',
       evidence: epermPkts.length > 0
         ? `iofunc_client_info_able() denied UID-200 spoof(s) with EPERM`
-        : '6 custom abilities + immutable secpol_id:e98c034c',
+        : '6 custom abilities + immutable compiled secpol policy',
     },
     {
       axis: 'Fault (Watchdogs & Respawn)',

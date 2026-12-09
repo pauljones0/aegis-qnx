@@ -214,8 +214,8 @@ function testCodecAndFilterRegressions() {
 
   const hdr = decodePcapng(motorPcap).packets.length;
   assert.equal(hdr, 1);
-  // Build SHB(28B) + truncated 16B EPB + 32B trailing bytes -> must decode 0 packets cleanly
-  const badPcap = new Uint8Array(28 + 16 + 32);
+  // Build SHB(28B) + structurally complete 16B EPB: strict decoding must reject the undersized EPB.
+  const badPcap = new Uint8Array(28 + 16);
   const badDv = new DataView(badPcap.buffer);
   badDv.setUint32(0, 0x0a0d0d0a, true);
   badDv.setUint32(4, 28, true);
@@ -225,7 +225,7 @@ function testCodecAndFilterRegressions() {
   badDv.setUint32(28, 0x00000006, true);
   badDv.setUint32(32, 16, true);
   badDv.setUint32(40, 16, true);
-  assert.equal(decodePcapng(badPcap).packets.length, 0);
+  assert.throws(() => decodePcapng(badPcap), /EPB length must be at least 32/);
 
   // 3. Negative SYSPAGE_LEN .kev header must not throw RangeError + traceprinter 2-part time
   const badKevText = 'TRACE_HEADER_BEGIN::TRACE_SYSPAGE_LEN::-99999TRACE_CYCLES_PER_SEC::-5TRACE_HEADER_END::';

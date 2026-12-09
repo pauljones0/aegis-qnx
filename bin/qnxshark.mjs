@@ -87,6 +87,10 @@ function parseNonNegIntFlag(val, name, fallback) {
   return n;
 }
 
+function sourceLabel(filePath) {
+  return filePath === '-' ? 'stdin' : path.basename(filePath);
+}
+
 function loadTracePackets(filePath, maxEvents = 500000) {
   const stdin = filePath === '-';
   if (!filePath || (!stdin && !fs.existsSync(filePath))) {
@@ -94,13 +98,13 @@ function loadTracePackets(filePath, maxEvents = 500000) {
   }
   const buf = stdin ? fs.readFileSync(0) : fs.readFileSync(filePath);
   const ext = stdin ? '' : path.extname(filePath).toLowerCase();
-  const sourceFile = stdin ? 'stdin' : path.basename(filePath);
-  const head = buf.subarray(0, 64).toString('latin1');
+  const sourceFile = stdin ? 'stdin' : sourceLabel(filePath);
+  const head = buf.subarray(0, 64 * 1024).toString('latin1');
   if (head.includes('TRACE_HEADER_BEGIN::') || ext === '.kev') {
     const parsed = parseKev(buf, { sourceFile, maxEvents });
     return { kind: 'kev', header: parsed.header, packets: parsed.packets, summary: parsed.summary };
   }
-  const decoded = decodePcapng(buf);
+  const decoded = decodePcapng(buf, { maxPackets: maxEvents });
   return {
     kind: 'pcapng',
     header: { sysname: 'QNX', sysRelease: '8.0.0', machine: 'x86_64' },
@@ -131,11 +135,11 @@ async function writeStdout(buffer) {
 }
 
 function runDiagnoseReport(filePath, loaded) {
-  const base = path.basename(filePath);
+  const base = sourceLabel(filePath);
   const scenario = base.replace(/\.(kev|pcapng|jsonl)$/i, '');
   const r = analyzeQnxTrace(loaded.packets, { sourceLabel: base, scenario });
   return {
-    file: path.basename(filePath),
+    file: sourceLabel(filePath),
     kind: loaded.kind,
     totalPackets: r.counts.total,
     counts: r.counts,
@@ -166,7 +170,7 @@ async function cmdInspect(positionals, flags) {
     console.log(
       JSON.stringify(
         {
-          file: path.basename(filePath),
+          file: sourceLabel(filePath),
           kind: loaded.kind,
           totalPackets: loaded.packets.length,
           matchedPackets: matched.length,
@@ -195,7 +199,7 @@ async function cmdInspect(positionals, flags) {
   }
 
   console.log(
-    `qnxshark inspect: ${path.basename(filePath)} (${loaded.kind}) · ${matched.length.toLocaleString()}/${loaded.packets.length.toLocaleString()} packets${flags.filter ? ` · filter="${flags.filter}"` : ''}`,
+    `qnxshark inspect: ${sourceLabel(filePath)} (${loaded.kind}) · ${matched.length.toLocaleString()}/${loaded.packets.length.toLocaleString()} packets${flags.filter ? ` · filter="${flags.filter}"` : ''}`,
   );
   console.log('No.      Time(s)   Proto    Source                   Dst                      Status    Info');
   for (const p of slice) {
@@ -221,7 +225,7 @@ async function cmdConvert(positionals, flags) {
   const matched = filterPackets(loaded.packets, flags.filter);
   const pcapBytes = encodePcapng(matched, {
     os: `${loaded.header?.sysname ?? 'QNX'} ${loaded.header?.sysRelease ?? '8.0.0'} ${loaded.header?.machine ?? 'x86_64'}`,
-    app: `qnxshark CLI (${path.basename(inPath)})`,
+    app: `qnxshark CLI (${sourceLabel(inPath)})`,
   });
 
   if (outPath === '-' || flags.stdout) {
@@ -250,7 +254,7 @@ async function cmdAttach(positionals, flags) {
     }
   }
   const host = hostPart || '127.0.0.1';
-  if (host.length > 253 || /[\s\x00-\x1f\x7f]/.test(host) || (net.isIP(host) === 0 && !/^[A-Za-z0-9.-]+$/.test(host))) {
+  if (host.startsWith('-') || host.length > 253 || /[\s\x00-\x1f\x7f]/.test(host) || (net.isIP(host) === 0 && !/^[A-Za-z0-9.-]+$/.test(host))) {
     throw new CliUsageError('Invalid target host');
   }
   const mode = flags.mode || 'tcp_guardian';

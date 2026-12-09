@@ -73,6 +73,7 @@ static void synthesize_pointcloud_shm(const aegis_scan_t *s) {
     if (g_shm_pc == NULL) return;
     unsigned seq = atomic_load_explicit(&g_shm_pc->seq, memory_order_relaxed);
     atomic_store_explicit(&g_shm_pc->seq, seq + 1u, memory_order_release);
+    atomic_thread_fence(memory_order_release);
     atomic_store_explicit(&g_shm_pc->tick, s->tick, memory_order_relaxed);
     atomic_store_explicit(&g_shm_pc->ray_count, AEGIS_LIDAR_RAYS, memory_order_relaxed);
     atomic_store_explicit(&g_shm_pc->hazard_active, s->hazard_active, memory_order_relaxed);

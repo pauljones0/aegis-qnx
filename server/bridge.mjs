@@ -107,6 +107,12 @@ function parseArgs(argv) {
       throw new Error(`Unknown or incomplete argument: ${arg}`);
     }
   }
+  if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) {
+    throw new Error('Invalid --port value: expected an integer in 0..65535');
+  }
+  if (!Number.isInteger(opts.qnxPort) || opts.qnxPort < 1 || opts.qnxPort > 65535) {
+    throw new Error('Invalid --qnx-port value: expected an integer in 1..65535');
+  }
   return opts;
 }
 
@@ -116,7 +122,9 @@ const MIME_TYPES = {
   '.mjs': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
   '.jsonl': 'application/x-ndjson; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
   '.kev': 'application/octet-stream',
   '.pcapng': 'application/octet-stream',
   '.lua': 'text/plain; charset=utf-8',
@@ -124,6 +132,9 @@ const MIME_TYPES = {
   '.md': 'text/markdown; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
   '.ico': 'image/x-icon',
 };
 
@@ -299,9 +310,9 @@ function buildQuickPacketsFromFrames(frames) {
   return packets;
 }
 
-async function loadEvidence(capturesDir = CAPTURES_DIR) {
+async function loadEvidence(capturesDir = CAPTURES_DIR, spikeLogPath = SPIKE_LOG_PATH) {
   const [rawMarkdown, shaMap] = await Promise.all([
-    fsp.readFile(SPIKE_LOG_PATH, 'utf8'),
+    fsp.readFile(spikeLogPath, 'utf8'),
     readShaMap(capturesDir),
   ]);
   const extractFence = (heading) => {
@@ -353,10 +364,10 @@ const QNX_API_INVENTORY = [
   { api: 'shm_create_handle + shm_open_handle (O_RDONLY, PID-scoped)', role: 'Zero-copy 180-ray SHM_ANON point cloud shared only with aegis-planner; UID-200 hijack denied by QNX kernel (ESRCH)', file: 'qnx/aegis_lidar.c, aegis_planner.c, aegis_infotainment.c' },
 ];
 
-async function buildAuditBundle(capturesDir = CAPTURES_DIR) {
+async function buildAuditBundle(capturesDir = CAPTURES_DIR, spikeLogPath = SPIKE_LOG_PATH) {
   const scenarios = await listAvailableScenarios(capturesDir);
   const [evidence, captures] = await Promise.all([
-    loadEvidence(capturesDir),
+    loadEvidence(capturesDir, spikeLogPath),
     Promise.all(
       scenarios.map(async (id) => {
         const cap = await loadCapture(id, capturesDir);
@@ -403,6 +414,53 @@ function applySecurityHeaders(res) {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+}
+
+function normalizedHostname(hostname) {
+  return String(hostname ?? '').replace(/^\[|\]$/g, '').toLowerCase();
+}
+
+function isLoopbackHostname(hostname) {
+  const normalized = normalizedHostname(hostname);
+  return normalized === 'localhost' || normalized === '::1' || (net.isIP(normalized) === 4 && normalized.startsWith('127.'));
+}
+
+function isAllowedOrigin(req, opts) {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  if (typeof origin !== 'string' || origin === 'null') return false;
+  let url;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) return false;
+  if (['http://127.0.0.1:5173', 'http://localhost:5173', 'http://[::1]:5173'].includes(url.origin)) return true;
+
+  try {
+    const requestUrl = new URL(`http://${req.headers.host ?? ''}`);
+    if (url.host === requestUrl.host) return true;
+  } catch {
+    return false;
+  }
+  const originPort = url.port || '80';
+  return isLoopbackHostname(url.hostname) && isLoopbackHostname(opts.host) && originPort === String(opts.port);
+}
+
+function enforcePostGuards(req, pathname, opts) {
+  if (!isAllowedOrigin(req, opts)) throw httpError(403, 'Forbidden Origin');
+  if (pathname === '/api/trace/upload') return;
+  const contentType = req.headers['content-type'];
+  if (contentType !== undefined) {
+    if (typeof contentType !== 'string' || contentType.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+      throw httpError(415, 'JSON Content-Type required');
+    }
+    return;
+  }
+  const length = req.headers['content-length'];
+  const emptyBody = req.headers['transfer-encoding'] === undefined && (length === undefined || Number(length) === 0);
+  if (!emptyBody) throw httpError(415, 'JSON Content-Type required');
 }
 
 async function readBodyBuffer(req, limitBytes = UPLOAD_LIMIT_BYTES) {
@@ -504,7 +562,7 @@ function sendBuffer(res, buffer, headers = {}) {
 
 const STATIC_FILE_EXTENSIONS = new Set([
   '.js', '.mjs', '.css', '.png', '.json', '.jsonl', '.kev', '.pcapng', '.wasm', '.svg', '.html',
-  '.ico', '.glb', '.lua', '.md',
+  '.ico', '.glb', '.lua', '.md', '.map', '.woff2', '.jpg', '.webp', '.txt',
 ]);
 
 async function serveStatic(reqPath, res, distDir) {
@@ -568,6 +626,9 @@ function validateTargetAddress(hostValue, portValue, allowRemoteTargets) {
     throw httpError(400, 'Invalid target host');
   }
   const ipVersion = net.isIP(host);
+  if (ipVersion === 6 && host.toLowerCase().startsWith('::ffff:')) {
+    throw httpError(400, 'IPv4-mapped IPv6 target addresses are not accepted');
+  }
   if (ipVersion === 0 && !/^[A-Za-z0-9.-]+$/.test(host)) throw httpError(400, 'Invalid target host');
   const port = typeof portValue === 'number' ? portValue : Number(portValue);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw httpError(400, 'Port must be an integer in 1..65535');
@@ -655,7 +716,11 @@ function sanitizeInjectPayload(payload) {
     if (!Number.isInteger(payload.signal) || ![2, 9, 10, 12, 15].includes(payload.signal)) throw new Error('Invalid inject signal');
     clean.signal = payload.signal;
   }
-  for (const [key, min, max] of [['uid', 0, 2147483647], ['brake_pct', 0, 100], ['torque_nm', -600, 600]]) {
+  if (payload.uid !== undefined) {
+    if (!Number.isInteger(payload.uid) || payload.uid < 0 || payload.uid > 2147483647) throw new Error('Invalid uid');
+    clean.uid = payload.uid;
+  }
+  for (const [key, min, max] of [['brake_pct', 0, 100], ['torque_nm', -600, 600]]) {
     if (payload[key] !== undefined) clean[key] = finiteField(payload[key], undefined, min, max, key);
   }
   if (payload.aeb_active !== undefined) {
@@ -663,10 +728,10 @@ function sanitizeInjectPayload(payload) {
     clean.aeb_active = payload.aeb_active;
   }
   if (payload.hex !== undefined) {
-    if (typeof payload.hex !== 'string' || payload.hex.length > 280 || !/^[A-Fa-f0-9\s:]*$/.test(payload.hex)) {
+    if (typeof payload.hex !== 'string' || payload.hex.length > 280 || !/^[0-9A-Fa-f :]*$/.test(payload.hex)) {
       throw new Error('Invalid inject hex payload');
     }
-    const digits = payload.hex.replace(/[\s:]/g, '');
+    const digits = payload.hex.replace(/[ :]/g, '');
     if (digits.length % 2 !== 0 || digits.length > 256) throw new Error('Invalid inject hex length');
     clean.hex = payload.hex;
   }
@@ -684,10 +749,14 @@ export function createBridgeServer(options = {}) {
     ...options,
   };
   if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) throw new Error('Invalid bridge port');
+  if (!Number.isInteger(opts.qnxPort) || opts.qnxPort < 1 || opts.qnxPort > 65535) throw new Error('Invalid QNX port');
   if (typeof opts.host !== 'string' || !opts.host || /[\s\x00-\x1f\x7f]/.test(opts.host)) throw new Error('Invalid bridge host');
+  const rootDir = path.resolve(options.rootDir ?? ROOT);
   const capturesDir = path.resolve(options.capturesDir ?? CAPTURES_DIR);
   const distDir = path.resolve(options.distDir ?? DIST_DIR);
-  const connector = options.connector ?? new QnxTargetConnector({ rootDir: options.rootDir ?? ROOT, qnxPort: opts.qnxPort });
+  const spikeLogPath = path.join(rootDir, 'SPIKE_LOG.md');
+  const luaDissectorPath = path.join(rootDir, 'tools', 'wireshark', 'qnx_ipc.lua');
+  const connector = options.connector ?? new QnxTargetConnector({ rootDir, qnxPort: opts.qnxPort });
 
   const server = http.createServer(async (req, res) => {
     applySecurityHeaders(res);
@@ -702,6 +771,7 @@ export function createBridgeServer(options = {}) {
       const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
       const pathname = reqUrl.pathname;
       const method = req.method === 'HEAD' ? 'GET' : req.method;
+      if (method === 'POST' && pathname.startsWith('/api/')) enforcePostGuards(req, pathname, opts);
       if (method === 'GET' && pathname === '/api/health') {
         await connector.canReachGuardian();
         sendJson(res, 200, connector.status());
@@ -770,7 +840,8 @@ export function createBridgeServer(options = {}) {
         const fname = sanitizeUploadFilename(reqUrl.searchParams.get('filename'));
         if (raw.length === 0) throw httpError(400, 'Empty trace upload');
         try {
-          const isKev = raw.includes(Buffer.from('TRACE_HEADER_BEGIN::'));
+          const hasPcapngMagic = raw.length >= 4 && raw.readUInt32LE(0) === 0x0a0d0d0a;
+          const isKev = !hasPcapngMagic && raw.subarray(0, Math.min(raw.length, 64 * 1024)).includes(Buffer.from('TRACE_HEADER_BEGIN::'));
           if (isKev) {
             const parsed = parseKev(raw, { sourceFile: fname, maxEvents: 500000 });
             sendJson(res, 200, {
@@ -804,7 +875,7 @@ export function createBridgeServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/tools/qnx_ipc.lua') {
-        const lua = await fsp.readFile(LUA_DISSECTOR_PATH, 'utf8');
+        const lua = await fsp.readFile(luaDissectorPath, 'utf8');
         sendBuffer(res, Buffer.from(lua, 'utf8'), {
           'Content-Type': 'text/plain; charset=utf-8',
           'Content-Disposition': 'attachment; filename="qnx_ipc.lua"',
@@ -888,13 +959,13 @@ export function createBridgeServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/evidence') {
-        const evidence = await loadEvidence(capturesDir);
+        const evidence = await loadEvidence(capturesDir, spikeLogPath);
         sendJson(res, 200, evidence);
         return;
       }
 
       if (method === 'GET' && pathname === '/api/audit-bundle') {
-        const bundle = await buildAuditBundle(capturesDir);
+        const bundle = await buildAuditBundle(capturesDir, spikeLogPath);
         sendBuffer(res, Buffer.from(JSON.stringify(bundle, null, 2), 'utf8'), {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Disposition': 'attachment; filename="aegis-qnx-iso26262-audit-bundle.json"',
@@ -926,9 +997,12 @@ export function createBridgeServer(options = {}) {
     } catch (err) {
       const destroySocket = Boolean(err && typeof err === 'object' && err.destroySocket);
       if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-        const candidate = err && typeof err === 'object' && 'statusCode' in err ? Number(err.statusCode) : 500;
+        const missingCapture = err && typeof err === 'object' && err.code === 'ENOENT' && String(req.url ?? '').startsWith('/api/captures/');
+        const candidate = missingCapture ? 404 : err && typeof err === 'object' && 'statusCode' in err ? Number(err.statusCode) : 500;
         const statusCode = Number.isInteger(candidate) && candidate >= 400 && candidate <= 499 ? candidate : 500;
-        sendJson(res, statusCode, { error: err instanceof Error ? err.message : String(err) });
+        const extraHeaders = statusCode === 413 || statusCode === 408 ? { Connection: 'close' } : {};
+        if (statusCode === 413 || statusCode === 408) res.shouldKeepAlive = false;
+        sendJson(res, statusCode, { error: err instanceof Error ? err.message : String(err) }, extraHeaders);
       }
       if (destroySocket) {
         if (req.socket && !req.socket.destroyed && res.writableEnded) req.socket.destroySoon();
@@ -941,7 +1015,15 @@ export function createBridgeServer(options = {}) {
   server.keepAliveTimeout = 5000;
   server.timeout = 30000;
 
-  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 2 * 1024 * 1024 });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    maxPayload: 64 * 1024,
+    verifyClient: ({ req }, done) => {
+      if (isAllowedOrigin(req, opts)) done(true);
+      else done(false, 403, 'Forbidden');
+    },
+  });
   let activeSession = null;
 
   wss.on('connection', (ws) => {
@@ -951,10 +1033,21 @@ export function createBridgeServer(options = {}) {
 
     const sendWs = (obj) => {
       if (ws.readyState !== ws.OPEN) return false;
-      if (obj.type === 'frame' && ws.bufferedAmount > 4 * 1024 * 1024) return false;
-      ws.send(JSON.stringify(obj));
+      if ((obj.type === 'frame' || obj.type === 'live_kev_batch') && ws.bufferedAmount > 1024 * 1024) return false;
+      ws.send(JSON.stringify(obj), () => {});
       return true;
     };
+
+    let rpcChain = Promise.resolve();
+    let liveSessionChain = Promise.resolve();
+    let sessionGeneration = 0;
+    const gateRpc = (operation) => {
+      const pending = rpcChain.then(operation, operation);
+      rpcChain = pending.catch(() => {});
+      return pending;
+    };
+    const guardianRequest = (...args) => gateRpc(() => connector.guardian.request(...args));
+    const gatedPullLiveKev = (...args) => gateRpc(() => connector.pullLiveKev(...args));
 
     const stopActiveRun = () => {
       const token = activeRun;
@@ -963,6 +1056,7 @@ export function createBridgeServer(options = {}) {
         activeRun = null;
         if (activeSession?.token === token) activeSession = null;
       }
+      return rpcChain;
     };
 
     const enqueueAction = (token, action) => {
@@ -974,12 +1068,14 @@ export function createBridgeServer(options = {}) {
       token.actionQueue.push(action);
     };
 
-    const runLiveSession = async ({ scenario = 'chaos_storm', mode = 'continuous', autoFault = false }) => {
+    const runLiveSession = async ({ scenario = 'chaos_storm', mode = 'continuous', autoFault = false, generation }) => {
+      if (generation !== sessionGeneration) return;
       if (activeSession && activeSession.ws !== ws && !activeSession.token.cancelled) {
         sendWs({ type: 'error', message: 'Another WebSocket client owns the active QNX session' });
         return;
       }
-      stopActiveRun();
+      await stopActiveRun();
+      if (generation !== sessionGeneration) return;
       const continuous = mode === 'continuous' || !autoFault;
 
     const runToken = {
@@ -1003,7 +1099,7 @@ export function createBridgeServer(options = {}) {
         if (runToken.cancelled) return;
 
         sendWs({ type: 'status', phase: 'running', scenario, mode: continuous ? 'continuous' : 'scripted', source: 'live_qnx' });
-        await connector.guardian.request({ type: 'reset' }, (m) => m.ack === 'reset', 8000);
+        await guardianRequest({ type: 'reset' }, (m) => m.ack === 'reset', 8000);
         if (runToken.cancelled) return;
 
         const world = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
@@ -1045,14 +1141,14 @@ export function createBridgeServer(options = {}) {
               if (!world.hazard && act.autoHazard !== false) {
                 triggerCutInHazard(world, 38.0, 4.0);
               }
-              await connector.guardian.request({ type: 'chaos', fault: act.fault }, (m) => m.ack === 'chaos', 8000);
+              await guardianRequest({ type: 'chaos', fault: act.fault }, (m) => m.ack === 'chaos', 8000);
               world.faultInjected = true;
               faultsRun += 1;
             } else if (act.kind === 'inject') {
               if (!world.hazard && act.autoHazard !== false) {
                 triggerCutInHazard(world, 38.0, 4.0);
               }
-              await connector.guardian.request(Object.assign({ type: 'inject' }, act.payload), (m) => m.ack === 'inject', 8000);
+              await guardianRequest(Object.assign({ type: 'inject' }, act.payload), (m) => m.ack === 'inject', 8000);
               world.faultInjected = true;
               faultsRun += 1;
             }
@@ -1063,7 +1159,7 @@ export function createBridgeServer(options = {}) {
           const laneOff = round3(Math.sin(tick * 0.14) * 0.06);
           const leadRel = world.hazard ? world.cutInLeadSpeedMps : 25.6 + Math.sin(tick * 0.08) * 1.4;
 
-          const resp = await connector.guardian.request(
+          const resp = await guardianRequest(
             {
               type: 'step',
               tick,
@@ -1114,8 +1210,7 @@ export function createBridgeServer(options = {}) {
           if (runToken.kevStreaming && !runToken.kevStreamInFlight && Date.now() - runToken.lastKevPullAt > 2500) {
             runToken.kevStreamInFlight = true;
             runToken.lastKevPullAt = Date.now();
-            void connector
-              .pullLiveKev(0.6)
+            void gatedPullLiveKev(0.6)
               .then((parsed) => {
                 if (!runToken.cancelled) {
                   sendWs({
@@ -1196,6 +1291,15 @@ export function createBridgeServer(options = {}) {
       }
     };
 
+    const queueLiveSession = (args) => {
+      const generation = ++sessionGeneration;
+      stopActiveRun();
+      const start = () => generation === sessionGeneration ? runLiveSession({ ...args, generation }) : undefined;
+      const pending = liveSessionChain.then(start, start);
+      liveSessionChain = pending.catch(() => {});
+      return pending;
+    };
+
     ws.on('message', (raw) => {
       let msg;
       try {
@@ -1215,10 +1319,11 @@ export function createBridgeServer(options = {}) {
           const mode = msg.mode ?? (autoFault ? 'scripted' : 'continuous');
           if (!VALID_SCENARIOS.has(scenario)) throw new Error('Invalid scenario');
           if (!['continuous', 'scripted'].includes(mode)) throw new Error('Invalid mode');
-          void runLiveSession({ scenario, mode, autoFault });
+          void queueLiveSession({ scenario, mode, autoFault });
           return;
         }
         if (msg.type === 'stop' || msg.type === 'reset') {
+          sessionGeneration += 1;
           stopActiveRun();
           sendWs({ type: 'status', phase: 'idle' });
           return;
@@ -1276,8 +1381,12 @@ export function createBridgeServer(options = {}) {
       }
     });
 
-    ws.on('error', stopActiveRun);
-    ws.on('close', stopActiveRun);
+    const handleSocketEnd = () => {
+      sessionGeneration += 1;
+      stopActiveRun();
+    };
+    ws.on('error', handleSocketEnd);
+    ws.on('close', handleSocketEnd);
   });
 
   const heartbeat = setInterval(() => {

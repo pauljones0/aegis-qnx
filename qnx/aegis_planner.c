@@ -87,7 +87,10 @@ static int read_pointcloud_snapshot(const aegis_pointcloud_t *src, aegis_pointcl
     if (src == NULL) return 0;
     for (unsigned attempt = 0; attempt < 8u; attempt++) {
         unsigned before = atomic_load_explicit(&src->seq, memory_order_acquire);
-        if ((before & 1u) != 0u) continue;
+        if ((before & 1u) != 0u) {
+            sched_yield();
+            continue;
+        }
         atomic_thread_fence(memory_order_acquire);
 #define COPY_POINTCLOUD_SCALAR(member) \
         atomic_store_explicit(&out->member, atomic_load_explicit(&src->member, memory_order_relaxed), memory_order_relaxed)
@@ -108,6 +111,7 @@ static int read_pointcloud_snapshot(const aegis_pointcloud_t *src, aegis_pointcl
         atomic_thread_fence(memory_order_acquire);
         unsigned after = atomic_load_explicit(&src->seq, memory_order_acquire);
         if (before == after && (after & 1u) == 0u) return 1;
+        sched_yield();
     }
     return 0;
 }

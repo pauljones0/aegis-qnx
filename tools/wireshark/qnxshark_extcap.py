@@ -168,7 +168,7 @@ def run_capture(args):
         return
     if rc not in (0, None, -15, 143):
         sys.stderr.write(stderr_txt or f"qnxshark exited with status {rc}\n")
-        sys.exit(rc)
+        sys.exit(128 + abs(rc) if rc < 0 else rc)
 
 
 def main():

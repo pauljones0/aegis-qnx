@@ -115,6 +115,40 @@ async function main() {
   });
   assert.equal(rejectedByokProtocol.provider, 'offline-deterministic (BYOK fallback)');
   assert.match(rejectedByokProtocol.byokError, /http: or https:/);
+  for (const endpoint of ['ftp://127.0.0.1/trace', 'not a valid URL']) {
+    const rejected = await askByokCopilot({ endpoint, apiKey: 'dummy', question: 'Nominal?', packets: [] });
+    assert.equal(rejected.provider, 'offline-deterministic (BYOK fallback)');
+    assert.ok(rejected.byokError);
+  }
+
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  let bodySignal = null;
+  globalThis.fetch = async (_url, options) => {
+    bodySignal = options.signal;
+    return {
+      ok: true,
+      status: 200,
+      json: () => new Promise((_resolve, reject) => {
+        if (options.signal.aborted) reject(options.signal.reason);
+        else options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+      }),
+    };
+  };
+  globalThis.setTimeout = (fn, ms, ...args) => originalSetTimeout(fn, ms === 15000 ? 25 : ms, ...args);
+  let bodyTimeout;
+  try {
+    bodyTimeout = await askByokCopilot({
+      endpoint: 'http://127.0.0.1:9999/v1/chat/completions', apiKey: 'dummy', question: 'Nominal?', packets: [],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setTimeout = originalSetTimeout;
+  }
+  assert.equal(bodyTimeout.provider, 'offline-deterministic (BYOK fallback)');
+  assert.match(bodyTimeout.byokError, /timed out after 15 seconds/);
+  assert.equal(bodySignal.aborted, true, 'Timeout must abort response body reading, not only the initial fetch');
+  console.log('[PASS] BYOK URL scheme validation + abort timeout during response body read');
   assert.ok(qa.citedPackets.length >= 1);
   assert.equal(qa.citedPackets[0].errCode, 'ESRCH', `SHM hijack Q&A must cite ESRCH denial, got ${JSON.stringify(qa.citedPackets[0])}`);
   assert.equal(compileDisplayFilter(qa.suggestedFilter).valid, true);

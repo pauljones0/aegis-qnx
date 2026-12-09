@@ -109,7 +109,7 @@ function testLuaDissectorWithHarness() {
     {
       arch: 'qnx', proto: 'RESMGR', severity: 'nominal', tick: 23, sourceTag: 'wire', src: 'aegis-planner', dst: '/dev/aegis/lidar',
       op: 'DCMD_AEGIS_GET_LIDAR_SHM', abilityName: 'aegis/lidar_read', errCode: 'EOK', info: 'SHM 180 rays',
-      rawBytes: sampleBuf(24, [[0, 0x10000000an, 'u64'], [8, 23], [12, 180], [16, 552982, 'i32'], [20, 1480]]), abiLabel: 'aegis_lidar_shm_t',
+      rawBytes: sampleBuf(24, [[0, 0x10000000an, 'u64'], [8, 23], [12, 180], [16, 552982, 'i32'], [20, 1488]]), abiLabel: 'aegis_lidar_shm_t',
     },
   ];
 
@@ -124,7 +124,7 @@ function testLuaDissectorWithHarness() {
   assert.equal(shmDv.getUint32(8, true), 23);
   assert.equal(shmDv.getUint32(12, true), 180);
   assert.equal(shmDv.getInt32(16, true), 552982);
-  assert.equal(shmDv.getUint32(20, true), 1480);
+  assert.equal(shmDv.getUint32(20, true), 1488);
 
   // Re-extract raw AQNX EPB payloads directly from PCAPNG blocks for genuine wire-level Lua test
   const aqnxPayloads = [];
@@ -151,7 +151,7 @@ function Proto(name, desc)
   return { name = name, desc = desc, fields = {} }
 end
 ProtoField = {}
-for _, k in ipairs({"string", "uint8", "uint16", "uint32", "int32", "uint64", "double"}) do
+for _, k in ipairs({"string", "bytes", "uint8", "uint16", "uint32", "int32", "uint64", "double"}) do
   ProtoField[k] = function(abbr, name, base_mode, vs)
     return { abbr = abbr, name = name, type = k }
   end

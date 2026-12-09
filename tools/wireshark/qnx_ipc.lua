@@ -83,7 +83,7 @@ local f_c_motor_cut  = ProtoField.uint32("aegis_qnx.c.motor_cut",        "motor_
 local f_c_pulse_type = ProtoField.uint16("aegis_qnx.c.pulse_type",       "type", base.DEC)
 local f_c_pulse_sub  = ProtoField.uint16("aegis_qnx.c.pulse_subtype",    "subtype", base.DEC)
 local f_c_pulse_code = ProtoField.uint8 ("aegis_qnx.c.pulse_code",       "code", base.DEC)
-local f_c_pulse_zero = ProtoField.string("aegis_qnx.c.pulse_zero",       "zero[3]")
+local f_c_pulse_zero = ProtoField.bytes ("aegis_qnx.c.pulse_zero",       "zero[3]")
 local f_c_pulse_val  = ProtoField.int32 ("aegis_qnx.c.pulse_sival",      "value.sival_int", base.DEC)
 local f_c_pulse_ptr  = ProtoField.uint64("aegis_qnx.c.pulse_sival_ptr",  "value.sival_ptr", base.HEX)
 local f_c_scoid      = ProtoField.int32 ("aegis_qnx.c.scoid",            "scoid", base.DEC)
@@ -111,8 +111,13 @@ proto_qnx.fields = {
 }
 
 local function add_pay(tree, field, pay, offset, len)
+  if offset < 0 or len <= 0 then return false end
   if offset + len <= pay:len() then
-    tree:add_le(field, pay(offset, len))
+    if field == f_c_pulse_zero then
+      tree:add(field, pay(offset, len))
+    else
+      tree:add_le(field, pay(offset, len))
+    end
     return true
   end
   return false
@@ -189,7 +194,7 @@ function proto_qnx.dissector(tvb, pinfo, tree)
   if pay_len > 0 and pos + pay_len <= len then
     local pay = tvb(pos, pay_len)
     local ptree = subtree:add(pay, string.format("Binary C11 Struct / Kernel Payload (%d bytes)", pay_len))
-    if struct_id == 1 and pay_len >= 72 then
+    if struct_id == 1 then
       add_pay(ptree, f_c_tick, pay, 0, 4)
       add_pay(ptree, f_c_hazard, pay, 4, 4)
       add_pay(ptree, f_c_track, pay, 8, 4)
@@ -201,7 +206,7 @@ function proto_qnx.dissector(tvb, pinfo, tree)
       add_pay(ptree, f_c_target_spd, pay, 48, 8)
       add_pay(ptree, f_c_adj_left, pay, 56, 8)
       add_pay(ptree, f_c_adj_right, pay, 64, 8)
-    elseif struct_id == 2 and pay_len >= 40 then
+    elseif struct_id == 2 then
       add_pay(ptree, f_c_tick, pay, 0, 4)
       add_pay(ptree, f_c_aeb, pay, 4, 4)
       add_pay(ptree, f_c_source_pid, pay, 8, 4)
@@ -209,7 +214,7 @@ function proto_qnx.dissector(tvb, pinfo, tree)
       add_pay(ptree, f_c_brake, pay, 16, 8)
       add_pay(ptree, f_c_motor_nm, pay, 24, 8)
       add_pay(ptree, f_c_steer, pay, 32, 8)
-    elseif struct_id == 3 and pay_len >= 40 then
+    elseif struct_id == 3 then
       add_pay(ptree, f_c_tick, pay, 0, 4)
       add_pay(ptree, f_c_torque_cut, pay, 4, 4)
       add_pay(ptree, f_c_source_pid, pay, 8, 4)
@@ -217,7 +222,7 @@ function proto_qnx.dissector(tvb, pinfo, tree)
       add_pay(ptree, f_c_torque_nm, pay, 16, 8)
       add_pay(ptree, f_c_regen, pay, 24, 8)
       add_pay(ptree, f_c_target_spd, pay, 32, 8)
-    elseif struct_id == 4 and pay_len >= 72 then
+    elseif struct_id == 4 then
       add_pay(ptree, f_c_current, pay, 0, 4)
       add_pay(ptree, f_c_last_cmd, pay, 4, 4)
       add_pay(ptree, f_c_torque_cut, pay, 8, 4)
@@ -232,7 +237,7 @@ function proto_qnx.dissector(tvb, pinfo, tree)
       add_pay(ptree, f_c_rpm, pay, 48, 8)
       add_pay(ptree, f_c_kw, pay, 56, 8)
       add_pay(ptree, f_c_regen, pay, 64, 8)
-    elseif struct_id == 5 and pay_len >= 64 then
+    elseif struct_id == 5 then
       add_pay(ptree, f_c_current, pay, 0, 4)
       add_pay(ptree, f_c_hazard, pay, 4, 4)
       add_pay(ptree, f_c_last_cmd, pay, 8, 4)
@@ -247,7 +252,7 @@ function proto_qnx.dissector(tvb, pinfo, tree)
       add_pay(ptree, f_c_reserved, pay, 44, 4)
       add_pay(ptree, f_c_brake, pay, 48, 8)
       add_pay(ptree, f_c_steer, pay, 56, 8)
-    elseif struct_id == 6 and pay_len >= 24 then
+    elseif struct_id == 6 then
       add_pay(ptree, f_c_pulse_type, pay, 0, 2)
       add_pay(ptree, f_c_pulse_sub, pay, 2, 2)
       add_pay(ptree, f_c_pulse_code, pay, 4, 1)
@@ -255,12 +260,12 @@ function proto_qnx.dissector(tvb, pinfo, tree)
       add_pay(ptree, f_c_pulse_val, pay, 8, 4)
       add_pay(ptree, f_c_pulse_ptr, pay, 8, 8)
       add_pay(ptree, f_c_scoid, pay, 16, 4)
-    elseif struct_id == 7 and pay_len >= 16 then
+    elseif struct_id == 7 then
       add_pay(ptree, f_c_kev_header, pay, 0, 4)
       add_pay(ptree, f_c_cycle_lsb, pay, 4, 4)
       add_pay(ptree, f_c_kev_data1, pay, 8, 4)
       add_pay(ptree, f_c_kev_data2, pay, 12, 4)
-    elseif struct_id == 8 and pay_len >= 24 then
+    elseif struct_id == 8 then
       add_pay(ptree, f_c_shm_h, pay, 0, 8)
       add_pay(ptree, f_c_tick, pay, 8, 4)
       add_pay(ptree, f_c_shm_rays, pay, 12, 4)

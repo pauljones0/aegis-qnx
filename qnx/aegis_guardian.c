@@ -128,7 +128,7 @@ static volatile sig_atomic_t g_shutdown = 0;
 static uint64_t g_crash_window_ns[NUM_QNX_PROCS];
 static uint64_t g_respawn_not_before_ns[NUM_QNX_PROCS];
 static uint32_t g_rapid_crashes[NUM_QNX_PROCS];
-static uint32_t g_alive_since_tick[NUM_QNX_PROCS];
+static uint64_t g_alive_since_ns[NUM_QNX_PROCS];
 
 static void on_shutdown_signal(int sig) {
     (void)sig;
@@ -567,7 +567,7 @@ static void start_qnx_proc(int idx, int is_respawn) {
         p->pid = pid;
         p->alive = 1;
         p->respawn_at_tick = -1;
-        g_alive_since_tick[idx] = g_tick;
+        g_alive_since_ns[idx] = monotonic_ns();
         g_respawn_not_before_ns[idx] = 0;
         if (is_respawn) {
             p->restarts++;
@@ -734,16 +734,19 @@ static void drain_pulses_and_reap(int allow_respawn) {
                 g_procs[i].respawn_at_tick = (int)g_tick + g_respawn_window;
                 g_respawn_not_before_ns[i] = 0;
                 uint64_t now_ns = monotonic_ns();
-                uint32_t healthy_ticks = g_tick - g_alive_since_tick[i];
-                if (now_ns == 0 || g_crash_window_ns[i] == 0 ||
-                    now_ns - g_crash_window_ns[i] > 2000000000ULL || healthy_ticks > 4u) {
-                    g_crash_window_ns[i] = now_ns;
+                uint64_t stable_ns = (now_ns > 0 && g_alive_since_ns[i] > 0 && now_ns >= g_alive_since_ns[i])
+                                         ? now_ns - g_alive_since_ns[i]
+                                         : 0;
+                if (g_rapid_crashes[i] > 0 && stable_ns >= 30000000000ULL &&
+                    (g_crash_window_ns[i] == 0 || now_ns - g_crash_window_ns[i] >= 30000000000ULL)) {
                     g_rapid_crashes[i] = 0;
                 }
+                g_crash_window_ns[i] = now_ns;
                 g_rapid_crashes[i]++;
                 if (!g_in_reset && g_rapid_crashes[i] > 4u && now_ns > 0) {
-                    uint64_t backoff_ms = 250ULL * (uint64_t)(g_rapid_crashes[i] - 4u);
-                    if (backoff_ms > 2000ULL) backoff_ms = 2000ULL;
+                    uint32_t shift = g_rapid_crashes[i] - 5u;
+                    if (shift > 3u) shift = 3u;
+                    uint64_t backoff_ms = 250ULL << shift;
                     g_respawn_not_before_ns[i] = now_ns + backoff_ms * 1000000ULL;
                     if (g_procs[i].respawn_at_tick < (int)g_tick + 2) {
                         g_procs[i].respawn_at_tick = (int)g_tick + 2;
@@ -787,18 +790,78 @@ static void drain_pulses_and_reap(int allow_respawn) {
     }
 }
 
-static const char *find_json_value(const char *line, const char *key) {
-    char pat[48];
-    int n = snprintf(pat, sizeof(pat), "\"%s\"", key);
-    if (n < 0 || (size_t)n >= sizeof(pat)) return NULL;
-    const char *p = strstr(line, pat);
-    if (p == NULL) return NULL;
-    p += (size_t)n;
-    while (isspace((unsigned char)*p)) p++;
-    if (*p != ':') return NULL;
+static const char *skip_json_string(const char *p) {
+    if (*p != '"') return NULL;
     p++;
+    while (*p != '\0') {
+        if (*p == '\\') {
+            p++;
+            if (*p == '\0') return NULL;
+            if (*p == 'u') {
+                for (int i = 0; i < 4; i++) {
+                    p++;
+                    if (!isxdigit((unsigned char)*p)) return NULL;
+                }
+            }
+            p++;
+        } else if (*p == '"') {
+            return p + 1;
+        } else {
+            p++;
+        }
+    }
+    return NULL;
+}
+
+static const char *find_json_value(const char *line, const char *key) {
+    const char *p = line;
     while (isspace((unsigned char)*p)) p++;
-    return p;
+    if (*p != '{') return NULL;
+    p++;
+
+    unsigned depth = 1;
+    int expect_key = 1;
+    size_t key_len = strlen(key);
+    while (*p != '\0' && depth > 0) {
+        while (isspace((unsigned char)*p)) p++;
+        if (depth == 1 && expect_key) {
+            if (*p == '}') return NULL;
+            if (*p == ',') {
+                p++;
+                continue;
+            }
+            if (*p != '"') return NULL;
+            const char *key_start = p + 1;
+            const char *key_end = skip_json_string(p);
+            if (key_end == NULL) return NULL;
+            size_t raw_len = (size_t)(key_end - key_start - 1);
+            int matches = raw_len == key_len && memcmp(key_start, key, key_len) == 0;
+            p = key_end;
+            while (isspace((unsigned char)*p)) p++;
+            if (*p != ':') return NULL;
+            p++;
+            while (isspace((unsigned char)*p)) p++;
+            if (matches) return p;
+            expect_key = 0;
+            continue;
+        }
+
+        if (*p == '"') {
+            const char *end = skip_json_string(p);
+            if (end == NULL) return NULL;
+            p = end;
+        } else if (*p == '{' || *p == '[') {
+            depth++;
+            p++;
+        } else if (*p == '}' || *p == ']') {
+            depth--;
+            p++;
+        } else {
+            if (*p == ',' && depth == 1) expect_key = 1;
+            p++;
+        }
+    }
+    return NULL;
 }
 
 static int is_value_delimiter(char c) {
@@ -1142,8 +1205,13 @@ static int valid_trace_path(const char *path) {
 
 static int handle_trace_start(const char *line) {
     char pbuf[128] = {0};
-    if (!parse_string(line, "path", pbuf, sizeof(pbuf)) || !valid_trace_path(pbuf)) return -1;
-    snprintf(g_trace_path, sizeof(g_trace_path), "%s", pbuf);
+    const char *path_value = find_json_value(line, "path");
+    if (path_value != NULL) {
+        if (!parse_string(line, "path", pbuf, sizeof(pbuf)) || !valid_trace_path(pbuf)) return -1;
+        snprintf(g_trace_path, sizeof(g_trace_path), "%s", pbuf);
+    } else if (!valid_trace_path(g_trace_path)) {
+        return 0;
+    }
     if (g_tracelogger_pid > 0) {
         kill(g_tracelogger_pid, SIGINT);
         waitpid_retry(g_tracelogger_pid, NULL, 0);
@@ -1184,6 +1252,10 @@ static void handle_trace_stop(void) {
 
 static void shutdown_children(void) {
     g_in_reset = 1;
+    if (g_notify_id >= 0) {
+        (void)procmgr_event_notify_delete(g_notify_id);
+        g_notify_id = -1;
+    }
     handle_trace_stop();
     for (int i = 0; i < NUM_QNX_PROCS; i++) {
         if (g_procs[i].alive && g_procs[i].pid > 0) kill(g_procs[i].pid, SIGTERM);
@@ -1213,7 +1285,10 @@ static void shutdown_children(void) {
     if (g_brake_fd >= 0) close(g_brake_fd);
     if (g_ivi_cmd_fd >= 0) close(g_ivi_cmd_fd);
     if (g_ivi_stat_fd >= 0) close(g_ivi_stat_fd);
+    if (g_mono_in_fd >= 0) close(g_mono_in_fd);
+    if (g_mono_out_fd >= 0) close(g_mono_out_fd);
     g_lidar_fd = g_motor_fd = g_brake_fd = g_ivi_cmd_fd = g_ivi_stat_fd = -1;
+    g_mono_in_fd = g_mono_out_fd = -1;
     g_in_reset = 0;
 }
 
@@ -1235,7 +1310,7 @@ static void write_kev_chunk_reply(int fd, uint32_t offset, uint32_t req_len) {
             if (got > 0) {
                 off_t cur = lseek(kfd, 0, SEEK_CUR);
                 off_t end = lseek(kfd, 0, SEEK_END);
-                eof = (cur < 0 || end < 0 || cur >= end) ? 1 : 0;
+                eof = ((size_t)got < req_len || cur < 0 || end < 0 || cur >= end) ? 1 : 0;
             } else {
                 got = 0;
                 eof = 1;
@@ -1265,6 +1340,9 @@ static void write_kev_chunk_reply(int fd, uint32_t offset, uint32_t req_len) {
                      offset, (unsigned)(offset + ugot), eof ? "true" : "false", ugot, b64);
     if (n >= 0 && (size_t)n < sizeof(resp)) {
         (void)write_full_retry(fd, resp, (size_t)n);
+    } else {
+        static const char overflow_reply[] = "{\"error\":\"fetch_kev_overflow\"}\n";
+        (void)write_full_retry(fd, overflow_reply, sizeof(overflow_reply) - 1);
     }
 }
 
@@ -1290,7 +1368,7 @@ static void handle_reset(void) {
     memset(g_crash_window_ns, 0, sizeof(g_crash_window_ns));
     memset(g_respawn_not_before_ns, 0, sizeof(g_respawn_not_before_ns));
     memset(g_rapid_crashes, 0, sizeof(g_rapid_crashes));
-    memset(g_alive_since_tick, 0, sizeof(g_alive_since_tick));
+    memset(g_alive_since_ns, 0, sizeof(g_alive_since_ns));
 
     for (int i = 0; i < NUM_QNX_PROCS; i++) {
         if (g_procs[i].alive && g_procs[i].pid > 0) {
