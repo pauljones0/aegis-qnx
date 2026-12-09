@@ -20,7 +20,7 @@ High-precision automotive systems workbench combining dual-lane 3D WebGL highway
 - Panels (`--panel-solid` / `--panel-card`): `#f1f5f9` / `#ffffff`
 - Borders (`--border-hair` / `--border-strong`): `rgba(15, 23, 42, 0.12)` / `rgba(15, 23, 42, 0.22)`
 - Ink (`--ink-primary` / `--ink-secondary` / `--ink-muted`): `#0f172a` / `#334155` / `#475569`
-- Accents (WCAG AA on light): Teal `#0f766e`, Amber `#9a3412`, Coral `#b91c1c`
+- Accents (WCAG AA on light): Teal `#0d5c56`, Amber `#9a3412`, Coral `#b91c1c` (`#ffffff` text on `#b91c1c` / `#9a3412` badges & CTAs `>= 6.47:1`; `#ffffff` pill background on selected light dissector rows)
 - Focus ring (`--focus-ring`): `#0369a1`
 - Scheduler / EV curves (`--sched-*`): darkened `#0284c7`, `#0f766e`, `#15803d`, `#64748b`, `#b45309`, `#b91c1c`
 

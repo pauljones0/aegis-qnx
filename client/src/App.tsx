@@ -593,7 +593,13 @@ export function App() {
         <a className="skip-link" href="#main-content">
           Skip to 3D cockpit
         </a>
-        <a className="skip-link" href="#trace-workbench-panel">
+        <a
+          className="skip-link"
+          href="#trace-workbench-panel"
+          onClick={() => {
+            if (!traceOpen) setTraceOpen(true);
+          }}
+        >
           Skip to kernel debugger
         </a>
       </div>
@@ -961,6 +967,7 @@ export function App() {
                   frame={currentFrame}
                   scenario={scenario}
                   eventsUpToTick={eventsUpToTick}
+                  policyExperimentLabel={policyExperimentLabel}
                   draggingFault={draggingFault}
                   onTriggerScenario={(sc) => {
                     const fault: FaultChipId =

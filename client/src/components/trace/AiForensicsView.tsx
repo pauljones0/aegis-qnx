@@ -30,6 +30,7 @@ interface AiForensicsViewProps {
   scenario: ScenarioId;
   traceSourceLabel: string;
   traceEpoch?: number;
+  isActiveView?: boolean;
   onJumpToPacketNo: (packetNo: number) => void;
   onApplyFilter: (expr: string) => void;
   onImportTraceFile?: (file: File) => Promise<string>;
@@ -66,11 +67,14 @@ function writeSessionItem(key: string, val: string): void {
   }
 }
 
+const EMPTY_PKTS: Array<Record<string, unknown>> = [];
+
 export function AiForensicsView({
   packets,
   scenario,
   traceSourceLabel,
   traceEpoch = 0,
+  isActiveView = true,
   onJumpToPacketNo,
   onApplyFilter,
   onImportTraceFile,
@@ -111,10 +115,12 @@ export function AiForensicsView({
   const [byokModel, setByokModel] = useState(() => readSessionItem('aegis_byok_model', 'gpt-4o-mini'));
   const [byokKey, setByokKey] = useState(() => readSessionItem('aegis_byok_key', ''));
 
-  const pktList = packets as unknown as Array<Record<string, unknown>>;
+  const pktList = isActiveView ? (packets as unknown as Array<Record<string, unknown>>) : EMPTY_PKTS;
+  const activeSourceLabel = isActiveView ? traceSourceLabel : '';
+  const activeScenario = isActiveView ? scenario : 'baseline_cruise';
   const report = useMemo(
-    () => analyzeQnxTrace(pktList, { sourceLabel: traceSourceLabel, scenario }),
-    [pktList, traceSourceLabel, scenario],
+    () => analyzeQnxTrace(pktList, { sourceLabel: activeSourceLabel, scenario: activeScenario }),
+    [pktList, activeSourceLabel, activeScenario],
   );
 
   const { discovery } = report;
@@ -177,13 +183,13 @@ export function AiForensicsView({
         const offline = compileNaturalLanguageToFilter(activeQ, pktList, report);
         setNlResult({
           provider: 'Deterministic Offline Engine',
-          answer: `Cancelled remote request. Translated display filter: ${offline.filter || '(all packets)'} (${offline.matchedCount} matches).`,
+          answer: `Cancelled UI wait for remote reply. Translated display filter: ${offline.filter || '(all packets)'} (${offline.matchedCount} matches).`,
           suggestedFilter: offline.filter,
           filterExplanation: offline.explanation,
           matchedCount: offline.matchedCount,
           citedPackets: [],
           report,
-          byokError: 'Request cancelled by user',
+          byokError: 'UI wait cancelled by user',
         });
       }
     } finally {

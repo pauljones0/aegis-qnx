@@ -8,6 +8,7 @@ interface KernelXrayOverlayProps {
   frame: TelemetryFrame | null;
   scenario: ScenarioId;
   eventsUpToTick: TelemetryEvent[];
+  policyExperimentLabel?: string | null;
   draggingFault?: FaultChipId | null;
   onTriggerScenario: (id: ScenarioId) => void;
   onDropFaultOnSandbox?: (fault: FaultChipId, target: QnxSandboxId) => void;
@@ -31,6 +32,7 @@ export const KernelXrayOverlay = memo(function KernelXrayOverlay({
   frame,
   scenario,
   eventsUpToTick,
+  policyExperimentLabel,
   draggingFault,
   onTriggerScenario,
   onDropFaultOnSandbox,
@@ -50,6 +52,9 @@ export const KernelXrayOverlay = memo(function KernelXrayOverlay({
 
   useEffect(() => {
     if (!selected) return;
+    window.requestAnimationFrame(() => {
+      popoverCloseBtnRef.current?.focus();
+    });
     const closeAndReturnFocus = () => {
       const targetId = selected;
       setSelected(null);
@@ -85,6 +90,23 @@ export const KernelXrayOverlay = memo(function KernelXrayOverlay({
   const faulted = Boolean(frame?.fault_injected);
   const watchdog = Boolean(frame?.qnx.watchdog_tripped || frame?.qnx.motor?.watchdog_tripped);
   const rogueBlocks = (frame?.qnx.rogue_blocks ?? 0) + (frame?.qnx.motor?.rogue_blocks ?? 0);
+  const qnxCollided = Boolean(frame?.qnx_world.collided);
+  const qnxTorque = Math.round(frame?.qnx.motor?.torque_nm ?? 18);
+  const qnxBrake = Math.round(frame?.qnx.brake_pct ?? 0);
+  const motorHijacked = Boolean(
+    frame &&
+    qnxTorque >= 200 &&
+    (frame.qnx.motor?.rogue_blocks ?? 0) === 0 &&
+    (qnxCollided || Boolean(policyExperimentLabel) || frame.fault_injected),
+  );
+  const brakeHijacked = Boolean(
+    frame &&
+    qnxCollided &&
+    qnxBrake < 10 &&
+    (frame.qnx.rogue_blocks ?? 0) === 0 &&
+    (Boolean(policyExperimentLabel) || frame.fault_injected),
+  );
+  const policyCompromised = qnxCollided || motorHijacked || brakeHijacked;
   const monoFailed = !monoAlive || monoCollided || faulted;
 
   const selectedSpec: SandboxDescriptor | null =
@@ -134,15 +156,19 @@ export const KernelXrayOverlay = memo(function KernelXrayOverlay({
 
       {/* Right Pane: 5 Isolated Clickable & Droppable QNX Microkernel Sandboxes */}
       <div className="xray-pane right">
-        <div className="xray-qnx-wrap" ref={qnxWrapRef}>
+        <div className={`xray-qnx-wrap ${policyCompromised ? 'compromised' : ''}`} ref={qnxWrapRef}>
           <div className="xray-qnx-header">
             <span className="xray-shield-badge">
               <Shield size={12} aria-hidden="true" />
-              5 Isolated Microkernel Sandboxes
+              {policyCompromised ? 'Weakened Secpol · Isolation Breached' : '5 Isolated Microkernel Sandboxes'}
             </span>
-            {(faulted || watchdog || rogueBlocks > 0) && (
+            {policyCompromised ? (
+              <span className="xray-state-note" title={policyExperimentLabel ?? 'Policy Weakened'}>
+                Policy Weakened · Isolation Breached
+              </span>
+            ) : (faulted || watchdog || rogueBlocks > 0) ? (
               <span className="xray-state-note" title={spec.shieldTag}>{spec.shieldTag}</span>
-            )}
+            ) : null}
             <span className="xray-hint">Click node or drop fault chip here</span>
           </div>
 
@@ -153,10 +179,15 @@ export const KernelXrayOverlay = memo(function KernelXrayOverlay({
               const isRespawned = (p?.restarts ?? 0) > 0;
               const motorRogue = sb.id === 'motor' && (frame?.qnx.motor?.rogue_blocks ?? 0) > 0;
               const motorCut = sb.id === 'motor' && Boolean(frame?.qnx.motor?.torque_cut);
+              const isCompromised =
+                (sb.id === 'motor' && motorHijacked) ||
+                (sb.id === 'brake' && brakeHijacked) ||
+                (sb.id === 'infotainment' && policyCompromised);
               const sporadicDemoted =
                 sb.id === 'infotainment' && ((p?.prio ?? sb.defaultPrio) <= 2 || p?.sched_policy === 'SPORADIC');
               const isTargetFault =
                 !isAlive ||
+                isCompromised ||
                 motorRogue ||
                 motorCut ||
                 (sb.id === 'brake' && (watchdog || (frame?.qnx.rogue_blocks ?? 0) > 0)) ||
@@ -176,7 +207,7 @@ export const KernelXrayOverlay = memo(function KernelXrayOverlay({
                   }}
                   type="button"
                   className={`xray-sandbox-card ${isSelected ? 'selected' : ''} ${
-                    !isAlive ? 'down' : isTargetFault ? 'active-shield' : ''
+                    !isAlive || isCompromised ? 'down' : isTargetFault ? 'active-shield' : ''
                   } ${hoverSandbox === sb.id ? 'drop-hover' : ''}`}
                   aria-expanded={isSelected}
                   aria-controls={isSelected ? popoverId : undefined}
@@ -213,21 +244,27 @@ export const KernelXrayOverlay = memo(function KernelXrayOverlay({
                   <div className="sb-status">
                     {!isAlive
                       ? 'Respawning…'
-                      : motorRogue
-                        ? 'Motor EPERM'
-                        : motorCut
-                          ? 'Torque Cut'
-                          : sb.id === 'brake' && (frame?.qnx.rogue_blocks ?? 0) > 0
-                            ? 'Blocked EPERM'
-                            : sb.id === 'brake' && watchdog
-                              ? '35ms AEB Hold'
-                              : sb.id === 'infotainment' && sporadicDemoted
-                                ? 'SPORADIC p2'
-                                : sb.id === 'infotainment' && isTargetFault
-                                  ? 'Spoof Denied'
-                                  : isRespawned
-                                    ? `Restarted #${p?.restarts}`
-                                    : 'Isolated OK'}
+                      : sb.id === 'motor' && motorHijacked
+                        ? `Hijacked +${qnxTorque}`
+                        : sb.id === 'brake' && brakeHijacked
+                          ? 'Overridden 0%'
+                          : sb.id === 'infotainment' && policyCompromised
+                            ? 'Spoof Accepted'
+                            : motorRogue
+                              ? 'Motor EPERM'
+                              : motorCut
+                                ? 'Torque Cut'
+                                : sb.id === 'brake' && (frame?.qnx.rogue_blocks ?? 0) > 0
+                                  ? 'Blocked EPERM'
+                                  : sb.id === 'brake' && watchdog
+                                    ? '35ms AEB Hold'
+                                    : sb.id === 'infotainment' && sporadicDemoted
+                                      ? 'SPORADIC p2'
+                                      : sb.id === 'infotainment' && isTargetFault
+                                        ? 'Spoof Denied'
+                                        : isRespawned
+                                          ? `Restarted #${p?.restarts}`
+                                          : 'Isolated OK'}
                   </div>
                 </button>
               );

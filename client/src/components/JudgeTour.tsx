@@ -84,12 +84,13 @@ export function JudgeTour({ step, onPrev, onNext, onExit, onJump }: JudgeTourPro
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (document.querySelector('.ws-context-menu, .ws-modal, .camera-menu, .ws-cli-hints, .ws-fault-overflow-menu')) return;
+      if (document.querySelector('.ws-context-menu, .ws-modal, .camera-menu, .ws-cli-hints, .ws-fault-overflow-menu, .xray-popover')) return;
       event.preventDefault();
+      event.stopImmediatePropagation();
       onExit();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onExit]);
 
   if (!spec) return null;

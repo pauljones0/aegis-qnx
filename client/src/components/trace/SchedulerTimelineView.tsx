@@ -5,6 +5,7 @@ interface SchedulerTimelineViewProps {
   frames: TelemetryFrame[];
   frame: TelemetryFrame | null;
   currentIndex: number;
+  isActiveView?: boolean;
   brushedRange?: [number, number] | null;
   onSeek: (idx: number) => void;
   onBrushTickRange?: (range: [number, number] | null) => void;
@@ -64,14 +65,18 @@ const SCHED_H = TRACKS.length * ROW_STEP;
 const PLOT_LEFT = 0;
 const SCHED_PLOT_W = SCHED_W;
 
+const EMPTY_FRAMES: TelemetryFrame[] = [];
+
 export function SchedulerTimelineView({
   frames,
   frame,
   currentIndex,
+  isActiveView = true,
   brushedRange,
   onSeek,
   onBrushTickRange,
 }: SchedulerTimelineViewProps) {
+  const activeFrames = isActiveView ? frames : EMPTY_FRAMES;
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [dragStartIdx, setDragStartIdx] = useState<number | null>(null);
   const [dragCurIdx, setDragCurIdx] = useState<number | null>(null);
@@ -93,32 +98,32 @@ export function SchedulerTimelineView({
     faultIdx,
     hasMonoSurge,
   } = useMemo(() => {
-    const last = frames[frames.length - 1] ?? null;
+    const last = activeFrames[activeFrames.length - 1] ?? null;
     return {
       lastFrame: last,
-      sporadicDemotions: frames.reduce(
-        (acc, fr, i) => acc + (i > 0 && fr.qnx.procs.infotainment.prio < frames[i - 1].qnx.procs.infotainment.prio ? 1 : 0),
+      sporadicDemotions: activeFrames.reduce(
+        (acc, fr, i) => acc + (i > 0 && fr.qnx.procs.infotainment.prio < activeFrames[i - 1].qnx.procs.infotainment.prio ? 1 : 0),
         0,
       ),
       respawnTotal: last ? last.qnx.respawn_count ?? 0 : 0,
-      monoCrashFrame: frames.find((fr) => fr.mono_world.collided || !fr.mono.alive) ?? null,
-      qnxStopFrame: frames.find((fr, i) => i > 0 && fr.qnx_world.speed_mps <= 0.15 && frames[i - 1].qnx_world.speed_mps > 0.15) ?? null,
-      hazardIdx: frames.findIndex((item) => item.hazard),
-      faultIdx: frames.findIndex((item) => item.fault_injected),
-      hasMonoSurge: frames.some((fr) => (fr.mono.motor_torque_nm ?? 0) >= 200),
+      monoCrashFrame: activeFrames.find((fr) => fr.mono_world.collided || !fr.mono.alive) ?? null,
+      qnxStopFrame: activeFrames.find((fr, i) => i > 0 && fr.qnx_world.speed_mps <= 0.15 && activeFrames[i - 1].qnx_world.speed_mps > 0.15) ?? null,
+      hazardIdx: activeFrames.findIndex((item) => item.hazard),
+      faultIdx: activeFrames.findIndex((item) => item.fault_injected),
+      hasMonoSurge: activeFrames.some((fr) => (fr.mono.motor_torque_nm ?? 0) >= 200),
     };
-  }, [frames]);
+  }, [activeFrames]);
 
   const runLengthRows = useMemo(() => {
-    const colW = SCHED_PLOT_W / Math.max(1, frames.length);
+    const colW = SCHED_PLOT_W / Math.max(1, activeFrames.length);
     return TRACKS.map((tr, rIdx) => {
       const y = rIdx * ROW_STEP + (ROW_STEP - BAR_H) / 2;
       const segs: Array<{ key: string; x: number; w: number; color: string; opacity: number }> = [];
       let runStart = 0;
       let runState = '';
       let runDim = false;
-      for (let i = 0; i <= frames.length; i += 1) {
-        const fr = frames[i];
+      for (let i = 0; i <= activeFrames.length; i += 1) {
+        const fr = activeFrames[i];
         const nextState = fr
           ? tr.key === 'mono'
             ? fr.mono_world.collided
@@ -133,13 +138,13 @@ export function SchedulerTimelineView({
           runDim = nextDim;
           continue;
         }
-        if (i === frames.length || nextState !== runState || nextDim !== runDim) {
+        if (i === activeFrames.length || nextState !== runState || nextDim !== runDim) {
           if (runState) {
             const span = i - runStart;
             segs.push({
               key: `${tr.key}-${runStart}`,
               x: PLOT_LEFT + runStart * colW,
-              w: Math.max(1.5, span * colW - (i === frames.length ? 0 : 0.6)),
+              w: Math.max(1.5, span * colW - (i === activeFrames.length ? 0 : 0.6)),
               color: colorForState(runState),
               opacity: runDim ? 0.45 : 0.92,
             });
@@ -151,7 +156,7 @@ export function SchedulerTimelineView({
       }
       return { key: tr.key, y, segs };
     });
-  }, [frames]);
+  }, [activeFrames]);
 
   const respawnMarkers = useMemo(() => {
     const markers: Array<{ key: string; leftPct: number; top: number; title: string }> = [];
@@ -159,12 +164,12 @@ export function SchedulerTimelineView({
       const tr = TRACKS[rIdx];
       if (tr.key === 'mono') continue;
       const k = tr.key as Exclude<typeof tr.key, 'mono'>;
-      for (let i = 1; i < frames.length; i += 1) {
-        const fr = frames[i];
-        if ((fr.qnx.procs[k]?.restarts ?? 0) > (frames[i - 1].qnx.procs[k]?.restarts ?? 0)) {
+      for (let i = 1; i < activeFrames.length; i += 1) {
+        const fr = activeFrames[i];
+        if ((fr.qnx.procs[k]?.restarts ?? 0) > (activeFrames[i - 1].qnx.procs[k]?.restarts ?? 0)) {
           markers.push({
             key: `rs-${tr.key}-${i}`,
-            leftPct: ((i + 0.5) / Math.max(1, frames.length)) * 100,
+            leftPct: ((i + 0.5) / Math.max(1, activeFrames.length)) * 100,
             top: rIdx * ROW_STEP + ROW_STEP / 2,
             title: `Guardian respawned ${tr.label} at T${fr.tick}`,
           });
@@ -172,9 +177,9 @@ export function SchedulerTimelineView({
       }
     }
     return markers;
-  }, [frames]);
+  }, [activeFrames]);
 
-  const hovered = hoverIdx !== null ? frames[hoverIdx] ?? null : null;
+  const hovered = hoverIdx !== null ? activeFrames[hoverIdx] ?? null : null;
   const displayFrame = hovered ?? frame;
 
   const mapX = (i: number) => (frames.length > 1 ? PAD_L + (i / (frames.length - 1)) * PLOT_W : PAD_L);
@@ -185,52 +190,52 @@ export function SchedulerTimelineView({
   };
 
   const { timeTicks, monoPoints, qnxPoints, qnxBrakeArea, monoTorquePts, qnxTorquePts } = useMemo(() => {
-    const mapXLocal = (i: number) => (frames.length > 1 ? PAD_L + (i / (frames.length - 1)) * PLOT_W : PAD_L);
+    const mapXLocal = (i: number) => (activeFrames.length > 1 ? PAD_L + (i / (activeFrames.length - 1)) * PLOT_W : PAD_L);
     const mapYLocal = (speed: number) => PAD_TOP + (1 - Math.min(1, Math.max(0, speed / 34))) * PLOT_H;
     const mapBrakeYLocal = (brakePct: number) => mapYLocal((Math.min(100, Math.max(0, brakePct)) / 100) * 34);
     const mapTorqueYLocal = (tq: number) => {
       const norm = (Math.max(-180, Math.min(380, tq)) + 180) / 560;
       return PAD_TOP + (1 - norm) * PLOT_H;
     };
-    const firstTick = frames[0]?.tick ?? 0;
-    const lastTick = frames.at(-1)?.tick ?? firstTick;
+    const firstTick = activeFrames[0]?.tick ?? 0;
+    const lastTick = activeFrames.at(-1)?.tick ?? firstTick;
     const tickSpan = lastTick - firstTick;
     const tickInterval = 15 * Math.max(1, Math.ceil(tickSpan / 75));
     const endClearance = tickSpan * 0.08;
-    const ticks = frames.flatMap(({ tick }, index) => {
-      const endpoint = index === 0 || index === frames.length - 1;
+    const ticks = activeFrames.flatMap(({ tick }, index) => {
+      const endpoint = index === 0 || index === activeFrames.length - 1;
       const onInterval = tick % tickInterval === 0 && tick - firstTick > endClearance && lastTick - tick > endClearance;
       return endpoint || onInterval ? [{ tick, x: mapXLocal(index) }] : [];
     });
     return {
       timeTicks: ticks,
-      monoPoints: frames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapYLocal(item.mono_world.speed_mps).toFixed(1)}`).join(' '),
-      qnxPoints: frames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapYLocal(item.qnx_world.speed_mps).toFixed(1)}`).join(' '),
+      monoPoints: activeFrames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapYLocal(item.mono_world.speed_mps).toFixed(1)}`).join(' '),
+      qnxPoints: activeFrames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapYLocal(item.qnx_world.speed_mps).toFixed(1)}`).join(' '),
       qnxBrakeArea:
-        frames.length > 1
-          ? `${PAD_L},${mapYLocal(0)} ${frames
+        activeFrames.length > 1
+          ? `${PAD_L},${mapYLocal(0)} ${activeFrames
               .map((item, i) => `${mapXLocal(i).toFixed(1)},${mapBrakeYLocal(item.qnx.brake_pct).toFixed(1)}`)
-              .join(' ')} ${mapXLocal(frames.length - 1).toFixed(1)},${mapYLocal(0)}`
+              .join(' ')} ${mapXLocal(activeFrames.length - 1).toFixed(1)},${mapYLocal(0)}`
           : '',
-      monoTorquePts: frames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapTorqueYLocal(item.mono.motor_torque_nm ?? 17.5).toFixed(1)}`).join(' '),
-      qnxTorquePts: frames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapTorqueYLocal(item.qnx.motor?.torque_nm ?? 17.5).toFixed(1)}`).join(' '),
+      monoTorquePts: activeFrames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapTorqueYLocal(item.mono.motor_torque_nm ?? 17.5).toFixed(1)}`).join(' '),
+      qnxTorquePts: activeFrames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapTorqueYLocal(item.qnx.motor?.torque_nm ?? 17.5).toFixed(1)}`).join(' '),
     };
-  }, [frames]);
+  }, [activeFrames]);
 
   const brushedIdxRange = useMemo<[number, number] | null>(() => {
-    if (!brushedRange || frames.length < 2) return null;
+    if (!brushedRange || activeFrames.length < 2) return null;
     const [tMin, tMax] = brushedRange;
-    const lo = frames.findIndex((fr) => fr.tick >= tMin);
+    const lo = activeFrames.findIndex((fr) => fr.tick >= tMin);
     let hi = -1;
-    for (let i = frames.length - 1; i >= 0; i -= 1) {
-      if (frames[i].tick <= tMax) {
+    for (let i = activeFrames.length - 1; i >= 0; i -= 1) {
+      if (activeFrames[i].tick <= tMax) {
         hi = i;
         break;
       }
     }
     if (lo < 0 || hi < lo) return null;
     return [lo, hi];
-  }, [brushedRange, frames]);
+  }, [brushedRange, activeFrames]);
 
   const timeAxis = (
     <div className="ws-chart-xaxis mono">

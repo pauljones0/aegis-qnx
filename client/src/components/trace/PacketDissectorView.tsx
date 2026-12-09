@@ -48,6 +48,7 @@ interface PacketDissectorViewProps {
 type SortColumn = 'no' | 'delta' | 'time' | 'src' | 'proto' | 'err';
 
 const ROW_HEIGHT = 24;
+const EMPTY_PKTS: QnxTracePacket[] = [];
 
 function toHexByte(b: number): string {
   return b.toString(16).padStart(2, '0');
@@ -124,7 +125,8 @@ export function PacketDissectorView({
   const hexCopyTimerRef = useRef<number | null>(null);
   const scrollRafRef = useRef(0);
   const pendingScrollTopRef = useRef(0);
-  const deferredPackets = useDeferredValue(packets);
+  const activePackets = isActiveView ? packets : EMPTY_PKTS;
+  const deferredPackets = useDeferredValue(activePackets);
 
   const [sortCol, setSortCol] = useState<SortColumn | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
@@ -248,7 +250,7 @@ export function PacketDissectorView({
     return copy;
   }, [filteredPackets, sortCol, sortAsc]);
 
-  const packetByNo = useMemo(() => new Map(packets.map((packet) => [packet.no, packet])), [packets]);
+  const packetByNo = useMemo(() => new Map(activePackets.map((packet) => [packet.no, packet])), [activePackets]);
 
   const selectedIndex = useMemo(() => {
     if (sortedPackets.length === 0) return -1;
@@ -295,15 +297,17 @@ export function PacketDissectorView({
 
   // Clamp scroll offset if switching to a smaller dataset shrinks total height below current viewport
   useEffect(() => {
+    if (!isActiveView) return;
     const maxScroll = Math.max(0, sortedPackets.length * ROW_HEIGHT - viewportHeight + 28);
     if (scrollTop > maxScroll) {
       setScrollTop(maxScroll);
       if (listWrapRef.current) listWrapRef.current.scrollTop = maxScroll;
     }
-  }, [sortedPackets.length, viewportHeight, scrollTop]);
+  }, [isActiveView, sortedPackets.length, viewportHeight, scrollTop]);
 
   // Keep selected packet scrolled into virtual viewport when moved by 3D playhead, arrows, filter clear, sort, or trace switch
   useEffect(() => {
+    if (!isActiveView) return;
     const el = listWrapRef.current;
     if (!el || selectedIndex < 0 || el.clientHeight <= 28) return;
     const rowTop = selectedIndex * ROW_HEIGHT;
@@ -318,16 +322,16 @@ export function PacketDissectorView({
       el.scrollTop = target;
       setScrollTop(el.scrollTop);
     }
-  }, [selectedIndex, selectedPacketNo, filterExpr, sortCol, sortAsc]);
+  }, [isActiveView, selectedIndex, selectedPacketNo, filterExpr, sortCol, sortAsc]);
 
   // Live tail: scroll to bottom cleanly and keep virtualizer synced with DOM offset
   useEffect(() => {
-    if (!liveTail || !listWrapRef.current) return;
+    if (!isActiveView || !liveTail || !listWrapRef.current) return;
     const el = listWrapRef.current;
     const target = Math.max(0, sortedPackets.length * ROW_HEIGHT - el.clientHeight + 28);
     el.scrollTop = target;
     setScrollTop(el.scrollTop);
-  }, [liveTail, sortedPackets.length]);
+  }, [isActiveView, liveTail, sortedPackets.length]);
 
   // Reset inspection state ONLY when selected packet number changes (prevents 85ms tick loop collapse)
   const selectedPktRef = useRef<QnxTracePacket | null>(null);
@@ -377,8 +381,9 @@ export function PacketDissectorView({
     };
   }, []);
 
-  // Global Ctrl+F / Cmd+F focuses display filter even when 3D canvas had focus
+  // Global Ctrl+F / Cmd+F focuses display filter when Dissector view is active
   useEffect(() => {
+    if (!isActiveView) return;
     const onGlobalFind = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -388,7 +393,7 @@ export function PacketDissectorView({
     };
     window.addEventListener('keydown', onGlobalFind);
     return () => window.removeEventListener('keydown', onGlobalFind);
-  }, []);
+  }, [isActiveView]);
 
   // Close open Packet Diff or Follow IPC Stream modal cleanly on Escape before workbench resize
   useEffect(() => {
@@ -1120,20 +1125,45 @@ export function PacketDissectorView({
         <div className="ws-bottom-split">
           <div className="ws-proto-tree" aria-label="Protocol dissection tree">
             <div className="ws-subpane-head">
-              <div className="ws-subpane-tabs" role="tablist" aria-label="Dissector inspection mode">
+              <div
+                className="ws-subpane-tabs"
+                role="tablist"
+                aria-label="Dissector inspection mode"
+                onKeyDown={(e) => {
+                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const nextOpen =
+                    e.key === 'Home' ? false : e.key === 'End' ? true : !crafterOpen;
+                  if (nextOpen) {
+                    openCrafterFromPacket(selectedPacket);
+                  } else {
+                    setCrafterOpen(false);
+                  }
+                  requestAnimationFrame(() =>
+                    document.getElementById(nextOpen ? 'ws-subtab-crafter' : 'ws-subtab-tree')?.focus(),
+                  );
+                }}
+              >
                 <button
+                  id="ws-subtab-tree"
                   type="button"
                   role="tab"
                   aria-selected={!crafterOpen}
+                  aria-controls={!crafterOpen ? 'ws-subpanel-tree' : undefined}
+                  tabIndex={!crafterOpen ? 0 : -1}
                   className={`ws-subpane-tab ${!crafterOpen ? 'active' : ''}`}
                   onClick={() => setCrafterOpen(false)}
                 >
                   Dissection Tree
                 </button>
                 <button
+                  id="ws-subtab-crafter"
                   type="button"
                   role="tab"
                   aria-selected={crafterOpen}
+                  aria-controls={crafterOpen ? 'ws-subpanel-crafter' : undefined}
+                  tabIndex={crafterOpen ? 0 : -1}
                   className={`ws-subpane-tab ${crafterOpen ? 'active' : ''}`}
                   onClick={() => openCrafterFromPacket(selectedPacket)}
                 >
@@ -1149,7 +1179,7 @@ export function PacketDissectorView({
             </div>
 
             {crafterOpen ? (
-              <div className="ws-crafter-pane">
+              <div id="ws-subpanel-crafter" role="tabpanel" aria-labelledby="ws-subtab-crafter" className="ws-crafter-pane">
                 <div className="ws-crafter-grid">
                   <label className="ws-craft-field">
                     <span className="mono">Target Device</span>
@@ -1299,7 +1329,7 @@ export function PacketDissectorView({
                 </div>
               </div>
             ) : (
-              <div ref={protoScrollRef} className="ws-proto-scroll" onMouseLeave={() => setHoveredSlice(null)}>
+              <div id="ws-subpanel-tree" role="tabpanel" aria-labelledby="ws-subtab-tree" ref={protoScrollRef} className="ws-proto-scroll" onMouseLeave={() => setHoveredSlice(null)}>
                 {!selectedPacket ? (
                   <div className="ws-empty-subpane">Select a packet above to inspect QNX credentials and C11 fields.</div>
                 ) : (

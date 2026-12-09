@@ -196,6 +196,8 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
 
   return (
     <section
+      id="trace-workbench-panel"
+      tabIndex={-1}
       className={`trace-workbench layout-${layout}`}
       role="region"
       aria-label="QNX 8.0 Kernel Trace Debugger"
@@ -256,6 +258,7 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
           {VIEW_TABS.map((tab) => {
             const Icon = tab.icon;
             const selected = view === tab.id;
+            const mounted = activatedViews.includes(tab.id);
             return (
               <button
                 key={tab.id}
@@ -263,7 +266,7 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
                 type="button"
                 role="tab"
                 aria-selected={selected}
-                aria-controls={`wb-panel-${tab.id}`}
+                aria-controls={mounted ? `wb-panel-${tab.id}` : undefined}
                 tabIndex={selected ? 0 : -1}
                 className={`wb-tab ${selected ? 'active' : ''}`}
                 onClick={() => onViewChange(tab.id)}
@@ -399,6 +402,7 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
                 packets={packets}
                 selectedPacketNo={selectedPacketNo}
                 currentTick={frame?.tick ?? 22}
+                isActiveView={view === 'flow'}
                 draggingFault={draggingFault}
                 onSelectPacket={(pkt) => {
                   onSelectPacket(pkt);
@@ -430,6 +434,7 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
                 frames={frames}
                 frame={frame}
                 currentIndex={currentIndex}
+                isActiveView={view === 'sched'}
                 brushedRange={brushedRange}
                 onSeek={onSeek}
                 onBrushTickRange={onBrushTickRange}
@@ -463,6 +468,7 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
                 scenario={scenario}
                 traceSourceLabel={traceSourceLabel}
                 traceEpoch={traceEpoch}
+                isActiveView={view === 'copilot'}
                 onImportTraceFile={onImportTraceFile}
                 onOpenPolicySandbox={() => onViewChange('policy')}
                 onReturnVerifiedCapture={onReturnVerifiedCapture}

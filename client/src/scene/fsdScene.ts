@@ -560,7 +560,7 @@ export class FsdLaneWorld {
     this.overlays.updateShockwave(state.collided, !state.alive, nowSec, egoX);
 
     let halo: GroundHaloMode = 'off';
-    if (this.isQnx) {
+    if (this.isQnx && !state.collided) {
       if (this.respawnFlash > 0.05) halo = 'respawn';
       else if (tq >= 200) halo = 'surge';
       else if (state.motorCut || state.watchdogTripped) halo = 'torquecut';

@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { encodePcapng } from '../shared/pcapngCodec.mjs';
 import { evaluatePolicy } from '../shared/policySandbox.mjs';
+import { renderInline, sanitizeHref } from './build-pages.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -989,10 +990,14 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   await waitUntil(cdp, `document.querySelectorAll('.xray-sandbox-card').length === 5`, 'X hotkey opens 5 X-Ray cards');
   await evalJs(cdp, `document.querySelectorAll('.xray-sandbox-card')[0]?.click()`);
   await waitUntil(cdp, `Boolean(document.querySelector('.xray-popover button.trigger'))`, 'X-Ray ECU popover opened');
+  await waitUntil(cdp, `Boolean(document.activeElement?.classList.contains('icon-close-btn'))`, 'X-Ray ECU popover focused close button');
   await evalJs(cdp, `document.querySelector('.xray-popover button.trigger')?.click()`);
   await waitUntil(cdp, `(document.querySelector('.xray-overlay')?.textContent || '').includes('Killed')`, 'X-Ray popover trigger injected fault');
   await html5DragDrop(cdp, `document.querySelector('[data-fault-id="rogue_motor"]')?.closest('.ws-fault-chip-wrap')`, `document.querySelectorAll('.xray-sandbox-card')[2]`);
   await delay(150);
+  await cdpKey(cdp, 'Escape');
+  await waitUntil(cdp, `!document.querySelector('.xray-popover') && document.activeElement === document.querySelectorAll('.xray-sandbox-card')[0]`, 'Escape closed X-Ray popover and returned focus to ECU card');
+  await evalJs(cdp, `document.activeElement?.blur()`);
   await cdpKey(cdp, 'x');
   await waitUntil(cdp, `!document.querySelector('.xray-overlay')`, 'X hotkey closed X-Ray');
   await cdpKey(cdp, 'r');
@@ -1766,20 +1771,80 @@ async function runSeason6GateChecks(cdp, liveUrl) {
   const distAssetsDir = path.join(ROOT, 'dist', 'assets');
   const assetFiles = await fsp.readdir(distAssetsDir);
   const entryFile = assetFiles.find((f) => /^index-.*\.js$/.test(f));
+  const traceWorkerFile = assetFiles.find((f) => /^traceWorker-.*\.js$/.test(f));
   assert(entryFile, `Missing split entry bundle index-*.js in ${distAssetsDir}`);
+  assert(traceWorkerFile, `Missing split traceWorker-*.js bundle in ${distAssetsDir}`);
   const entryStat = await fsp.stat(path.join(distAssetsDir, entryFile));
   assert(entryStat.size < 380_000, `Entry chunk ${entryFile} exceeded 380 kB budget: ${entryStat.size} bytes`);
   assert(assetFiles.some((f) => /^vendor-three-.*\.js$/.test(f)), 'Expected vendor-three split chunk');
 
+  // 0. Codelab sanitizeHref & external rel="noopener noreferrer" checks
+  assert(sanitizeHref('javascript:alert(1)') === '#', 'sanitizeHref must block javascript: URLs');
+  assert(sanitizeHref('data:text/html,<svg>') === '#', 'sanitizeHref must block data: URLs');
+  assert(sanitizeHref('//evil.example/x') === '#', 'sanitizeHref must block protocol-relative // URLs');
+  assert(sanitizeHref('///evil.example') === '#', 'sanitizeHref must block protocol-relative /// URLs');
+  assert(sanitizeHref('/local/path') === '/local/path', 'sanitizeHref must keep local root-relative paths');
+  assert(sanitizeHref('#step-1') === '#step-1', 'sanitizeHref must keep fragment anchors');
+  assert(renderInline('[ext](https://example.com)').includes('rel="noopener noreferrer"'), 'renderInline must add rel=noopener noreferrer on external links');
+  assert(!renderInline('[proto](//evil.example/p)').includes('evil.example'), 'renderInline must neutralize protocol-relative // links');
+
   cdp.clearTelemetry();
   await openReady(cdp, liveUrl, 1440, 900);
 
-  // 1. Landmarks, h1, skip link, Spacebar button focus guard
-  const landmarksOk = await evalJs(
+  // 1. Landmarks, resolved skip links, valid aria-controls, Spacebar guard, secondary tablist keys & JudgeTour Escape
+  const a11yDom = await evalJs(
     cdp,
-    `Boolean(document.querySelector('h1') && document.querySelector('main') && document.querySelector('a.skip-link'))`,
+    `(() => {
+      const h1 = Boolean(document.querySelector('h1'));
+      const main = Boolean(document.querySelector('main'));
+      const skipLinks = Array.from(document.querySelectorAll('a.skip-link')).map((a) => {
+        const href = a.getAttribute('href') || '';
+        return { href, targetExists: href.startsWith('#') && Boolean(document.querySelector(href)) };
+      });
+      const danglingTabs = Array.from(document.querySelectorAll('.wb-tab[aria-controls]')).filter((el) => {
+        const id = el.getAttribute('aria-controls');
+        return Boolean(id && !document.getElementById(id));
+      }).length;
+      return { h1, main, skipLinks, danglingTabs };
+    })()`,
   );
-  assert(landmarksOk, 'Cockpit requires <h1>, <main>, and skip link');
+  assert(
+    a11yDom.h1 &&
+      a11yDom.main &&
+      a11yDom.skipLinks.length >= 2 &&
+      a11yDom.skipLinks.every((s) => s.targetExists) &&
+      a11yDom.danglingTabs === 0,
+    `Semantic landmarks/skip-link/aria-controls check failed: ${JSON.stringify(a11yDom)}`,
+  );
+
+  // Test secondary Dissection Tree / Packet Crafter tablist keyboard navigation
+  await evalJs(cdp, `document.getElementById('ws-subtab-tree')?.focus()`);
+  await cdpKey(cdp, 'ArrowRight');
+  await waitUntil(cdp, `document.activeElement?.id === 'ws-subtab-crafter' && Boolean(document.getElementById('ws-subpanel-crafter'))`, 'ArrowRight switches to Packet Crafter tabpanel');
+  await cdpKey(cdp, 'ArrowLeft');
+  await waitUntil(cdp, `document.activeElement?.id === 'ws-subtab-tree' && Boolean(document.getElementById('ws-subpanel-tree'))`, 'ArrowLeft returns to Dissection Tree tabpanel');
+
+  // Test compiled Web Worker CSV formula neutralization
+  const csvResult = await evalJs(
+    cdp,
+    `new Promise((resolve, reject) => {
+      const w = new Worker('./assets/${traceWorkerFile}', { type: 'module' });
+      w.onmessage = (ev) => { w.terminate(); resolve(ev.data); };
+      w.onerror = (err) => { w.terminate(); reject(new Error(err.message || 'worker err')); };
+      w.postMessage({
+        kind: 'csv',
+        packets: [
+          { no: 1, tick: 1, tSec: 0.05, tUs: 50000, deltaUs: 0, arch: 'qnx', proto: 'RESMGR', severity: 'nominal', src: '=CMD()', srcPid: 1, srcUid: 0, srcPrio: 10, dst: ' =HYPERLINK("http://x")', op: '|calc', errCode: '\\n=1+1', sigNum: 0, abilityName: '=ABIL', abilityMask: 'R', len: 4, info: '-2 @SUM(A1)', rawBytes: new Uint8Array(4), abiLabel: 'test' },
+          { no: 2, tick: 2, tSec: 0.1, tUs: 100000, deltaUs: 50000, arch: 'qnx', proto: 'RESMGR', severity: 'nominal', src: '@SUM(B2)', srcPid: 2, srcUid: 0, srcPrio: 10, dst: '\\t123', op: '+2', errCode: '\\r=SUM(1,2)', sigNum: 0, abilityName: 'ab', abilityMask: 'R', len: 4, info: 'ok', rawBytes: new Uint8Array(4), abiLabel: 'test' }
+        ]
+      });
+    })`,
+  );
+  assert(csvResult?.ok && typeof csvResult.data === 'string', `Worker CSV check failed: ${JSON.stringify(csvResult)}`);
+  for (const expectedCell of [`"'=CMD()"`, `"' =HYPERLINK("`, `"'|calc"`, `"'\n=1+1"`, `"'\t123"`, `"'+2"`, `"'\r=SUM(1,2)"`, `"'=ABIL R"`, `"'@SUM(B2)"`, `"'-2 @SUM(A1)"`]) {
+    assert(csvResult.data.includes(expectedCell), `CSV formula neutralization missing ${expectedCell} in: ${csvResult.data}`);
+  }
+
   await evalJs(cdp, `document.querySelector('button[title*="Kernel X-Ray"]')?.focus()`);
   const beforePlayLabel = await evalJs(cdp, `document.querySelector('.scrubber-play-btn')?.getAttribute('aria-label')`);
   await cdpKey(cdp, ' ');
@@ -1827,7 +1892,7 @@ async function runSeason6GateChecks(cdp, liveUrl) {
   assert(dpr2Check.w === 2880 && dpr2Check.leftStd > 5 && dpr2Check.rightStd > 5, `DPR=2 split render invalid: ${JSON.stringify(dpr2Check)}`);
   await setViewport(cdp, 1440, 900);
 
-  // 3. Full mode pauses 3D draw calls while preserving <main>
+  // 3. Full mode pauses 3D draw calls while preserving <main> + JudgeTour Escape preserves Full layout
   await evalJs(
     cdp,
     `(() => {
@@ -1851,10 +1916,18 @@ async function runSeason6GateChecks(cdp, liveUrl) {
     `({ calls: window.__s6DrawCalls, mainDisplay: getComputedStyle(document.querySelector('main')).display })`,
   );
   assert(fullState.calls === 0 && fullState.mainDisplay !== 'none', `Full mode check failed: ${JSON.stringify(fullState)}`);
+  await evalJs(cdp, `document.querySelector('.judge-tour-trigger')?.click()`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.judge-tour-card'))`, 'Judge Tour opens');
+  await evalJs(cdp, `document.querySelector('button[aria-label*="Expand debugger to full"]')?.click()`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.trace-workbench.layout-full'))`, 'Debugger expands to Full while Judge Tour is open');
+  await cdpKey(cdp, 'Escape');
+  await waitUntil(cdp, `!document.querySelector('.judge-tour-card')`, 'Judge Tour closes on Escape');
+  const fullPreserved = await evalJs(cdp, `Boolean(document.querySelector('.trace-workbench.layout-full'))`);
+  assert(fullPreserved, 'Closing Judge Tour with Escape must not collapse Full debugger layout');
   await evalJs(cdp, `document.querySelector('button[aria-label*="Restore split 3D"]')?.click()`);
   await delay(250);
 
-  // 4. Policy Sandbox weakened-crash narrative truth on right pane
+  // 4. Policy Sandbox weakened-crash narrative truth on right pane + zero rail clipping + accurate alert count
   await evalJs(cdp, `Array.from(document.querySelectorAll('.wb-tab')).find((b) => b.textContent?.includes('Policy Sandbox'))?.click()`);
   await waitUntil(cdp, `Boolean(document.querySelector('[data-rule-id="deny_ivi_motor_write"]'))`, 'Policy Sandbox loaded');
   await evalJs(cdp, `document.querySelector('[data-rule-id="deny_ivi_motor_write"]')?.click()`);
@@ -1871,14 +1944,30 @@ async function runSeason6GateChecks(cdp, liveUrl) {
   );
   const weakenedHud = await evalJs(
     cdp,
-    `({
-      badge: document.querySelector('.telemetry-rail.right .rail-badge')?.textContent || '',
-      strip: document.querySelector('.stage-narrative-strip')?.textContent || '',
-    })`,
+    `(() => {
+      const rm = document.querySelector('.telemetry-rail.right .rail-metrics');
+      const motorPill = document.querySelector('button[aria-label="Inject fault on Motor ECU"]');
+      const headBadge = document.querySelector('.ws-head-badge')?.textContent || '';
+      const alertMatch = headBadge.match(/(\\d[\\d,]*)\\s+alerts/);
+      return {
+        badge: document.querySelector('.telemetry-rail.right .rail-badge')?.textContent || '',
+        strip: document.querySelector('.stage-narrative-strip')?.textContent || '',
+        railMetricsClip: rm ? rm.scrollWidth - rm.clientWidth : 999,
+        motorCrit: Boolean(motorPill?.classList.contains('tone-crit')),
+        headBadge,
+        alertCount: alertMatch ? Number(alertMatch[1].replace(/,/g, '')) : 999,
+      };
+    })()`,
   );
   assert(
-    !weakenedHud.badge.includes('SAFE STOP') && /COLLIDED.*WEAKENED/i.test(weakenedHud.badge) && /POLICY WEAKENED/i.test(weakenedHud.strip),
-    `False SAFE STOP under weakened policy: ${JSON.stringify(weakenedHud)}`,
+    !weakenedHud.badge.includes('SAFE STOP') &&
+      /COLLIDED.*WEAKENED/i.test(weakenedHud.badge) &&
+      /POLICY WEAKENED/i.test(weakenedHud.strip) &&
+      weakenedHud.railMetricsClip <= 1 &&
+      weakenedHud.motorCrit &&
+      weakenedHud.alertCount > 0 &&
+      weakenedHud.alertCount <= 75,
+    `Weakened policy check failed: ${JSON.stringify(weakenedHud)}`,
   );
   await evalJs(cdp, `document.activeElement?.blur()`);
   await cdpKey(cdp, 'r');
@@ -1908,19 +1997,59 @@ async function runSeason6GateChecks(cdp, liveUrl) {
   }
   await setViewport(cdp, 1440, 900);
 
-  // 6. WebGL context loss recovery overlay & restoration
-  await evalJs(
+  // 6. Real WEBGL_lose_context recovery button & non-blank pixel verification after restore
+  const usedRealExt = await evalJs(
     cdp,
     `(() => {
       const c = document.querySelector('.split-canvas');
+      const gl = c && (c.getContext('webgl2') || c.getContext('webgl'));
+      const ext = gl?.getExtension('WEBGL_lose_context');
+      if (ext) {
+        window.__s6LostExt = ext;
+        ext.loseContext();
+        return true;
+      }
       c?.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+      return false;
     })()`,
   );
-  await waitUntil(cdp, `Boolean(document.querySelector('.webgl-recovery'))`, 'WebGL recovery overlay renders on context loss');
-  const idxLoss = cdp.consoleErrors.indexOf('WebGL context lost');
-  if (idxLoss >= 0) cdp.consoleErrors.splice(idxLoss, 1);
-  await evalJs(cdp, `document.querySelector('.split-canvas')?.dispatchEvent(new Event('webglcontextrestored'))`);
-  await waitUntil(cdp, `!document.querySelector('.webgl-recovery')`, 'WebGL recovery overlay dismisses on restore');
+  await waitUntil(cdp, `Boolean(document.querySelector('.webgl-recovery button'))`, 'WebGL recovery overlay renders with Retry button');
+  cdp.consoleErrors = cdp.consoleErrors.filter((m) => !/Context Lost|WebGL context lost/i.test(m));
+  await evalJs(cdp, `document.querySelector('.webgl-recovery button')?.click()`);
+  if (!usedRealExt) {
+    await evalJs(cdp, `document.querySelector('.split-canvas')?.dispatchEvent(new Event('webglcontextrestored'))`);
+  }
+  await waitUntil(cdp, `!document.querySelector('.webgl-recovery') && window.__aegisModelsLoaded`, 'WebGL recovery overlay dismisses and models reload after Retry', 25000);
+  await delay(800);
+  const { data: restoredB64 } = await cdp.call('Page.captureScreenshot', { format: 'png' });
+  const restoredCheck = await evalJs(
+    cdp,
+    `(async () => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + ${JSON.stringify(restoredB64)};
+      await img.decode();
+      const cv = document.createElement('canvas');
+      cv.width = img.width;
+      cv.height = img.height;
+      const ctx = cv.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const stats = (x0, y0, x1, y1) => {
+        const d = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+        let sum = 0; let sumSq = 0; let n = 0;
+        for (let i = 0; i < d.length; i += 16) {
+          const lum = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+          sum += lum; sumSq += lum * lum; n += 1;
+        }
+        const mean = sum / Math.max(1, n);
+        return Math.sqrt(Math.max(0, sumSq / Math.max(1, n) - mean * mean));
+      };
+      const halfX = Math.floor(img.width / 2);
+      const y0 = Math.floor(img.height * 0.14);
+      const y1 = Math.floor(img.height * 0.34);
+      return { leftStd: stats(80, y0, halfX - 40, y1), rightStd: stats(halfX + 40, y0, img.width - 80, y1) };
+    })()`,
+  );
+  assert(restoredCheck.leftStd > 5 && restoredCheck.rightStd > 5, `WebGL restore left blank pixels: ${JSON.stringify(restoredCheck)}`);
 
   cdp.assertClean('SEASON6_GATES');
   console.log(`[ui-e2e] [PASS] Season 6 Gates: split bundle=${(entryStat.size / 1024).toFixed(1)}kB, DPR=2, Full pause, Policy truth, 1024/768/390 responsive & WebGL recovery OK!`);

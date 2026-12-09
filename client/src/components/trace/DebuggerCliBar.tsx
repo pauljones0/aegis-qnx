@@ -161,6 +161,9 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
 
   useEffect(() => {
     if (!hintsOpen) return;
+    window.requestAnimationFrame(() => {
+      rootRef.current?.querySelector<HTMLButtonElement>('.ws-cli-hints [role="menuitem"]')?.focus();
+    });
     const onDown = (ev: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(ev.target as Node)) setHintsOpen(false);
     };
@@ -270,6 +273,8 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
           className={`ws-cli-hints-toggle ${hintsOpen ? 'open' : ''}`}
           onClick={() => setHintsOpen((v) => !v)}
           aria-expanded={hintsOpen}
+          aria-haspopup="menu"
+          aria-controls={hintsOpen ? 'ws-cli-hints-menu' : undefined}
           aria-label="Show qnx> quick commands"
           title="Quick qnx> commands"
         >
@@ -278,7 +283,31 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
       </form>
 
       {hintsOpen && (
-        <div className="ws-cli-hints" role="menu" aria-label="Quick qnx> commands">
+        <div
+          id="ws-cli-hints-menu"
+          className="ws-cli-hints"
+          role="menu"
+          aria-label="Quick qnx> commands"
+          onKeyDown={(e) => {
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+            const items = Array.from(
+              e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+            );
+            if (items.length === 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const cur = items.indexOf(document.activeElement as HTMLButtonElement);
+            const next =
+              e.key === 'Home'
+                ? 0
+                : e.key === 'End'
+                  ? items.length - 1
+                  : e.key === 'ArrowDown'
+                    ? (cur < 0 ? 0 : (cur + 1) % items.length)
+                    : (cur <= 0 ? items.length - 1 : cur - 1);
+            items[next]?.focus();
+          }}
+        >
           {QUICK_CLI_HINTS.map((hint) => (
             <button
               key={hint.label}

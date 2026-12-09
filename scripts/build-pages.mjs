@@ -25,18 +25,18 @@ function escapeHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
-function sanitizeHref(raw) {
+export function sanitizeHref(raw) {
   const decoded = String(raw)
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
     .trim();
-  if (/^(https?:\/\/|\/|#|\.\.?\/)/i.test(decoded)) {
+  if (/^(https?:\/\/|\/(?!\/)|#|\.\.?\/)/i.test(decoded)) {
     return decoded;
   }
   return '#';
 }
 
-function renderInline(md) {
+export function renderInline(md) {
   let out = escapeHtml(md);
   out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
@@ -504,4 +504,6 @@ function main() {
   console.log('[PASS] Built static GitHub Pages bundle in docs/ + docs/codelab/index.html');
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main();
+}

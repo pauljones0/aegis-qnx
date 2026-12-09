@@ -80,6 +80,19 @@ export function ViewportHudOverlay({
   const motorWatchdog = Boolean(frame?.qnx.motor?.watchdog_tripped);
   const epermCount = (frame?.qnx.rogue_blocks ?? 0) + (frame?.qnx.motor?.rogue_blocks ?? 0);
   const torqueCut = Boolean(frame?.qnx.motor?.torque_cut);
+  const motorHijacked = Boolean(
+    frame &&
+    qnxTorque >= 200 &&
+    (frame.qnx.motor?.rogue_blocks ?? 0) === 0 &&
+    (qnxCollided || Boolean(policyExperimentLabel) || frame.fault_injected),
+  );
+  const brakeHijacked = Boolean(
+    frame &&
+    qnxCollided &&
+    qnxBrake < 10 &&
+    (frame.qnx.rogue_blocks ?? 0) === 0 &&
+    (Boolean(policyExperimentLabel) || frame.fault_injected),
+  );
 
   let qnxBadge = '5 ISOLATED ECUs';
   let qnxTone: 'nominal' | 'good' | 'warn' | 'crit' = 'nominal';
@@ -132,108 +145,118 @@ export function ViewportHudOverlay({
         <span>QNX 8.0 MICROKERNEL · 5 ISOLATED ECUs</span>
       </div>
 
-      {/* Flush 22px Plain-English Narrative & 3-Second Onboarding Strip */}
-      <div className={`stage-narrative-strip tone-${narrativeTone}`} role="status" aria-live="polite">
-        <span className="sns-dot" />
-        <span className="sns-text" title={narrative}>{narrative}</span>
-      </div>
-
-      {/* Flush Bottom-Edge 34px Telemetry Rails */}
-      <div className="stage-bottom-rails">
-        {/* Left Car Telemetry Rail (Monolithic) */}
-        <div className="telemetry-rail left">
-          <div className={`rail-status tone-${monoTone}`}>
-            <span className="status-dot" />
-            <strong className="rail-arch">Mono</strong>
-            <span className="rail-badge mono">{monoBadge}</span>
-          </div>
-
-          <div className="rail-metrics mono">
-            <span className="rm-speed">{monoMph} mph</span>
-            <span className={`rm-motor ${monoSurge ? 'crit' : ''}`}>
-              {monoTorque >= 0 ? `+${monoTorque}` : monoTorque} N·m <span className="rm-kw">· {monoKw} kW</span>
-            </span>
-            <span className="rm-brake">Brk {monoBrake}%</span>
-            <span className={`rm-gap ${monoCollided ? 'crit' : ''}`}>{monoDist}m</span>
-          </div>
+      {/* Bottom-Anchored Narrative & Telemetry Rails Stack */}
+      <div className="stage-bottom-stack">
+        {/* Flush 22px Plain-English Narrative & 3-Second Onboarding Strip */}
+        <div className={`stage-narrative-strip tone-${narrativeTone}`} role="status" aria-live="polite">
+          <span className="sns-dot" />
+          <span className="sns-text" title={narrative}>{narrative}</span>
         </div>
 
-        {/* Right Car Telemetry Rail (QNX 8.0) */}
-        <div className="telemetry-rail right">
-          <div className={`rail-status tone-${qnxTone}`}>
-            <span className="status-dot" />
-            <strong className="rail-arch">QNX 8.0</strong>
-            <span className="rail-badge mono">{qnxBadge}</span>
+        {/* Flush Bottom-Edge 34px Telemetry Rails */}
+        <div className="stage-bottom-rails">
+          {/* Left Car Telemetry Rail (Monolithic) */}
+          <div className="telemetry-rail left">
+            <div className={`rail-status tone-${monoTone}`}>
+              <span className="status-dot" />
+              <strong className="rail-arch">Mono</strong>
+              <span className="rail-badge mono">{monoBadge}</span>
+            </div>
+
+            <div className="rail-metrics mono">
+              <span className="rm-speed">{monoMph} mph</span>
+              <span className={`rm-motor ${monoSurge ? 'crit' : ''}`}>
+                {monoTorque >= 0 ? `+${monoTorque}` : monoTorque} N·m <span className="rm-kw">· {monoKw} kW</span>
+              </span>
+              <span className="rm-brake">Brk {monoBrake}%</span>
+              <span className={`rm-gap ${monoCollided ? 'crit' : ''}`}>{monoDist}m</span>
+            </div>
           </div>
 
-          <div className="rail-metrics mono">
-            <span className="rm-speed">{qnxMph} mph</span>
-            <span className={`rm-motor ${torqueCut ? 'warn' : ''}`}>
-              {torqueCut ? '0 N·m CUT' : `${qnxTorque >= 0 ? `+${qnxTorque}` : qnxTorque} N·m`}{' '}
-              <span className="rm-kw">· {qnxKw} kW</span>
-            </span>
-            <span className="rm-brake">AEB {qnxBrake}%</span>
-            <span className="rm-gap">{qnxDist}m</span>
-          </div>
+          {/* Right Car Telemetry Rail (QNX 8.0) */}
+          <div className="telemetry-rail right">
+            <div className={`rail-status tone-${qnxTone}`}>
+              <span className="status-dot" />
+              <strong className="rail-arch">QNX 8.0</strong>
+              <span className="rail-badge mono">{qnxBadge}</span>
+            </div>
 
-          {/* 5 Clickable / Droppable Live ECU Health Pills */}
-          <div className="rail-ecus" role="group" aria-label="QNX ECU fault triggers">
-            {RAIL_ECUS.map((ecu) => {
-              const p = frame?.qnx.procs[ecu.id];
-              const alive = p ? p.alive : true;
-              const restarted = (p?.restarts ?? 0) > 0;
-              const blockedAttack =
-                (ecu.id === 'brake' && (frame?.qnx.rogue_blocks ?? 0) > 0) ||
-                (ecu.id === 'motor' && (frame?.qnx.motor?.rogue_blocks ?? 0) > 0);
-              const iviAttacked =
-                ecu.id === 'infotainment' &&
-                Boolean(frame?.fault_injected) &&
-                (scenario === 'rogue_motor' || scenario === 'rogue_brake' || scenario === 'cpu_flood' || scenario === 'chaos_storm');
-              const warnActive =
-                !qnxStopped &&
-                ((ecu.id === 'brake' && brakeWatchdog) ||
-                  (ecu.id === 'motor' && (motorWatchdog || torqueCut)) ||
-                  restarted);
+            <div className="rail-metrics mono">
+              <span className="rm-speed">{qnxMph} mph</span>
+              <span className={`rm-motor ${motorHijacked ? 'crit' : torqueCut ? 'warn' : ''}`}>
+                {torqueCut ? '0 N·m CUT' : `${qnxTorque >= 0 ? `+${qnxTorque}` : qnxTorque} N·m`}{' '}
+                <span className="rm-kw">· {qnxKw} kW</span>
+              </span>
+              <span className="rm-brake">AEB {qnxBrake}%</span>
+              <span className={`rm-gap ${qnxCollided ? 'crit' : ''}`}>{qnxDist}m</span>
+            </div>
 
-              const tone = !alive || iviAttacked ? 'crit' : blockedAttack || warnActive ? 'warn' : 'ok';
+            {/* 5 Clickable / Droppable Live ECU Health Pills */}
+            <div className="rail-ecus" role="group" aria-label="QNX ECU fault triggers">
+              {RAIL_ECUS.map((ecu) => {
+                const p = frame?.qnx.procs[ecu.id];
+                const alive = p ? p.alive : true;
+                const restarted = (p?.restarts ?? 0) > 0;
+                const blockedAttack =
+                  (ecu.id === 'brake' && (frame?.qnx.rogue_blocks ?? 0) > 0) ||
+                  (ecu.id === 'motor' && (frame?.qnx.motor?.rogue_blocks ?? 0) > 0);
+                const ecuHijacked =
+                  (ecu.id === 'motor' && motorHijacked) ||
+                  (ecu.id === 'brake' && brakeHijacked);
+                const iviAttacked =
+                  ecu.id === 'infotainment' &&
+                  Boolean(frame?.fault_injected) &&
+                  (scenario === 'rogue_motor' || scenario === 'rogue_brake' || scenario === 'cpu_flood' || scenario === 'chaos_storm');
+                const warnActive =
+                  !qnxStopped &&
+                  ((ecu.id === 'brake' && brakeWatchdog) ||
+                    (ecu.id === 'motor' && (motorWatchdog || torqueCut)) ||
+                    restarted);
 
-              return (
-                <button
-                  key={ecu.id}
-                  type="button"
-                  className={`rail-ecu-pill tone-${tone} ${blockedAttack ? 'shielded' : ''} ${hoverRail === ecu.id ? 'drop-hover' : ''}`}
-                  onClick={() => onTriggerSubsystemFault?.(ecu.id)}
-                  aria-label={`Inject fault on ${ecu.label} ECU`}
-                  onDragOver={(e) => {
-                    if (draggingFault || e.dataTransfer.types.includes('text/aegis-fault')) {
+                const tone = !alive || iviAttacked || ecuHijacked ? 'crit' : blockedAttack || warnActive ? 'warn' : 'ok';
+
+                return (
+                  <button
+                    key={ecu.id}
+                    type="button"
+                    className={`rail-ecu-pill tone-${tone} ${blockedAttack ? 'shielded' : ''} ${hoverRail === ecu.id ? 'drop-hover' : ''}`}
+                    onClick={() => onTriggerSubsystemFault?.(ecu.id)}
+                    aria-label={`Inject fault on ${ecu.label} ECU`}
+                    onDragOver={(e) => {
+                      if (draggingFault || e.dataTransfer.types.includes('text/aegis-fault')) {
+                        e.preventDefault();
+                        setHoverRail(ecu.id);
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                        setHoverRail((cur) => (cur === ecu.id ? null : cur));
+                      }
+                    }}
+                    onDrop={(e) => {
                       e.preventDefault();
-                      setHoverRail(ecu.id);
+                      setHoverRail(null);
+                      const dropped = (e.dataTransfer.getData('text/aegis-fault') as FaultChipId) || draggingFault || undefined;
+                      onTriggerSubsystemFault?.(ecu.id, dropped);
+                    }}
+                    title={
+                      ecuHijacked
+                        ? `${ecu.label} compromised under weakened secpol — rogue UID 200 override succeeded`
+                        : iviAttacked && (motorHijacked || brakeHijacked)
+                          ? `${ecu.label} (UID 200) spoof SUCCEEDED due to weakened policy`
+                          : iviAttacked
+                            ? `${ecu.label} (UID 200) attempted spoof/CPU flood — contained by QNX abilities`
+                            : blockedAttack
+                              ? `${ecu.label} kernel ability firewall BLOCKED spoof with EPERM`
+                              : `Click or drop fault onto ${ecu.label} ECU`
                     }
-                  }}
-                  onDragLeave={(e) => {
-                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                      setHoverRail((cur) => (cur === ecu.id ? null : cur));
-                    }
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setHoverRail(null);
-                    const dropped = (e.dataTransfer.getData('text/aegis-fault') as FaultChipId) || draggingFault || undefined;
-                    onTriggerSubsystemFault?.(ecu.id, dropped);
-                  }}
-                  title={
-                    iviAttacked
-                      ? `${ecu.label} (UID 200) attempted spoof/CPU flood — contained by QNX abilities`
-                      : blockedAttack
-                        ? `${ecu.label} kernel ability firewall BLOCKED spoof with EPERM`
-                        : `Click or drop fault onto ${ecu.label} ECU`
-                  }
-                >
-                  <span className="ecu-dot" aria-hidden="true" />
-                  <span>{ecu.label}</span>
-                </button>
-              );
-            })}
+                  >
+                    <span className="ecu-dot" aria-hidden="true" />
+                    <span>{ecu.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>

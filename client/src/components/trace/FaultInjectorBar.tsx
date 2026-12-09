@@ -65,6 +65,9 @@ export function FaultInjectorBar({
 
   useEffect(() => {
     if (!overflowOpen) return;
+    window.requestAnimationFrame(() => {
+      overflowRef.current?.querySelector<HTMLButtonElement>('.ws-fault-overflow-menu .ws-fault-chip-btn')?.focus();
+    });
     const onDown = (ev: MouseEvent) => {
       if (overflowRef.current && !overflowRef.current.contains(ev.target as Node)) {
         setOverflowOpen(false);
@@ -148,6 +151,8 @@ export function FaultInjectorBar({
             className={`ws-action-btn ws-overflow-btn ${overflowOpen || stagedFaults.length > 0 ? 'active' : ''}`}
             onClick={() => setOverflowOpen((v) => !v)}
             aria-expanded={overflowOpen}
+            aria-haspopup="dialog"
+            aria-controls={overflowOpen ? 'ws-fault-overflow-popover' : undefined}
             aria-label="More fault actions and storm staging"
             title="More faults & Chaos Storm staging tray"
           >
@@ -155,7 +160,32 @@ export function FaultInjectorBar({
             <ChevronDown size={11} />
           </button>
           {overflowOpen && (
-            <div className="ws-fault-overflow-menu" role="menu" aria-label="Secondary fault injections">
+            <div
+              id="ws-fault-overflow-popover"
+              className="ws-fault-overflow-menu"
+              role="dialog"
+              aria-modal="false"
+              aria-label="Fault injection and storm staging"
+              onKeyDown={(e) => {
+                if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+                const items = Array.from(
+                  e.currentTarget.querySelectorAll<HTMLButtonElement>('.ws-fault-chip-btn'),
+                );
+                if (items.length === 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const cur = items.indexOf(document.activeElement as HTMLButtonElement);
+                const next =
+                  e.key === 'Home'
+                    ? 0
+                    : e.key === 'End'
+                      ? items.length - 1
+                      : e.key === 'ArrowDown'
+                        ? (cur < 0 ? 0 : (cur + 1) % items.length)
+                        : (cur <= 0 ? items.length - 1 : cur - 1);
+                items[next]?.focus();
+              }}
+            >
               <div className="ws-overflow-head mono">Fault Injection &amp; Storm Staging</div>
               <div className="ws-overflow-list">
                 {menuChips.map((chip) => {
@@ -164,7 +194,6 @@ export function FaultInjectorBar({
                     <div key={chip.id} className={`ws-fault-chip-wrap tone-${chip.tone}`}>
                       <button
                         type="button"
-                        role="menuitem"
                         className="ws-fault-chip-btn"
                         onClick={() => {
                           setOverflowOpen(false);

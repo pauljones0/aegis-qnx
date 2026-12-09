@@ -25,12 +25,13 @@ import {
 } from '../../../shared/vehiclePhysics';
 import {
   bytesToHexString,
-  dissectQnxTrace,
+  dissectQnxTraceWithState,
   fuseKernelAndWireTraces,
   hexStringToBytes,
   serializeAegisCmd,
   serializeAegisMotorCmd,
   serializeAegisScan,
+  type DissectQnxTraceState,
   type QnxTracePacket,
 } from '../data/qnxDissector';
 import { SCENARIOS } from '../data/scenarios';
@@ -336,6 +337,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     frames: TelemetryFrame[];
     evidence: EvidenceData | null;
     packets: QnxTracePacket[];
+    state: DissectQnxTraceState;
   } | null>(null);
   const fusionCacheRef = useRef<{
     overlay: QnxTracePacket[];
@@ -392,10 +394,15 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     }
   }, []);
 
+  const syncTraceLoading = useCallback(() => {
+    setTraceLoading(activeExportsRef.current > 0 || traceAbortRef.current !== null);
+  }, []);
+
   const cancelPendingTrace = useCallback(() => {
     traceAbortRef.current?.abort();
     traceAbortRef.current = null;
     traceSeqRef.current += 1;
+    setTraceLoading(activeExportsRef.current > 0);
   }, []);
 
   // Load cryptographic proof metadata (SHA256SUMS + SPIKE_LOG.md)
@@ -980,9 +987,11 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
   useEffect(() => {
     return () => {
+      didInitTraceSourceRef.current = false;
       wsIntentRef.current = false;
       if (wsReconnectTimerRef.current !== null) window.clearTimeout(wsReconnectTimerRef.current);
       traceAbortRef.current?.abort();
+      traceAbortRef.current = null;
       connectAbortRef.current?.abort();
       const ws = wsRef.current;
       wsRef.current = null;
@@ -1038,7 +1047,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       const pSeq = presetSeqRef.current;
       const controller = new AbortController();
       traceAbortRef.current = controller;
-      setTraceLoading(true);
+      syncTraceLoading();
       try {
         const pkts = await fetchKevPacketsForScenario(targetSc, controller.signal);
         if (seq !== traceSeqRef.current || pSeq !== presetSeqRef.current) return 0;
@@ -1071,11 +1080,11 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         }
       } finally {
         if (traceAbortRef.current === controller) traceAbortRef.current = null;
-        if (seq === traceSeqRef.current) setTraceLoading(false);
+        syncTraceLoading();
       }
       return 0;
     },
-    [fetchKevPacketsForScenario, cancelPendingTrace, bumpTraceEpoch],
+    [fetchKevPacketsForScenario, cancelPendingTrace, bumpTraceEpoch, syncTraceLoading],
   );
 
   useEffect(() => {
@@ -1111,41 +1120,89 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   }, [currentFrame, initialDirectScenario]);
 
   const dissectedIpcPackets = useMemo(() => {
+    const renumberPacket = (
+      packet: QnxTracePacket,
+      nextNo: number,
+      nextFrameIndex: number,
+      resetDelta: boolean,
+    ): QnxTracePacket => {
+      const hasFrameLayer = packet.layers.some((l) => l.id === 'frame');
+      const nextLayers = hasFrameLayer
+        ? packet.layers.map((l) =>
+            l.id === 'frame' ? { ...l, title: `Frame #${nextNo} · QNX 8.0 Capture Context` } : l,
+          )
+        : packet.layers;
+      return {
+        ...packet,
+        no: nextNo,
+        frameIndex: nextFrameIndex,
+        deltaUs: resetDelta ? 0 : packet.deltaUs,
+        layers: nextLayers,
+      };
+    };
+
     const cache = dissectionCacheRef.current;
     let base: QnxTracePacket[];
+    let nextState: DissectQnxTraceState;
     let overlap = -1;
     if (cache && cache.evidence === evidence && frames.length > 0) {
       overlap = cache.frames.indexOf(frames[0]);
       if (overlap >= 0) {
         const sharedCount = cache.frames.length - overlap;
-        for (let i = 0; i < sharedCount; i += 1) {
-          if (cache.frames[overlap + i] !== frames[i]) {
-            overlap = -1;
-            break;
+        if (sharedCount <= 0 || sharedCount > frames.length) {
+          overlap = -1;
+        } else {
+          for (let i = 0; i < sharedCount; i += 1) {
+            if (cache.frames[overlap + i] !== frames[i]) {
+              overlap = -1;
+              break;
+            }
           }
         }
       }
     }
-    if (cache && overlap >= 0 && frames.length > overlap) {
+    if (cache && overlap >= 0) {
       const sharedCount = cache.frames.length - overlap;
       const kept = overlap === 0
         ? cache.packets
         : cache.packets
             .filter((packet) => packet.frameIndex >= overlap)
-            .map((packet) => ({ ...packet, frameIndex: packet.frameIndex - overlap }));
-      const appended = dissectQnxTrace(frames.slice(sharedCount), evidence).map((packet) => ({
-        ...packet,
-        frameIndex: packet.frameIndex + sharedCount,
-      }));
-      base = [...kept, ...appended].map((packet, index) => ({ ...packet, no: index + 1 }));
+            .map((packet, idx) => renumberPacket(packet, idx + 1, packet.frameIndex - overlap, idx === 0));
+      const resumeState: DissectQnxTraceState = overlap === 0
+        ? cache.state
+        : {
+            seq: kept.length + 1,
+            packetCount: kept.length,
+            prevUs: kept[kept.length - 1]?.tUs ?? 0,
+            lastDeniedBrakeUid: cache.state.lastDeniedBrakeUid,
+            lastDeniedBrakePid: cache.state.lastDeniedBrakePid,
+            lastDeadByProc: cache.state.lastDeadByProc,
+            lastFrame: frames[sharedCount - 1] ?? null,
+          };
+      if (frames.length > sharedCount) {
+        const appended = dissectQnxTraceWithState(frames.slice(sharedCount), evidence, {
+          startFrameIndex: sharedCount,
+          initialState: resumeState,
+          includeFinalFrameStatus: false,
+        });
+        base = [...kept, ...appended.packets];
+        nextState = appended.state;
+      } else {
+        base = kept;
+        nextState = resumeState;
+      }
     } else {
-      base = dissectQnxTrace(frames, evidence);
+      const full = dissectQnxTraceWithState(frames, evidence, {
+        includeFinalFrameStatus: sessionMode === 'verified_replay',
+      });
+      base = full.packets;
+      nextState = full.state;
     }
-    dissectionCacheRef.current = { frames, evidence, packets: base };
+    dissectionCacheRef.current = { frames, evidence, packets: base, state: nextState };
     if (craftedPackets.length === 0) return base;
     const merged = [...base, ...craftedPackets].sort((a, b) => a.tick - b.tick || (a.tUs ?? 0) - (b.tUs ?? 0));
-    return merged.map((p, idx) => ({ ...p, no: idx + 1 }));
-  }, [frames, evidence, craftedPackets]);
+    return merged.map((p, idx) => renumberPacket(p, idx + 1, p.frameIndex, idx === 0));
+  }, [frames, evidence, craftedPackets, sessionMode]);
 
   const tracePackets = useMemo(() => {
     if (traceSource === 'fused' && kevOverlayPackets && kevOverlayPackets.length > 0) {
@@ -1179,7 +1236,6 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const applyFaultsToSandbox = useCallback((faults: FaultChipId[]) => {
     presetSeqRef.current += 1;
     cancelPendingTrace();
-    setTraceLoading(false);
     setExternalPackets(null);
     setKevOverlayPackets(null);
     setTraceSource('live_ipc');
@@ -1446,7 +1502,6 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
       if (onlyCutin) {
         cancelPendingTrace();
-        setTraceLoading(false);
         setExternalPackets(null);
         setKevOverlayPackets(null);
         setPolicyExperimentLabel(null);
@@ -1485,7 +1540,6 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       if (spec.action === 'reset') {
         presetSeqRef.current += 1;
         cancelPendingTrace();
-        setTraceLoading(false);
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           startLiveWs();
           bumpTraceEpoch();
@@ -1534,7 +1588,6 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
       // Live Packet Crafter & CLI Execution inside Interactive C11-Mirror Sandbox
       cancelPendingTrace();
-      setTraceLoading(false);
       setExternalPackets(null);
       setKevOverlayPackets(null);
       setTraceSource('live_ipc');
@@ -1705,7 +1758,6 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       // Self-contained reset to clean cruise before arming the what-if policy overrides
       presetSeqRef.current += 1;
       cancelPendingTrace();
-      setTraceLoading(false);
       faultPlaybackRef.current.active = false;
       const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
       clearRoadHazards(fresh);
@@ -1740,7 +1792,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     const seq = traceSeqRef.current;
     const controller = new AbortController();
     traceAbortRef.current = controller;
-    setTraceLoading(true);
+    syncTraceLoading();
     try {
       if (file.size > 50 * 1024 * 1024) throw new Error('Trace imports are limited to 50 MB');
       const buf = await file.arrayBuffer();
@@ -1769,9 +1821,9 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       throw error;
     } finally {
       if (traceAbortRef.current === controller) traceAbortRef.current = null;
-      if (seq === traceSeqRef.current) setTraceLoading(false);
+      syncTraceLoading();
     }
-  }, [bumpTraceEpoch, cancelPendingTrace]);
+  }, [bumpTraceEpoch, cancelPendingTrace, syncTraceLoading]);
 
   // Export trace formats cleanly
   const exportTrace = useCallback(
@@ -1793,7 +1845,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
       if (kind === 'pcapng' || kind === 'csv') {
         activeExportsRef.current += 1;
-        setTraceLoading(true);
+        syncTraceLoading();
         void (async () => {
           try {
             if (kind === 'pcapng') {
@@ -1811,9 +1863,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
             setStatusBanner(`Export failed: ${error instanceof Error ? error.message : 'trace worker error'}`);
           } finally {
             activeExportsRef.current = Math.max(0, activeExportsRef.current - 1);
-            if (activeExportsRef.current === 0 && !traceAbortRef.current) {
-              setTraceLoading(false);
-            }
+            syncTraceLoading();
           }
         })();
         return;
@@ -1832,7 +1882,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         'aegis-qnx-iso26262-audit-bundle.json',
       );
     },
-    [scenario, tracePackets, evidence],
+    [scenario, tracePackets, evidence, syncTraceLoading],
   );
 
   // Connect to QEMU or remote QNX 8.0 target
@@ -1844,7 +1894,6 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       if (IS_STATIC_PAGES) {
         if (cfg.mode === 'offline') {
           cancelPendingTrace();
-          setTraceLoading(false);
           faultPlaybackRef.current.active = false;
           const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
           clearRoadHazards(fresh);
@@ -1910,7 +1959,6 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         startLiveWs();
       } else if (data.mode === 'offline') {
         cancelPendingTrace();
-        setTraceLoading(false);
         autoConnectedLiveRef.current = false;
         wsIntentRef.current = false;
         if (wsReconnectTimerRef.current !== null) window.clearTimeout(wsReconnectTimerRef.current);
@@ -1957,13 +2005,17 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     if (IS_STATIC_PAGES) {
       throw new Error('Static GitHub Pages build — run "npm run live" locally or drop a local .kev file.');
     }
-    const seq = ++traceSeqRef.current;
-    setTraceLoading(true);
+    cancelPendingTrace();
+    const seq = traceSeqRef.current;
+    const controller = new AbortController();
+    traceAbortRef.current = controller;
+    syncTraceLoading();
     try {
       const res = await fetch('/api/target/pull-kev', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ seconds }),
+        signal: controller.signal,
       });
       if (!res.ok) {
         const bodyText = await res.text();
@@ -1986,18 +2038,19 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       setTraceSourceLabel(`Live Target .kev (${pkts.length.toLocaleString()} events)`);
       bumpTraceEpoch();
       return pkts.length;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return 0;
+      throw error;
     } finally {
-      if (seq === traceSeqRef.current) {
-        setTraceLoading(false);
-      }
+      if (traceAbortRef.current === controller) traceAbortRef.current = null;
+      syncTraceLoading();
     }
-  }, [bumpTraceEpoch]);
+  }, [bumpTraceEpoch, cancelPendingTrace, syncTraceLoading]);
 
   const switchTraceSource = useCallback(
     async (kind: 'fused' | 'live_ipc' | 'raw_kev') => {
       if (kind === 'live_ipc') {
         cancelPendingTrace();
-        setTraceLoading(false);
         setExternalPackets(null);
         setKevOverlayPackets(null);
         setTraceSource('live_ipc');

@@ -64,8 +64,15 @@ export function runTraceTask<T>(request: TraceWorkerRequest, signal?: AbortSigna
     worker.onerror = (event) => {
       finish(() => reject(new Error(event.message || 'Trace worker failed')));
     };
+    worker.onmessageerror = () => {
+      finish(() => reject(new Error('Trace worker message could not be deserialized')));
+    };
     signal?.addEventListener('abort', onAbort, { once: true });
     const transfer: Transferable[] = 'buffer' in request ? [request.buffer] : [];
-    worker.postMessage(request, transfer);
+    try {
+      worker.postMessage(request, transfer);
+    } catch (error) {
+      finish(() => reject(error instanceof Error ? error : new Error('Trace worker postMessage failed')));
+    }
   });
 }

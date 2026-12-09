@@ -7,6 +7,7 @@ interface IpcFlowGraphViewProps {
   packets: QnxTracePacket[];
   selectedPacketNo: number | null;
   currentTick: number;
+  isActiveView?: boolean;
   draggingFault?: FaultChipId | null;
   onSelectPacket: (pkt: QnxTracePacket) => void;
   onOpenInDissector: (pkt: QnxTracePacket) => void;
@@ -60,10 +61,13 @@ function colorForSeverity(sev: TraceSeverity): string {
   }
 }
 
+const EMPTY_FLOW_PACKETS: QnxTracePacket[] = [];
+
 export function IpcFlowGraphView({
   packets,
   selectedPacketNo,
   currentTick,
+  isActiveView = true,
   draggingFault,
   onSelectPacket,
   onOpenInDissector,
@@ -71,12 +75,14 @@ export function IpcFlowGraphView({
 }: IpcFlowGraphViewProps) {
   const [windowMode, setWindowMode] = useState<'impact' | 'milestones'>('impact');
   const [hoverColId, setHoverColId] = useState<string | null>(null);
+  const activePackets = isActiveView ? packets : EMPTY_FLOW_PACKETS;
+  const activeTick = isActiveView ? currentTick : 1;
   const columns = useMemo<SwimlaneColumn[]>(() => {
-    const hasAegis = packets.some((packet) => /aegis|\/dev\/aegis|monolithic/i.test(`${packet.src} ${packet.dst}`));
-    if (hasAegis || packets.length === 0) return COLUMNS;
+    const hasAegis = activePackets.some((packet) => /aegis|\/dev\/aegis|monolithic/i.test(`${packet.src} ${packet.dst}`));
+    if (hasAegis || activePackets.length === 0) return COLUMNS;
     const labels: string[] = [];
     const seen = new Set<string>();
-    for (const packet of packets) {
+    for (const packet of activePackets) {
       for (const raw of [packet.src, packet.dst]) {
         const label = raw.replace(/\s*\([^)]*\)/g, '').trim() || (packet.arch === 'mono' ? 'monolithic' : 'kernel');
         const key = label.toLowerCase();
@@ -87,7 +93,7 @@ export function IpcFlowGraphView({
       }
     }
     return labels.slice(0, 10).map((label, index) => {
-      const sample = packets.find((packet) => packet.src.replace(/\s*\([^)]*\)/g, '').trim() === label || packet.dst.replace(/\s*\([^)]*\)/g, '').trim() === label);
+      const sample = activePackets.find((packet) => packet.src.replace(/\s*\([^)]*\)/g, '').trim() === label || packet.dst.replace(/\s*\([^)]*\)/g, '').trim() === label);
       return {
         id: `trace-node-${index}`,
         label,
@@ -96,12 +102,13 @@ export function IpcFlowGraphView({
         isMono: sample?.arch === 'mono',
       };
     });
-  }, [packets]);
+  }, [activePackets]);
 
   const flowPackets = useMemo(() => {
-    const nonSched = packets.filter((p) => p.proto !== 'SCHED');
+    if (activePackets.length === 0) return EMPTY_FLOW_PACKETS;
+    const nonSched = activePackets.filter((p) => p.proto !== 'SCHED');
     const minTraceTick = nonSched[0]?.tick ?? 1;
-    const maxTraceTick = nonSched[nonSched.length - 1]?.tick ?? currentTick;
+    const maxTraceTick = nonSched[nonSched.length - 1]?.tick ?? activeTick;
     let windowed: QnxTracePacket[];
     if (windowMode === 'milestones') {
       windowed = nonSched.filter((p) =>
@@ -109,7 +116,7 @@ export function IpcFlowGraphView({
         p.op.includes('WAIT_STATUS') || p.op.includes('WAIT_MOTOR'),
       );
     } else {
-      const focusTick = Math.min(Math.max(currentTick, minTraceTick), maxTraceTick);
+      const focusTick = Math.min(Math.max(activeTick, minTraceTick), maxTraceTick);
       const minT = focusTick >= 16 && focusTick <= 34 && maxTraceTick >= 26 ? 18 : Math.max(minTraceTick, focusTick - 4);
       const maxT = focusTick >= 16 && focusTick <= 34 && maxTraceTick >= 26 ? 28 : Math.min(maxTraceTick, minT + 10);
       const keyPipelineTicks = new Set([minT, 18, 22, 23, 26, 27, focusTick]);
@@ -144,15 +151,15 @@ export function IpcFlowGraphView({
       selected.set(windowed[i].no, windowed[i]);
     }
     return Array.from(selected.values()).sort((a, b) => a.no - b.no).slice(0, 80);
-  }, [packets, windowMode, currentTick]);
+  }, [activePackets, windowMode, activeTick]);
 
   const selectedPacket = useMemo(() => {
     if (selectedPacketNo !== null) {
-      const m = flowPackets.find((p) => p.no === selectedPacketNo) ?? packets.find((p) => p.no === selectedPacketNo);
+      const m = flowPackets.find((p) => p.no === selectedPacketNo) ?? activePackets.find((p) => p.no === selectedPacketNo);
       if (m) return m;
     }
     return flowPackets.find((p) => p.severity === 'crit' || p.severity === 'warn') ?? flowPackets[0] ?? null;
-  }, [flowPackets, packets, selectedPacketNo]);
+  }, [flowPackets, activePackets, selectedPacketNo]);
 
   const headerH = 0;
   const rowH = 38;

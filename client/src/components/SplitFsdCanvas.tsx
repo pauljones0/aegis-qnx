@@ -328,8 +328,10 @@ export const SplitFsdCanvas = memo(function SplitFsdCanvas({
     let previousScenario = '';
     let snapFrame = true;
 
-    const lerpVal = (cur: number, next: number, alpha: number) =>
-      pausedRef.current || reduceMotion || snapFrame || Math.abs(next - cur) > 15 ? next : cur + (next - cur) * alpha;
+    const lerpVal = (cur: number, next: number, alpha: number, forceSnap = false) =>
+      forceSnap || pausedRef.current || reduceMotion || snapFrame || Math.abs(next - cur) > 15
+        ? next
+        : cur + (next - cur) * alpha;
 
     const drawFrame = (ts: number) => {
       const dtSec = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
@@ -342,19 +344,21 @@ export const SplitFsdCanvas = memo(function SplitFsdCanvas({
 
       if (f) {
         const alpha = Math.min(1, dtSec * 18);
-        smooth.monoSpeed = lerpVal(smooth.monoSpeed, f.mono_world.speed_mps, alpha);
-        smooth.monoDist = lerpVal(smooth.monoDist, f.mono_world.obstacle_dist_m, alpha);
-        smooth.monoPos = lerpVal(smooth.monoPos, f.mono_world.pos_m, alpha);
-        smooth.monoLaneX = lerpVal(smooth.monoLaneX, f.mono_world.lane_x ?? 0, alpha);
+        const monoSnap = Boolean(f.mono_world.collided);
+        const qnxSnap = Boolean(f.qnx_world.collided);
+        smooth.monoSpeed = lerpVal(smooth.monoSpeed, f.mono_world.speed_mps, alpha, monoSnap);
+        smooth.monoDist = lerpVal(smooth.monoDist, f.mono_world.obstacle_dist_m, alpha, monoSnap);
+        smooth.monoPos = lerpVal(smooth.monoPos, f.mono_world.pos_m, alpha, monoSnap);
+        smooth.monoLaneX = lerpVal(smooth.monoLaneX, f.mono_world.lane_x ?? 0, alpha, monoSnap);
         smooth.monoSteer = lerpVal(smooth.monoSteer, f.mono.steer_rad, alpha);
-        smooth.monoBrake = lerpVal(smooth.monoBrake, f.mono.brake_pct, alpha);
+        smooth.monoBrake = lerpVal(smooth.monoBrake, f.mono.brake_pct, alpha, monoSnap);
 
-        smooth.qnxSpeed = lerpVal(smooth.qnxSpeed, f.qnx_world.speed_mps, alpha);
-        smooth.qnxDist = lerpVal(smooth.qnxDist, f.qnx_world.obstacle_dist_m, alpha);
-        smooth.qnxPos = lerpVal(smooth.qnxPos, f.qnx_world.pos_m, alpha);
-        smooth.qnxLaneX = lerpVal(smooth.qnxLaneX, f.qnx_world.lane_x ?? 0, alpha);
+        smooth.qnxSpeed = lerpVal(smooth.qnxSpeed, f.qnx_world.speed_mps, alpha, qnxSnap);
+        smooth.qnxDist = lerpVal(smooth.qnxDist, f.qnx_world.obstacle_dist_m, alpha, qnxSnap);
+        smooth.qnxPos = lerpVal(smooth.qnxPos, f.qnx_world.pos_m, alpha, qnxSnap);
+        smooth.qnxLaneX = lerpVal(smooth.qnxLaneX, f.qnx_world.lane_x ?? 0, alpha, qnxSnap);
         smooth.qnxSteer = lerpVal(smooth.qnxSteer, f.qnx.steer_rad, alpha);
-        smooth.qnxBrake = lerpVal(smooth.qnxBrake, f.qnx.brake_pct, alpha);
+        smooth.qnxBrake = lerpVal(smooth.qnxBrake, f.qnx.brake_pct, alpha, qnxSnap);
       }
 
       monoWorld.update(
@@ -522,7 +526,7 @@ export const SplitFsdCanvas = memo(function SplitFsdCanvas({
       const targetDpr = Math.min(window.devicePixelRatio || 1, 2);
       if (renderer.getPixelRatio() !== targetDpr) resize();
       const f = targetFrameRef.current;
-      const sig = `${f?.scenario ?? 'none'}:${f?.tick ?? 0}:${f?.mono_world.pos_m ?? 0}:${f?.qnx_world.pos_m ?? 0}:${f?.qnx_world.lane_x ?? 0}:${f?.road_hazards?.length ?? 0}:${lidarVisibleRef.current ? 1 : 0}:${f?.mono.motor_torque_nm ?? 0}:${f?.qnx.motor?.torque_nm ?? 0}:${f?.hazard ?? false}:${f?.qnx.procs.lidar.alive ?? true}:${f?.qnx.watchdog_tripped ?? false}:${f?.qnx.respawn_count ?? 0}:${presetRef.current}:${themeRef.current}:${modelsReady ? 1 : 0}`;
+      const sig = `${f?.scenario ?? 'none'}:${f?.tick ?? 0}:${f?.mono_world.pos_m ?? 0}:${f?.qnx_world.pos_m ?? 0}:${f?.qnx_world.lane_x ?? 0}:${f?.mono_world.collided ? 1 : 0}:${f?.qnx_world.collided ? 1 : 0}:${f?.road_hazards?.length ?? 0}:${lidarVisibleRef.current ? 1 : 0}:${xrayOpenRef.current ? 1 : 0}:${f?.mono.motor_torque_nm ?? 0}:${f?.qnx.motor?.torque_nm ?? 0}:${f?.hazard ?? false}:${f?.qnx.procs.lidar.alive ?? true}:${f?.qnx.watchdog_tripped ?? false}:${f?.qnx.respawn_count ?? 0}:${presetRef.current}:${themeRef.current}:${modelsReady ? 1 : 0}`;
       if (sig !== lastSig) {
         lastSig = sig;
         dirtyFrames = Math.max(dirtyFrames, 2);
@@ -542,8 +546,9 @@ export const SplitFsdCanvas = memo(function SplitFsdCanvas({
     };
     resumeRenderingRef.current = resumeRendering;
     restoreContextRef.current = () => {
-      if (contextLost) renderer.forceContextRestore();
-      else setRendererEpoch((epoch) => epoch + 1);
+      contextLost = false;
+      setWebglError(null);
+      setRendererEpoch((epoch) => epoch + 1);
     };
 
     const onVisibilityChange = () => {
@@ -615,6 +620,7 @@ export const SplitFsdCanvas = memo(function SplitFsdCanvas({
   return (
     <div ref={containerRef} className="split-canvas-container">
       <canvas
+        key={rendererEpoch}
         ref={canvasRef}
         className={`split-canvas ${dropHazardMode ? 'drop-hazard-cursor' : ''}`}
         tabIndex={0}

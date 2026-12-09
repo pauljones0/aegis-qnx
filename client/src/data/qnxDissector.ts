@@ -700,20 +700,50 @@ function buildEvidenceLayer(index: EvidenceIndex, pids: number[], keywords: stri
   };
 }
 
-export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData | null): QnxTracePacket[] {
+export interface DissectQnxTraceState {
+  seq: number;
+  packetCount: number;
+  prevUs: number;
+  lastDeniedBrakeUid: number;
+  lastDeniedBrakePid: number;
+  lastDeadByProc: Record<string, number>;
+  lastFrame: TelemetryFrame | null;
+}
+
+export interface DissectQnxTraceResult {
+  packets: QnxTracePacket[];
+  state: DissectQnxTraceState;
+}
+
+export interface DissectQnxTraceOptions {
+  startFrameIndex?: number;
+  initialState?: DissectQnxTraceState | null;
+  includeFinalFrameStatus?: boolean;
+}
+
+export function dissectQnxTraceWithState(
+  frames: TelemetryFrame[],
+  evidence: EvidenceData | null,
+  options: DissectQnxTraceOptions = {},
+): DissectQnxTraceResult {
   const index = parseEvidenceMetadata(evidence);
   const packets: QnxTracePacket[] = [];
-  let seq = 1;
-  let lastDeniedBrakeUid = 0;
-  let lastDeniedBrakePid = 0;
-  const lastDeadByProc: Record<string, number> = {};
-  let prevUs = 0;
+  const init = options.initialState;
+  const startFrameIndex = options.startFrameIndex ?? 0;
+  const includeFinalFrameStatus = options.includeFinalFrameStatus ?? true;
+  let seq = init?.seq ?? 1;
+  let packetCount = init?.packetCount ?? 0;
+  let prevUs = init?.prevUs ?? 0;
+  let lastDeniedBrakeUid = init?.lastDeniedBrakeUid ?? 0;
+  let lastDeniedBrakePid = init?.lastDeniedBrakePid ?? 0;
+  const lastDeadByProc: Record<string, number> = init ? { ...init.lastDeadByProc } : {};
 
   const pushPkt = (partial: Omit<QnxTracePacket, 'no' | 'tUs' | 'deltaUs'> & { tUs?: number }) => {
-    const rawUs = partial.tUs ?? Math.round(partial.tSec * 1_000_000 + (packets.length % 10) * 180);
-    const tUs = packets.length === 0 ? rawUs : Math.max(prevUs + 4, rawUs);
-    const deltaUs = packets.length === 0 ? 0 : tUs - prevUs;
+    const rawUs = partial.tUs ?? Math.round(partial.tSec * 1_000_000 + (packetCount % 10) * 180);
+    const tUs = packetCount === 0 ? rawUs : Math.max(prevUs + 4, rawUs);
+    const deltaUs = packetCount === 0 ? 0 : tUs - prevUs;
     prevUs = tUs;
+    packetCount += 1;
     packets.push({ sourceTag: 'derived', no: seq++, tUs, deltaUs, ...partial });
   };
 
@@ -732,7 +762,8 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
 
   for (let i = 0; i < frames.length; i += 1) {
     const f = frames[i];
-    const prev = i > 0 ? frames[i - 1] : null;
+    const prev = i > 0 ? frames[i - 1] : (init?.lastFrame ?? null);
+    const frameIndex = startFrameIndex + i;
     const { brake, lidar, planner, infotainment } = f.qnx.procs;
     const motor = f.qnx.procs.motor ?? {
       alive: true,
@@ -777,7 +808,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         const binName = `aegis-${procName}`;
         const rec = serializeUtf8Record(msg);
         pushPkt({
-          frameIndex: i,
+          frameIndex,
           tick: f.tick,
           tSec: f.t_sec,
           tUs: baseUs + 10,
@@ -831,7 +862,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
             targetSpeedMps: 45.0,
           });
           pushPkt({
-            frameIndex: i,
+            frameIndex,
             tick: f.tick,
             tSec: f.t_sec,
             tUs: baseUs + 45,
@@ -873,7 +904,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
             steerRad: 0.0,
           });
           pushPkt({
-            frameIndex: i,
+            frameIndex,
             tick: f.tick,
             tSec: f.t_sec,
             tUs: baseUs + 40,
@@ -912,7 +943,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       if (msg.startsWith('KERNEL SHM DENY')) {
         const rec = serializeUtf8Record(msg);
         pushPkt({
-          frameIndex: i,
+          frameIndex,
           tick: f.tick,
           tSec: f.t_sec,
           tUs: baseUs + 52,
@@ -951,7 +982,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         const targetProc = isMotorWd ? motor : brake;
         const targetName = isMotorWd ? 'aegis-motor' : 'aegis-brake';
         pushPkt({
-          frameIndex: i,
+          frameIndex,
           tick: f.tick,
           tSec: f.t_sec,
           tUs: baseUs + 60,
@@ -995,7 +1026,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
           steerRad: f.qnx.steer_rad,
         });
         pushPkt({
-          frameIndex: i,
+          frameIndex,
           tick: f.tick,
           tSec: f.t_sec,
           tUs: baseUs + 70,
@@ -1041,7 +1072,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         const rec = serializeUtf8Record(msg);
 
         pushPkt({
-          frameIndex: i,
+          frameIndex,
           tick: f.tick,
           tSec: f.t_sec,
           tUs: baseUs + 80,
@@ -1084,7 +1115,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         const pulse = serializeQnxPulse(1, 'PULSE_PROC_DEATH (_PULSE_CODE_MINAVAIL + 1)', deadPid, `dead_pid=${deadPid}`);
 
         pushPkt({
-          frameIndex: i,
+          frameIndex,
           tick: f.tick,
           tSec: f.t_sec,
           tUs: baseUs + 95,
@@ -1123,7 +1154,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         const sigLabel = sig === 9 ? 'SIGKILL' : sig === 11 ? 'SIGSEGV' : `SIG${sig}`;
         const rec = serializeUtf8Record(msg);
         pushPkt({
-          frameIndex: i,
+          frameIndex,
           tick: f.tick,
           tSec: f.t_sec,
           tUs: baseUs + 100,
@@ -1158,7 +1189,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       if (msg.includes('CHAOS') || msg.includes('DEBUGGER INJECT') || msg.includes('PACKET CRAFTER')) {
         const rec = serializeUtf8Record(msg);
         pushPkt({
-          frameIndex: i,
+          frameIndex,
           tick: f.tick,
           tSec: f.t_sec,
           tUs: baseUs + 110,
@@ -1201,7 +1232,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         targetSpeedMps: 45,
       });
       pushPkt({
-        frameIndex: i,
+        frameIndex,
         tick: f.tick,
         tSec: f.t_sec,
         tUs: baseUs + 140,
@@ -1247,7 +1278,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         steerRad: f.mono.steer_rad,
       });
       pushPkt({
-        frameIndex: i,
+        frameIndex,
         tick: f.tick,
         tSec: f.t_sec,
         tUs: baseUs + 150,
@@ -1280,7 +1311,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
     if (f.mono.state === 'STALLED' && prev?.mono.state !== 'STALLED') {
       const rec = serializeUtf8Record(`DCMD_PROC_TIDSTATUS aegis-mono pid=${f.mono.pid} state=STALLED (shared mutex starved at prio ${f.mono.prio})`);
       pushPkt({
-        frameIndex: i,
+        frameIndex,
         tick: f.tick,
         tSec: f.t_sec,
         tUs: baseUs + 160,
@@ -1313,7 +1344,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
     if (f.mono_world.collided && (!prev || !prev.mono_world.collided)) {
       const rec = serializeUtf8Record(`MONO COLLISION tick=${f.tick} speed=${f.mono_world.speed_mps.toFixed(2)}m/s clearance=0.00m`);
       pushPkt({
-        frameIndex: i,
+        frameIndex,
         tick: f.tick,
         tSec: f.t_sec,
         tUs: baseUs + 170,
@@ -1358,7 +1389,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
             `DCMD_PROC_TIDSTATUS ${binName} pid=${curP.pid} ${prevP.state}->${curP.state} prio=${prevP.prio}->${curP.prio} policy=${curP.sched_policy ?? 'FIFO'}`,
           );
           pushPkt({
-            frameIndex: i,
+            frameIndex,
             tick: f.tick,
             tSec: f.t_sec,
             tUs: baseUs + 190,
@@ -1441,7 +1472,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
             ? 'allow'
             : 'nominal';
       pushPkt({
-        frameIndex: i,
+        frameIndex,
         tick: f.tick,
         tSec: f.t_sec,
         tUs: baseUs + 220 + tapIdx * 24,
@@ -1505,7 +1536,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
 
     if (lidar.alive && !capturedWireOps.has('DCMD_AEGIS_SET_SCAN')) {
       pushPkt({
-        frameIndex: i,
+        frameIndex,
         tick: f.tick,
         tSec: f.t_sec,
         tUs: baseUs + 300,
@@ -1547,7 +1578,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         targetSpeedMps: f.qnx_world.speed_mps,
       });
       pushPkt({
-        frameIndex: i,
+        frameIndex,
         tick: f.tick,
         tSec: f.t_sec,
         tUs: baseUs + 420,
@@ -1595,7 +1626,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         steerRad: f.qnx.steer_rad,
       });
       pushPkt({
-        frameIndex: i,
+        frameIndex,
         tick: f.tick,
         tSec: f.t_sec,
         tUs: baseUs + 520,
@@ -1635,9 +1666,9 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
     }
 
     const emitStatus =
-      i === 0 ||
+      frameIndex === 0 ||
       f.tick % 5 === 0 ||
-      i === frames.length - 1 ||
+      (includeFinalFrameStatus && i === frames.length - 1) ||
       f.qnx.watchdog_tripped !== prev?.qnx.watchdog_tripped ||
       f.qnx.rogue_blocks !== prev?.qnx.rogue_blocks ||
       motorState.rogue_blocks !== prev?.qnx.motor?.rogue_blocks;
@@ -1659,7 +1690,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
         regenPct: motorState.regen_pct,
       });
       pushPkt({
-        frameIndex: i,
+        frameIndex,
         tick: f.tick,
         tSec: f.t_sec,
         tUs: baseUs + 640,
@@ -1716,7 +1747,7 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       if (slogEv) layers.push(slogEv);
 
       pushPkt({
-        frameIndex: i,
+        frameIndex,
         tick: f.tick,
         tSec: f.t_sec,
         tUs: baseUs + 760,
@@ -1745,7 +1776,22 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
     }
   }
 
-  return packets;
+  return {
+    packets,
+    state: {
+      seq,
+      packetCount,
+      prevUs,
+      lastDeniedBrakeUid,
+      lastDeniedBrakePid,
+      lastDeadByProc,
+      lastFrame: frames[frames.length - 1] ?? init?.lastFrame ?? null,
+    },
+  };
+}
+
+export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData | null): QnxTracePacket[] {
+  return dissectQnxTraceWithState(frames, evidence, { includeFinalFrameStatus: true }).packets;
 }
 
 /**
@@ -1904,7 +1950,7 @@ export function exportPacketsToCsv(packets: QnxTracePacket[]): string {
   const esc = (v: string | number) => {
     const raw = String(v);
     const safe =
-      typeof v === 'string' && /^[=+\-@\t\r]/.test(raw)
+      typeof v === 'string' && (/^[\s\t\r\n]*[=+\-@|]/.test(raw) || /^[\t\r\n]/.test(raw))
         ? `'${raw}`
         : raw;
     return `"${safe.replace(/"/g, '""')}"`;

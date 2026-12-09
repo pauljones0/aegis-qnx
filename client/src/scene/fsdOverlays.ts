@@ -116,6 +116,7 @@ export class FsdOverlays {
   private readonly ttcCanvas: HTMLCanvasElement | null = null;
   private readonly ttcTex: THREE.CanvasTexture | null = null;
   private lastTtcKey = '';
+  private lastTtcMode: PerceptionTarget['mode'] | '' = '';
   private lastTtcDrawAt = 0;
 
   // QNX emerald containment corridor walls, Monolithic crash shockwave + fault light, ground halo
@@ -627,9 +628,11 @@ export class FsdOverlays {
     const key = `${this.theme}|${t.mode}|${t.distM.toFixed(1)}|${ttcTxt}|${t.closingMps.toFixed(1)}`;
     if (key === this.lastTtcKey) return;
     const now = performance.now();
-    if (now - this.lastTtcDrawAt < 100) return;
+    const forceDraw = this.lastTtcKey === '' || t.mode !== this.lastTtcMode;
+    if (!forceDraw && now - this.lastTtcDrawAt < 100) return;
     this.lastTtcDrawAt = now;
     this.lastTtcKey = key;
+    this.lastTtcMode = t.mode;
     const ctx = this.ttcCanvas.getContext('2d');
     if (!ctx) return;
     const sev =
@@ -673,8 +676,8 @@ export class FsdOverlays {
     this.targetBox.scale.set(t.hw * 2 + 0.24, t.h + 0.12, t.hl * 2 + 0.24);
     this.targetBoxMat.opacity = t.mode === 'lost' ? 0.55 : 0.95;
     if (xrayOpen) {
-      this.ttcSprite.position.set(t.x, Math.max(1.35, t.h - 0.18), t.z - t.hl * 0.6);
-      this.ttcSprite.scale.set(0.25, 0.064, 1);
+      this.ttcSprite.position.set(t.x, Math.max(1.02, t.h - 0.46), t.z - t.hl * 0.6);
+      this.ttcSprite.scale.set(0.24, 0.062, 1);
     } else {
       this.ttcSprite.position.set(t.x, t.h + 0.35, t.z - t.hl * 0.6);
       this.ttcSprite.scale.set(0.30, 0.0775, 1);
@@ -724,7 +727,7 @@ export class FsdOverlays {
     const isLight = this.theme === 'light';
     this.shockMesh.position.x = egoX;
     this.faultLight.position.x = egoX;
-    if (collided && !this.isQnx) {
+    if (collided) {
       const life = (nowSec * 0.8) % 1;
       const rad = 0.8 + life * 6.2;
       this.shockMesh.visible = true;
@@ -781,6 +784,8 @@ export class FsdOverlays {
   setTheme(theme: 'dark' | 'light'): void {
     this.theme = theme;
     this.lastTtcKey = '';
+    this.lastTtcMode = '';
+    this.lastTtcDrawAt = 0;
     this.corridorMat.uniforms.uLight.value = theme === 'light' ? 1 : 0;
     if (this.lidarCloudMat) {
       this.lidarCloudMat.size = theme === 'light' ? 0.38 : 0.18;
