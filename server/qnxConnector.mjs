@@ -17,7 +17,10 @@ const PROCESS_OUTPUT_LIMIT = 25 * 1024 * 1024;
 const LOG_TAIL_LIMIT = 32 * 1024;
 
 function validPort(value) {
-  const port = typeof value === 'number' ? value : Number(value);
+  let port;
+  if (typeof value === 'number') port = value;
+  else if (typeof value === 'string' && /^\d+$/.test(value)) port = Number(value);
+  else throw new Error(`Invalid port '${value}': expected 1..65535`);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`Invalid port '${value}': expected 1..65535`);
   }
@@ -330,6 +333,7 @@ export class QconnClient {
       let settleTimer = null;
       let settled = false;
       let chunkBytes = 0;
+      let controlRawBytes = 0;
 
       const finish = (err) => {
         if (settled) return;
@@ -362,12 +366,29 @@ export class QconnClient {
         () => finish(new Error(`qconn timeout connecting to ${this.host}:${this.port}`)),
         timeoutMs,
       );
+      const writeCommand = (command) => {
+        if (settled) return false;
+        try {
+          sock.write(command);
+          return true;
+        } catch (err) {
+          finish(err);
+          return false;
+        }
+      };
 
       sock.on('error', (err) => finish(err));
       sock.on('end', () => finish(null));
       sock.on('close', () => finish(null));
       sock.on('data', (rawChunk) => {
         if (settled) return;
+        if (stage !== 'pids') {
+          controlRawBytes += rawChunk.length;
+          if (controlRawBytes > QCONN_RAW_LIMIT) {
+            finish(new Error('qconn control response exceeds 64 KiB'));
+            return;
+          }
+        }
         const cleanChunk = stripTelnetIac(rawChunk, telnetState);
         if (stage === 'pids') {
           chunkBytes += rawChunk.length;
@@ -395,7 +416,7 @@ export class QconnClient {
             const byteConsume = Buffer.byteLength(text.slice(0, m.index + m[0].length), 'utf8');
             rawAcc = rawAcc.subarray(byteConsume);
             stage = 'info';
-            sock.write('Info\r\n');
+            if (!writeCommand('Info\r\n')) return;
           } else {
             if (rawAcc.includes(0x0a)) finish(new Error('Invalid QCONN banner'));
             return;
@@ -409,7 +430,7 @@ export class QconnClient {
             infoObj = parseQconnInfoLine(line);
             rawAcc = rawAcc.subarray(nlIdx + 1);
             stage = 'sinfo';
-            sock.write('service sinfo\r\n');
+            if (!writeCommand('service sinfo\r\n')) return;
           } else {
             return;
           }
@@ -429,7 +450,7 @@ export class QconnClient {
               }
               chunks.push(trailing);
             }
-            sock.write('get pids\r\n');
+            if (!writeCommand('get pids\r\n')) return;
             settleTimer = setTimeout(() => finish(null), 2500);
           }
         }
@@ -548,9 +569,23 @@ export class QnxTargetConnector extends EventEmitter {
     this.targetMeta = null;
     this.qconnTimer = null;
     this.guardian = new QnxGuardianClient('127.0.0.1', this.qnxPort);
+    this.explicitOffline = true;
+  }
+
+  cleanupForMode(nextMode) {
+    this.stopQconnPolling();
+    this.guardian.close();
+    if (nextMode === 'qemu') {
+      this.guardian = new QnxGuardianClient('127.0.0.1', this.qnxPort);
+    } else if (this.child) {
+      terminateProcessGroup(this.child);
+      this.child = null;
+    }
+    this.ready = false;
   }
 
   async canReachGuardian() {
+    if (this.explicitOffline || this.mode === 'qconn' || this.mode === 'ssh_tracelogger') return false;
     if (this.guardian.isConnected) return true;
     try {
       await this.guardian.connect(800);
@@ -578,19 +613,27 @@ export class QnxTargetConnector extends EventEmitter {
   }
 
   async ensureQemuBooted() {
-    if (await this.canReachGuardian()) {
-      this.mode = 'qemu';
-      return this.status();
-    }
     if (this.bootPromise) {
       await this.bootPromise;
       return this.status();
     }
+    this.explicitOffline = false;
+    this.cleanupForMode('qemu');
+    this.mode = 'qemu';
+    this.host = '127.0.0.1';
+    this.port = this.qnxPort;
+    if (await this.canReachGuardian()) {
+      this.host = '127.0.0.1';
+      this.port = this.qnxPort;
+      return this.status();
+    }
 
     this.lastError = null;
-    this.guardian.close();
-    const guardian = new QnxGuardianClient('127.0.0.1', this.qnxPort);
-    this.guardian = guardian;
+    if (this.child) {
+      terminateProcessGroup(this.child);
+      this.child = null;
+    }
+    const guardian = this.guardian;
     this.bootPromise = new Promise((resolve, reject) => {
       const pyBin = resolvePythonBin();
       const qemuScript = path.join(this.rootDir, 'scripts', 'qemu-live.py');
@@ -616,6 +659,7 @@ export class QnxTargetConnector extends EventEmitter {
       }, 180000);
 
       child.stdout.on('data', (chunk) => {
+        if (this.child !== child || settled) return;
         stdoutBuf = appendTail(stdoutBuf, chunk);
         if (stdoutBuf.includes('AEGIS_QEMU_LIVE') && !markerSeen && !settled) {
           markerSeen = true;
@@ -646,11 +690,10 @@ export class QnxTargetConnector extends EventEmitter {
 
       child.on('error', (err) => {
         clearTimeout(timer);
-        if (this.child === child) {
-          this.ready = false;
-          this.child = null;
-          if (this.guardian === guardian) guardian.close();
-        }
+        if (this.child !== child) return;
+        this.ready = false;
+        this.child = null;
+        if (this.guardian === guardian) guardian.close();
         if (!settled) {
           settled = true;
           this.lastError = err.message;
@@ -660,11 +703,10 @@ export class QnxTargetConnector extends EventEmitter {
 
       child.on('exit', (code, sig) => {
         clearTimeout(timer);
-        if (this.child === child) {
-          this.ready = false;
-          this.child = null;
-          if (this.guardian === guardian) guardian.close();
-        }
+        if (this.child !== child) return;
+        this.ready = false;
+        this.child = null;
+        if (this.guardian === guardian) guardian.close();
         if (!settled) {
           settled = true;
           this.lastError = stderrBuf.trim() || `qemu-live.py exited (code=${code}, sig=${sig})`;
@@ -696,8 +738,8 @@ export class QnxTargetConnector extends EventEmitter {
     this.targetMeta = null;
 
     if (mode === 'offline') {
-      this.guardian.close();
-      this.ready = false;
+      this.explicitOffline = true;
+      this.cleanupForMode('offline');
       this.mode = 'offline';
       return this.status();
     }
@@ -706,9 +748,10 @@ export class QnxTargetConnector extends EventEmitter {
       return await this.ensureQemuBooted();
     }
 
+    this.explicitOffline = false;
+    this.cleanupForMode(mode);
     if (mode === 'tcp_guardian') {
       const port = validPort(cfg?.port ?? 9100);
-      this.guardian.close();
       this.guardian = new QnxGuardianClient(host, port);
       await this.guardian.connect(5000);
       this.mode = 'tcp_guardian';
@@ -816,9 +859,19 @@ export class QnxTargetConnector extends EventEmitter {
     }
 
     if (this.guardian.isConnected) {
-      await this.guardian.request({ type: 'trace_start', seconds: durSec }, (m) => m.ack === 'trace_start', 6000);
+      const started = await this.guardian.request(
+        { type: 'trace_start', seconds: durSec },
+        (m) => m.ack === 'trace_start' || typeof m.error === 'string',
+        6000,
+      );
+      if (typeof started.error === 'string') throw new Error(`Guardian trace_start failed: ${started.error}`);
       await new Promise((r) => setTimeout(r, Math.max(400, Math.min(3500, durSec * 1000))));
-      await this.guardian.request({ type: 'trace_stop' }, (m) => m.ack === 'trace_stop', 6000);
+      const stopped = await this.guardian.request(
+        { type: 'trace_stop' },
+        (m) => m.ack === 'trace_stop' || typeof m.error === 'string',
+        6000,
+      );
+      if (typeof stopped.error === 'string') throw new Error(`Guardian trace_stop failed: ${stopped.error}`);
 
       const chunks = [];
       let offset = 0;
@@ -827,9 +880,10 @@ export class QnxTargetConnector extends EventEmitter {
       for (let i = 0; i < 10000; i += 1) {
         const res = await this.guardian.request(
           { type: 'fetch_kev', offset, len: 3072 },
-          (m) => m.ack === 'fetch_kev',
+          (m) => m.ack === 'fetch_kev' || typeof m.error === 'string',
           8000,
         );
+        if (typeof res.error === 'string') throw new Error(`Guardian fetch_kev failed: ${res.error}`);
         if (typeof res.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(res.data) || res.data.length % 4 !== 0) {
           throw new Error('Guardian returned invalid base64 .kev chunk');
         }

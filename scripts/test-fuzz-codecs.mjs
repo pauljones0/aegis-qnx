@@ -194,9 +194,23 @@ function testPcapngFuzz() {
     assert.equal(decoded.packets[i].op, packets[i].op);
     assert.deepEqual(decoded.packets[i].rawBytes, packets[i].rawBytes);
   }
-  assert.equal(decodePcapng(encoded, { maxPackets: 0 }).packets.length, 0);
+  const zeroLimited = decodePcapng(encoded, { maxPackets: 0 });
+  assert.equal(zeroLimited.packets.length, 0);
+  assert.ok(zeroLimited.interfaces.length > 0, 'maxPackets=0 must still validate and return IDBs');
   assert.equal(decodePcapng(encoded, { maxPackets: 1 }).packets.length, 1);
   assert.throws(() => decodePcapng(encoded, { maxPackets: -1 }), /maxPackets/);
+  const corruptShb = encoded.slice();
+  corruptShb[8] ^= 1;
+  assert.throws(() => decodePcapng(corruptShb, { maxPackets: 0 }), /byte-order magic/);
+  for (let length = 1; length <= 11; length += 1) {
+    const trailing = Buffer.concat([Buffer.from(encoded), Buffer.alloc(length)]);
+    trailing[trailing.length - 1] = 1;
+    assert.throws(() => decodePcapng(trailing, { maxPackets: 0 }), /truncated block header/);
+  }
+  const hostileNames = decodePcapng(encodePcapng([{ proto: '__proto__', severity: 'constructor', sourceTag: 'toString' }])).packets[0];
+  assert.equal(hostileNames.proto, 'KER_CALL');
+  assert.equal(hostileNames.severity, 'nominal');
+  assert.equal(hostileNames.sourceTag, 'wire');
 
   let accepted = 0;
   let rejected = 0;
@@ -380,7 +394,19 @@ function testFilterFuzz() {
   assert.equal(compileDisplayFilter('4321').predicate({ dst: '/dev/aegis/motor', dstPid: 4321 }), true);
   assert.ok(getFilterCompletions('err != ', packets).some((item) => item.kind === 'value'));
   assert.ok(getFilterCompletions('src matches ', packets).some((item) => item.kind === 'value'));
-  console.log(`[PASS] Filter parser/completions mutations=${CASES}; escape/depth/token/length/pure-src-dst/bare-PID/!=/matches properties`);
+  assert.doesNotThrow(() => getFilterCompletions('err == ', null));
+  for (const expr of ['', 'err ', 'err == ', 'err == EOK ']) {
+    assert.equal(getFilterCompletions(expr, packets, 0).length, 0);
+    assert.equal(getFilterCompletions(expr, packets, -1).length, 0);
+    assert.equal(getFilterCompletions(expr, packets, 1).length, 1);
+  }
+  for (const [upper, lower] of [
+    ['SRC CONTAINS ', 'src contains '], ['SRC MATCHES ', 'src matches '],
+    ['err == EOK AND ', 'err == EOK and '], ['err == EOK OR ', 'err == EOK or '], ['NOT ', 'not '],
+  ]) {
+    assert.deepEqual(getFilterCompletions(upper, packets), getFilterCompletions(lower, packets));
+  }
+  console.log(`[PASS] Filter parser/completions mutations=${CASES}; null packets, every-path limits, uppercase operators, escape/depth/token/length properties`);
 }
 
 function extractAqnxFrames(pcap) {
@@ -432,7 +458,7 @@ async function testLuaFuzz() {
 local registered_proto = nil
 function Proto(name, desc) return { name = name, desc = desc, fields = {} } end
 ProtoField = {}
-for _, k in ipairs({"string", "bytes", "uint8", "uint16", "uint32", "int32", "uint64", "double"}) do
+for _, k in ipairs({"string", "bytes", "int8", "uint8", "uint16", "uint32", "int32", "uint64", "double"}) do
   ProtoField[k] = function(abbr, name, base_mode, vs) return { abbr = abbr, name = name, type = k } end
 end
 base = { DEC = 1, HEX = 2 }
@@ -451,6 +477,7 @@ local function make_tvb(bytes)
     setmetatable(obj, { __call = function(_, a, b)
       local sa = a or 0
       local sb = b or (#sub - sa)
+      assert(sa >= 0 and sb >= 0 and sa + sb <= #sub, "out-of-bounds sub-TVB slice")
       return wrap(slice_start + sa, sb)
     end })
     return obj
@@ -471,6 +498,10 @@ local function make_tree(items)
 end
 dofile(${JSON.stringify(path.join(ROOT, 'tools', 'wireshark', 'qnx_ipc.lua'))})
 assert(registered_proto ~= nil)
+local root_tvb = make_tvb("abc")
+local sub_tvb = root_tvb(1, 2)
+assert(not pcall(function() return sub_tvb(1, 2) end), "Sub-TVB overrun must raise")
+assert(not pcall(function() return sub_tvb(-1, 1) end), "Negative sub-TVB offset must raise")
 local inputs = {${hexFrames.map((hex) => JSON.stringify(hex)).join(',\n')}}
 for idx, h in ipairs(inputs) do
   local bin = h:gsub("..", function(cc) return string.char(tonumber(cc, 16)) end)

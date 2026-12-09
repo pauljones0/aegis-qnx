@@ -25,6 +25,10 @@ GUARDIAN_RE = re.compile(rb"AEGIS_GUARDIAN_READY transport=serial")
 MAX_TRANSCRIPT_BYTES = 1024 * 1024
 
 
+class _StopRequested(BaseException):
+    pass
+
+
 def port_number(value: str) -> int:
     port = int(value, 10)
     if not 1 <= port <= 65535:
@@ -134,12 +138,14 @@ def main() -> int:
     def handle_sig(_signum: int, _frame) -> None:
         nonlocal stop_requested
         stop_requested = True
+        raise _StopRequested()
 
     signal.signal(signal.SIGINT, handle_sig)
     signal.signal(signal.SIGTERM, handle_sig)
 
     proc: subprocess.Popen[bytes] | None = None
     master = -1
+    slave = -1
     logf = None
     boot_dir = Path(tempfile.mkdtemp(prefix="live-boot-", dir=run_dir))
 
@@ -159,6 +165,7 @@ def main() -> int:
             start_new_session=True,
         )
         os.close(slave)
+        slave = -1
 
         transcript = bytearray()
         wait_for(master, transcript, logf, BOOT_RE, timeout=150.0)
@@ -183,6 +190,8 @@ def main() -> int:
                     break
                 logf.write(data)
                 logf.flush()
+    except _StopRequested:
+        pass
     finally:
         if proc is not None and proc.poll() is None:
             try:
@@ -190,13 +199,18 @@ def main() -> int:
             except ProcessLookupError:
                 pass
             try:
-                proc.wait(timeout=8)
+                proc.wait(timeout=0.1)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
                 proc.wait()
+        if slave >= 0:
+            try:
+                os.close(slave)
+            except OSError:
+                pass
         if master >= 0:
             try:
                 os.close(master)

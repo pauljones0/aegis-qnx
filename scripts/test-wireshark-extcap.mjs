@@ -2,10 +2,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodePcapng, encodePcapng } from '../shared/pcapngCodec.mjs';
+import { buildGenericKev } from '../shared/kevSynth.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -72,6 +74,64 @@ async function testExtcapFifo() {
     assert.equal(decoded.interfaces[0].linkType, 147);
     assert.ok(decoded.packets.length >= 2, `Expected >=2 FIFO packets, got ${decoded.packets.length}`);
     console.log(`[PASS] Real POSIX mkfifo extcap capture: ${pcapBuf.length}B (${decoded.packets.length} AQNX packets)`);
+
+    const kev = Buffer.from(buildGenericKev({ seed: 23, durationMs: 8 }));
+    const requests = [];
+    const sockets = new Set();
+    const guardian = net.createServer((socket) => {
+      sockets.add(socket);
+      socket.on('error', () => {});
+      socket.on('close', () => sockets.delete(socket));
+      let input = '';
+      socket.on('data', (chunk) => {
+        input += chunk.toString('utf8');
+        while (input.includes('\n')) {
+          const index = input.indexOf('\n');
+          const line = input.slice(0, index);
+          input = input.slice(index + 1);
+          if (!line) continue;
+          const req = JSON.parse(line);
+          requests.push(req.type);
+          if (req.type === 'fetch_kev') {
+            socket.write(`${JSON.stringify({ ack: 'fetch_kev', offset: 0, next_offset: kev.length, eof: true, bytes: kev.length, data: kev.toString('base64') })}\n`);
+          } else {
+            socket.write(`${JSON.stringify({ ack: req.type })}\n`);
+          }
+        }
+      });
+    });
+    await new Promise((resolve, reject) => {
+      guardian.once('error', reject);
+      guardian.listen(0, '::1', resolve);
+    });
+    const ipv6Fifo = path.join(tmpDir, 'ipv6.fifo');
+    execFileSync('mkfifo', [ipv6Fifo]);
+    try {
+      const ipv6Chunks = [];
+      const ipv6Reader = new Promise((resolve, reject) => {
+        const rs = fs.createReadStream(ipv6Fifo);
+        rs.on('data', (chunk) => ipv6Chunks.push(chunk));
+        rs.on('end', () => resolve(Buffer.concat(ipv6Chunks)));
+        rs.on('error', reject);
+      });
+      const ipv6Child = spawn('/usr/bin/python3', [
+        EXTCAP, '--capture', '--extcap-interface', 'qnxshark', '--fifo', ipv6Fifo,
+        '--source', 'guardian', '--host', ' ::1 ', '--port', String(guardian.address().port), '--seconds', '1',
+      ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let ipv6Error = '';
+      ipv6Child.stderr.on('data', (chunk) => { ipv6Error += chunk.toString('utf8'); });
+      const [ipv6Pcap, ipv6Exit] = await Promise.all([
+        ipv6Reader,
+        new Promise((resolve) => ipv6Child.on('exit', resolve)),
+      ]);
+      assert.equal(ipv6Exit, 0, `bare IPv6 extcap failed (${ipv6Exit}): ${ipv6Error}`);
+      assert.ok(decodePcapng(ipv6Pcap).packets.length > 0);
+      assert.deepEqual(requests, ['trace_start', 'trace_stop', 'fetch_kev']);
+      console.log('[PASS] Bare IPv6 extcap host is stripped, bracketed, attached, and streamed through a real FIFO');
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => guardian.close(resolve));
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -151,7 +211,7 @@ function Proto(name, desc)
   return { name = name, desc = desc, fields = {} }
 end
 ProtoField = {}
-for _, k in ipairs({"string", "bytes", "uint8", "uint16", "uint32", "int32", "uint64", "double"}) do
+for _, k in ipairs({"string", "bytes", "int8", "uint8", "uint16", "uint32", "int32", "uint64", "double"}) do
   ProtoField[k] = function(abbr, name, base_mode, vs)
     return { abbr = abbr, name = name, type = k }
   end
@@ -190,6 +250,7 @@ local function make_tvb(bytes)
   end
   local meta = {}
   local function wrap(slice_start, slice_len)
+    assert(slice_start >= 0 and slice_len >= 0 and slice_start + slice_len <= #bytes, "out-of-bounds TVB slice")
     local sub = bytes:sub(slice_start + 1, slice_start + slice_len)
     local obj = {
       len = function() return #sub end,
@@ -209,6 +270,7 @@ local function make_tvb(bytes)
       __call = function(_, a, b)
         local sa = a or 0
         local sb = b or (#sub - sa)
+        assert(sa >= 0 and sb >= 0 and sa + sb <= #sub, "out-of-bounds sub-TVB slice")
         return wrap(slice_start + sa, sb)
       end
     })
@@ -234,6 +296,10 @@ end
 
 dofile(${JSON.stringify(LUA_PATH)})
 assert(registered_proto ~= nil, "Failed to register USER0 dissector")
+local root_tvb = make_tvb("abc")
+local sub_tvb = root_tvb(1, 2)
+assert(not pcall(function() return sub_tvb(1, 2) end), "Sub-TVB overrun must raise")
+assert(not pcall(function() return sub_tvb(-1, 1) end), "Negative sub-TVB offset must raise")
 
 local hex_inputs = {
   "${aqnxPayloads[0]}",

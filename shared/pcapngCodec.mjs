@@ -15,7 +15,7 @@ const AQNX_HDR_LEN = 60;
 const AQNX_SNAPLEN = 65535;
 const DEFAULT_MAX_PACKETS = 500000;
 
-const PROTO_TO_ID = {
+const PROTO_TO_ID = Object.assign(Object.create(null), {
   RESMGR: 0,
   ABILITY: 1,
   PULSE: 2,
@@ -29,11 +29,11 @@ const PROTO_TO_ID = {
   THREAD: 10,
   SYSTEM: 11,
   USER: 12,
-};
+});
 const ID_TO_PROTO = Object.fromEntries(Object.entries(PROTO_TO_ID).map(([k, v]) => [v, k]));
-const SEV_TO_ID = { nominal: 0, allow: 1, warn: 2, crit: 3 };
+const SEV_TO_ID = Object.assign(Object.create(null), { nominal: 0, allow: 1, warn: 2, crit: 3 });
 const ID_TO_SEV = ['nominal', 'allow', 'warn', 'crit'];
-const SOURCE_TAG_TO_ID = { wire: 1, kev: 2, crafted: 3, derived: 4 };
+const SOURCE_TAG_TO_ID = Object.assign(Object.create(null), { wire: 1, kev: 2, crafted: 3, derived: 4 });
 const ID_TO_SOURCE_TAG = { 1: 'wire', 2: 'kev', 3: 'crafted', 4: 'derived' };
 
 const STRUCT_ID_NAMES = {

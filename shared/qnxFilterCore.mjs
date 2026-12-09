@@ -475,6 +475,7 @@ function quotedValueClosed(value) {
 
 export function getFilterCompletions(expr, packets = [], limit = 9) {
   const input = String(expr ?? '');
+  const packetList = Array.isArray(packets) ? packets : [];
   const maxItems = Number.isFinite(Number(limit)) ? Math.max(0, Math.floor(Number(limit))) : 9;
   if (maxItems === 0) return [];
   const clauseStart = findCompletionClauseStart(input);
@@ -500,15 +501,15 @@ export function getFilterCompletions(expr, packets = [], limit = 9) {
       return [
         { kind: 'logic', label: '&&', detail: 'Logical AND', insertText: '&& ', replaceStart: input.length, replaceEnd: input.length },
         { kind: 'logic', label: '||', detail: 'Logical OR', insertText: '|| ', replaceStart: input.length, replaceEnd: input.length },
-      ];
+      ].slice(0, maxItems);
     }
     let partialVal = valueRaw;
     if (partialVal.startsWith('"') || partialVal.startsWith("'")) partialVal = partialVal.slice(1);
     if ((partialVal.endsWith('"') || partialVal.endsWith("'")) && quotedValueClosed(valueRaw)) partialVal = partialVal.slice(0, -1);
     partialVal = partialVal.toLowerCase();
     const freq = new Map();
-    for (let i = 0; i < Math.min(packets.length, 3000); i += 1) {
-      const p = packets[i];
+    for (let i = 0; i < Math.min(packetList.length, 3000); i += 1) {
+      const p = packetList[i];
       let v = '';
       if (field === 'src') v = String(p.src ?? '');
       else if (field === 'dst') v = String(p.dst ?? '');
@@ -537,7 +538,7 @@ export function getFilterCompletions(expr, packets = [], limit = 9) {
       });
       if (items.length >= maxItems) break;
     }
-    return items;
+    return items.slice(0, maxItems);
   }
 
   if (fieldEnd > 0 && operatorStart > fieldEnd && operatorStart === tail.length && KNOWN_FIELDS.has(field)) {
@@ -549,7 +550,7 @@ export function getFilterCompletions(expr, packets = [], limit = 9) {
       insertText: opStr,
       replaceStart: input.length,
       replaceEnd: input.length,
-    }));
+    })).slice(0, maxItems);
   }
 
   const partialField = tail.toLowerCase();

@@ -819,11 +819,12 @@ static const char *find_json_value(const char *line, const char *key) {
     if (*p != '{') return NULL;
     p++;
 
-    unsigned depth = 1;
+    int depth = 1;
     int expect_key = 1;
     size_t key_len = strlen(key);
     while (*p != '\0' && depth > 0) {
         while (isspace((unsigned char)*p)) p++;
+        if (*p == '\0') return NULL;
         if (depth == 1 && expect_key) {
             if (*p == '}') return NULL;
             if (*p == ',') {
@@ -855,6 +856,7 @@ static const char *find_json_value(const char *line, const char *key) {
             p++;
         } else if (*p == '}' || *p == ']') {
             depth--;
+            if (depth < 0) return NULL;
             p++;
         } else {
             if (*p == ',' && depth == 1) expect_key = 1;
@@ -871,10 +873,31 @@ static int is_value_delimiter(char c) {
 static int parse_double(const char *line, const char *key, double *out) {
     const char *start = find_json_value(line, key);
     if (start == NULL) return 0;
+    const char *p = start;
+    if (*p == '-') p++;
+    if (*p == '0') {
+        p++;
+    } else if (*p >= '1' && *p <= '9') {
+        do { p++; } while (*p >= '0' && *p <= '9');
+    } else {
+        return 0;
+    }
+    if (*p == '.') {
+        p++;
+        if (*p < '0' || *p > '9') return 0;
+        do { p++; } while (*p >= '0' && *p <= '9');
+    }
+    if (*p == 'e' || *p == 'E') {
+        p++;
+        if (*p == '-' || *p == '+') p++;
+        if (*p < '0' || *p > '9') return 0;
+        do { p++; } while (*p >= '0' && *p <= '9');
+    }
+    if (!is_value_delimiter(*p)) return 0;
     char *endp = NULL;
     errno = 0;
     double v = strtod(start, &endp);
-    if (endp == start || errno == ERANGE || !aegis_isfinite(v) || !is_value_delimiter(*endp)) return 0;
+    if (endp != p || errno == ERANGE || !aegis_isfinite(v)) return 0;
     *out = v;
     return 1;
 }
@@ -1196,12 +1219,14 @@ static int valid_trace_path(const char *path) {
     size_t prefix_len = sizeof(prefix) - 1;
     if (strncmp(path, prefix, prefix_len) != 0) return 0;
     const char *name = path + prefix_len;
-    if (*name == '\0' || strstr(name, "..") != NULL) return 0;
+    if (*name == '\0' || strcmp(name, ".") == 0 || strstr(name, "..") != NULL) return 0;
     for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
         if (!(isalnum(*p) || *p == '.' || *p == '_' || *p == '-')) return 0;
     }
     return 1;
 }
+
+static void handle_trace_stop(void);
 
 static int handle_trace_start(const char *line) {
     char pbuf[128] = {0};
@@ -1212,14 +1237,11 @@ static int handle_trace_start(const char *line) {
     } else if (!valid_trace_path(g_trace_path)) {
         return 0;
     }
-    if (g_tracelogger_pid > 0) {
-        kill(g_tracelogger_pid, SIGINT);
-        waitpid_retry(g_tracelogger_pid, NULL, 0);
-        g_tracelogger_pid = -1;
-    }
+    if (g_tracelogger_pid > 0) handle_trace_stop();
     unlink(g_trace_path);
 
     pid_t pid = fork();
+    if (pid < 0) return 0;
     if (pid == 0) {
         char *const argv[] = {
             "/system/bin/tracelogger",
@@ -1228,7 +1250,6 @@ static int handle_trace_start(const char *line) {
         execv("/system/bin/tracelogger", argv);
         _exit(127);
     }
-    if (pid < 0) return 0;
     g_tracelogger_pid = pid;
     return 1;
 }

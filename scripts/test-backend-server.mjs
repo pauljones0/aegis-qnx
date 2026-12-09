@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -15,10 +17,10 @@ import { buildGenericKev } from '../shared/kevSynth.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RUN_ROOT = path.join(ROOT, '.run');
 
-async function listen(server) {
+async function listen(server, port = 0) {
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    server.listen(port, '127.0.0.1', resolve);
   });
   return server.address().port;
 }
@@ -26,6 +28,10 @@ async function listen(server) {
 async function closeNet(server) {
   if (!server.listening) return;
   await new Promise((resolve) => server.close(resolve));
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function waitFor(predicate, timeoutMs = 4000) {
@@ -55,8 +61,10 @@ class WsHarness {
     });
   }
 
-  static async open(url, origin) {
-    const socket = new WebSocket(url, origin === undefined ? {} : { headers: { Origin: origin } });
+  static async open(url, origin, headers = {}) {
+    const requestHeaders = { ...headers };
+    if (origin !== undefined) requestHeaders.Origin = origin;
+    const socket = new WebSocket(url, { headers: requestHeaders });
     await new Promise((resolve, reject) => {
       socket.once('open', resolve);
       socket.once('error', reject);
@@ -91,14 +99,14 @@ class WsHarness {
   }
 }
 
-async function expectWsOriginRejected(url, origin) {
-  const socket = new WebSocket(url, { headers: { Origin: origin } });
+async function expectWsHandshakeRejected(url, headers, label) {
+  const socket = new WebSocket(url, { headers });
   await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Origin ${origin} rejection timed out`)), 2000);
+    const timer = setTimeout(() => reject(new Error(`${label} rejection timed out`)), 2000);
     socket.once('open', () => {
       clearTimeout(timer);
       socket.close();
-      reject(new Error(`Origin ${origin} was accepted`));
+      reject(new Error(`${label} was accepted`));
     });
     socket.once('error', (err) => {
       clearTimeout(timer);
@@ -112,6 +120,10 @@ async function expectWsOriginRejected(url, origin) {
   });
 }
 
+async function expectWsOriginRejected(url, origin) {
+  await expectWsHandshakeRejected(url, { Origin: origin }, `Origin ${JSON.stringify(origin)}`);
+}
+
 class MockGuardianServer {
   constructor() {
     this.requests = [];
@@ -121,6 +133,7 @@ class MockGuardianServer {
     this.inFlight = 0;
     this.maxInFlight = 0;
     this.sockets = new Set();
+    this.kev = Buffer.from(buildGenericKev({ seed: 53, durationMs: 8 }));
     this.server = net.createServer((socket) => this.onConnection(socket));
   }
 
@@ -167,6 +180,10 @@ class MockGuardianServer {
           };
           if (this.stepDelayMs > 0) setTimeout(respond, this.stepDelayMs);
           else respond();
+          continue;
+        }
+        if (req.type === 'fetch_kev') {
+          socket.write(`${JSON.stringify({ ack: 'fetch_kev', offset: req.offset, next_offset: req.offset + this.kev.length, eof: true, bytes: this.kev.length, data: this.kev.toString('base64') })}\n`);
           continue;
         }
         if (['reset', 'chaos', 'inject', 'trace_start', 'trace_stop'].includes(req.type)) {
@@ -228,6 +245,34 @@ async function response(pathname, options = {}) {
   return { res, text, body };
 }
 
+function httpRequest(port, method, requestPath, headers = {}, body = null) {
+  return new Promise((resolve, reject) => {
+    let result = null;
+    const req = http.request({ host: '127.0.0.1', port, path: requestPath, method, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        result = { status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') };
+        resolve(result);
+      });
+    });
+    req.on('error', (err) => result ? resolve(result) : reject(err));
+    if (body !== null) req.write(body);
+    req.end();
+  });
+}
+
+function rawHttpRequest(port, requestText) {
+  return new Promise((resolve, reject) => {
+    let output = '';
+    const socket = net.createConnection({ host: '127.0.0.1', port });
+    socket.on('connect', () => socket.write(requestText));
+    socket.on('data', (chunk) => { output += chunk.toString('utf8'); });
+    socket.on('end', () => resolve(output));
+    socket.on('error', reject);
+  });
+}
+
 function chunkedUpload(port, pathname, bytes) {
   return new Promise((resolve, reject) => {
     let received = null;
@@ -258,6 +303,26 @@ function chunkedUpload(port, pathname, bytes) {
       setImmediate(writeNext);
     };
     writeNext();
+  });
+}
+
+function slowJsonBody(port) {
+  return new Promise((resolve, reject) => {
+    let result = null;
+    const req = http.request({
+      host: '127.0.0.1', port, path: '/api/target/connect', method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': 100, Connection: 'close' },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        result = { status: res.statusCode, connection: res.headers.connection, body: Buffer.concat(chunks).toString('utf8') };
+        resolve(result);
+      });
+    });
+    req.on('error', (err) => result ? resolve(result) : reject(err));
+    req.write('{');
+    setTimeout(() => req.destroy(), 2000).unref();
   });
 }
 
@@ -313,6 +378,44 @@ async function testHttp(bridge, connector, fixture) {
   assert.equal(result.res.status, 404);
   result = await response(`${base}/escape.js`);
   assert.equal(result.res.status, 403);
+
+  for (const [method, requestPath, headers, body] of [
+    ['GET', '/api/health', { Host: 'evil.example' }, null],
+    ['GET', '/api/evidence', { Host: 'evil.example' }, null],
+    ['HEAD', '/', { Host: 'evil.example' }, null],
+    ['POST', '/api/target/connect', { Host: 'evil.example', 'Content-Type': 'application/json' }, '{"mode":"offline"}'],
+  ]) {
+    const forbidden = await httpRequest(bridge.options.port, method, requestPath, headers, body);
+    assert.equal(forbidden.status, 403, `${method} ${requestPath} with foreign Host`);
+  }
+  for (const host of [`localhost:${bridge.options.port}`, '127.0.0.1:5173']) {
+    const allowedHost = await httpRequest(bridge.options.port, 'GET', '/api/health', { Host: host });
+    assert.equal(allowedHost.status, 200, `loopback/Vite Host ${host}`);
+  }
+  for (const contentType of ['application/x-www-form-urlencoded', 'multipart/form-data; boundary=x']) {
+    const wrongType = await httpRequest(bridge.options.port, 'POST', '/api/target/connect', { 'Content-Type': contentType }, 'mode=offline');
+    assert.equal(wrongType.status, 415);
+  }
+  const noTypeChunked = await httpRequest(
+    bridge.options.port, 'POST', '/api/target/connect', { 'Transfer-Encoding': 'chunked' }, '{"mode":"offline"}',
+  );
+  assert.equal(noTypeChunked.status, 415);
+  const emptyOrigin = await httpRequest(
+    bridge.options.port, 'POST', '/api/target/connect', { 'Content-Type': 'application/json', Origin: '' }, '{"mode":"offline"}',
+  );
+  assert.equal(emptyOrigin.status, 403);
+  const malformedUrl = await rawHttpRequest(
+    bridge.options.port,
+    `GET //[invalid HTTP/1.1\r\nHost: 127.0.0.1:${bridge.options.port}\r\nConnection: close\r\n\r\n`,
+  );
+  assert.match(malformedUrl, /^HTTP\/1\.1 400 /);
+  const booleanPort = await httpRequest(
+    bridge.options.port, 'POST', '/api/target/connect', { 'Content-Type': 'application/json' }, '{"mode":"tcp_guardian","port":true}',
+  );
+  assert.equal(booleanPort.status, 400);
+  const slow = await slowJsonBody(bridge.options.port);
+  assert.equal(slow.status, 408);
+  assert.equal(slow.connection, 'close');
 
   result = await response(`${base}/api/target/connect`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: '{',
@@ -431,23 +534,70 @@ async function testHttp(bridge, connector, fixture) {
     });
     assert.equal(result.res.status, 200);
     assert.equal(allowConnector.configs[0].host, '192.0.2.10');
+    result = await response(`http://127.0.0.1:${allowed.options.port}/api/target/connect`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'tcp_guardian', host: '0:0:0:0:0:ffff:169.254.169.254', port: 9100 }),
+    });
+    assert.equal(result.res.status, 400, 'Expanded IPv4-mapped IPv6 must be rejected even with remote targets enabled');
   } finally {
     await allowed.close();
   }
-  console.log('[PASS] Explicit allow-remote-targets opt-in');
+  console.log('[PASS] Explicit allow-remote-targets opt-in and expanded mapped-IPv6 rejection');
+
+  const offlineConnector = new QnxTargetConnector({ rootDir: ROOT, qnxPort: 9101 });
+  await offlineConnector.connectTarget({ mode: 'offline' });
+  let offlineProbes = 0;
+  offlineConnector.guardian.connect = async () => {
+    offlineProbes += 1;
+    throw new Error('Explicit offline must not probe Guardian');
+  };
+  const offlineBridge = createBridgeServer({ port: 0, connector: offlineConnector });
+  await offlineBridge.listen();
+  try {
+    const offlineHealth = await response(`http://127.0.0.1:${offlineBridge.options.port}/api/health`);
+    assert.equal(offlineHealth.res.status, 200);
+    assert.equal(offlineHealth.body.mode, 'offline');
+    assert.equal(offlineProbes, 0);
+  } finally {
+    await offlineBridge.close();
+  }
+
+  const rootDir = path.dirname(fixture.capturesDir);
+  const rooted = createBridgeServer({ rootDir, connector: { shutdown() {} } });
+  assert.equal(rooted.capturesDir, path.join(rootDir, 'captures'));
+  assert.equal(rooted.distDir, path.join(rootDir, 'dist'));
+  await rooted.close();
+  const symlink = path.join(rootDir, 'bridge-link.mjs');
+  await fsp.symlink(path.join(ROOT, 'server', 'bridge.mjs'), symlink);
+  for (const args of [['--unknown'], ['--port', ''], ['--qnx-port', '   ']]) {
+    const cli = spawnSync(process.execPath, [symlink, ...args], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(cli.status, 2, `symlinked bridge ${args.join(' ')}: ${cli.stderr}`);
+  }
+  console.log('[PASS] rootDir directory defaults and real symlinked CLI usage exit=2');
 }
 
 async function testWebSocketOrigins(bridge) {
   const url = `ws://127.0.0.1:${bridge.options.port}/ws`;
-  for (const origin of ['https://evil.example', 'null', 'http://127.0.0.1:1', 'file://localhost/tmp']) {
+  for (const origin of ['https://evil.example', 'null', '', 'http://127.0.0.1:1', 'file://localhost/tmp']) {
     await expectWsOriginRejected(url, origin);
   }
+  await expectWsHandshakeRejected(url, { Host: 'evil.example' }, 'Foreign WebSocket Host');
   for (const origin of [`http://127.0.0.1:${bridge.options.port}`, 'http://localhost:5173', 'http://[::1]:5173']) {
     const client = await WsHarness.open(url, origin);
     await client.close();
   }
+  const viteProxy = await WsHarness.open(url, undefined, { Host: '127.0.0.1:5173' });
+  await viteProxy.close();
+  const oversize = new WebSocket(url);
+  await new Promise((resolve, reject) => {
+    oversize.once('open', resolve);
+    oversize.once('error', reject);
+  });
+  const oversizedClose = new Promise((resolve) => oversize.once('close', (code) => resolve(code)));
+  oversize.send(Buffer.alloc(64 * 1024 + 1));
+  assert.equal(await oversizedClose, 1009);
   assert.equal(bridge.wss.options.maxPayload, 64 * 1024);
-  console.log('[PASS] WebSocket CSWSH Origin 403 matrix + same-origin/Vite acceptance + 64 KiB maxPayload');
+  console.log('[PASS] WebSocket Host/Origin 403 matrix + Vite proxy acceptance + live 65 KiB close=1009');
 }
 
 async function testWebSockets(bridge, mock) {
@@ -547,7 +697,94 @@ async function testWebSockets(bridge, mock) {
   await fourth.next((m) => m.type === 'status' && m.phase === 'idle');
   await fourth.close();
   mock.stepDelayMs = 0;
-  console.log('[PASS] WS single-writer/schema/queue/heartbeat/frame+live_kev_batch backpressure/serialized-restart lifecycle');
+  bridge.connector.pullLiveKev = async () => ({
+    summary: { packetCount: 7n },
+    packets: [{ no: 1, rawBytes: new Uint8Array([0x90]) }],
+  });
+  const fifth = await WsHarness.open(url);
+  fifth.send({ type: 'start', scenario: 'baseline_cruise', mode: 'continuous', autoFault: false });
+  await fifth.next((m) => m.type === 'status' && m.phase === 'running');
+  fifth.send({ type: 'stream_kev', enabled: true });
+  const bigIntBatch = await fifth.next((m) => m.type === 'live_kev_batch');
+  assert.equal(bigIntBatch.summary.packetCount, '7');
+  fifth.send({ type: 'stop' });
+  await fifth.next((m) => m.type === 'status' && m.phase === 'idle');
+  await fifth.close();
+  console.log('[PASS] WS single-writer/schema/queue/heartbeat/backpressure/restart lifecycle + BigInt-safe live frames');
+}
+
+async function testCrossWebSocketConcurrency() {
+  const mock = new MockGuardianServer();
+  await mock.start();
+  const connector = new QnxTargetConnector({ rootDir: ROOT, qnxPort: mock.port });
+  connector.mode = 'qemu';
+  connector.explicitOffline = false;
+  const bridge = createBridgeServer({ port: 0, connector });
+  const clients = [];
+  const open = async () => {
+    const client = await WsHarness.open(`ws://127.0.0.1:${bridge.options.port}/ws`);
+    clients.push(client);
+    return client;
+  };
+  try {
+    await bridge.listen();
+    const first = await open();
+    const second = await open();
+    first.send({ type: 'start', scenario: 'baseline_cruise', mode: 'continuous', autoFault: false });
+    await first.next((m) => m.type === 'status' && m.phase === 'running');
+    await first.next((m) => m.type === 'frame');
+    first.send({ type: 'stream_kev', enabled: true });
+    await waitFor(() => mock.requests.some((r) => r.type === 'trace_start'));
+    await delay(20);
+    first.send({ type: 'stop' });
+    await delay(20);
+    second.send({ type: 'start', scenario: 'baseline_cruise', mode: 'continuous', autoFault: false });
+    await second.next((m) => m.type === 'status' && m.phase === 'running', 6000);
+    await waitFor(() => mock.requests.filter((r) => r.type === 'reset').length >= 2, 6000);
+    const traceStart = mock.requests.findIndex((r) => r.type === 'trace_start');
+    const traceStop = mock.requests.findIndex((r, index) => index > traceStart && r.type === 'trace_stop');
+    const fetchKev = mock.requests.findIndex((r, index) => index > traceStart && r.type === 'fetch_kev');
+    const resets = mock.requests.map((r, index) => r.type === 'reset' ? index : -1).filter((index) => index >= 0);
+    assert.ok(traceStart >= 0 && traceStart < traceStop && traceStop < fetchKev && fetchKev < resets[1], 'First pullLiveKev must drain before second client reset');
+    await first.next((m) => m.type === 'status' && m.phase === 'idle');
+    await first.close();
+    second.send({ type: 'stop' });
+    await second.next((m) => m.type === 'status' && m.phase === 'idle');
+    await second.close();
+
+    const restarting = await open();
+    const competing = await open();
+    restarting.send({ type: 'start', scenario: 'baseline_cruise', mode: 'continuous', autoFault: false });
+    await restarting.next((m) => m.type === 'status' && m.phase === 'running');
+    await restarting.next((m) => m.type === 'frame');
+    mock.stepDelayMs = 25;
+    mock.maxInFlight = 0;
+    const resetsBefore = mock.requests.filter((r) => r.type === 'reset').length;
+    restarting.send({ type: 'stop' });
+    restarting.send({ type: 'start', scenario: 'baseline_cruise', mode: 'continuous', autoFault: false });
+    competing.send({ type: 'start', scenario: 'baseline_cruise', mode: 'continuous', autoFault: false });
+    await waitFor(() => [restarting, competing].some((client) => client.queue.some((m) => m.type === 'status' && m.phase === 'running')), 6000);
+    await waitFor(() => mock.requests.filter((r) => r.type === 'reset').length >= resetsBefore + 1, 6000);
+    await delay(150);
+    const runningClients = [restarting, competing].filter((client) => client.queue.some((m) => m.type === 'status' && m.phase === 'running'));
+    assert.equal(runningClients.length, 1, 'Exactly one WebSocket may win the stop/restart race');
+    assert.equal(mock.requests.filter((r) => r.type === 'reset').length, resetsBefore + 1, 'Only the winning session may reset Guardian');
+    assert.equal(mock.maxInFlight, 1, 'Guardian step RPCs must never overlap');
+    const winner = runningClients[0];
+    const loser = winner === restarting ? competing : restarting;
+    await loser.next((m) => m.type === 'error' && /Another WebSocket client/.test(m.message));
+    winner.queue = winner.queue.filter((m) => !(m.type === 'status' && m.phase === 'idle'));
+    winner.send({ type: 'stop' });
+    await winner.next((m) => m.type === 'status' && m.phase === 'idle');
+    for (const client of [restarting, competing]) await client.close();
+    console.log('[PASS] Cross-WS pullLiveKev drain precedes reset; stop+restart/start race has one owner and zero RPC overlap');
+  } finally {
+    for (const client of clients) {
+      if (client.socket.readyState !== WebSocket.CLOSED) client.socket.terminate();
+    }
+    await bridge.close();
+    await mock.close();
+  }
 }
 
 function connectorWithKevChunks(chunks, nextOffsetOverride = null) {
@@ -597,7 +834,24 @@ async function testPullLiveKevBounds() {
   const hostile = connectorWithKevChunks([Buffer.alloc(25 * 1024 * 1024 + 1, 0x41)], 1);
   await assert.rejects(hostile.connector.pullLiveKev(0.01), /25 MiB/);
   assert.equal(hostile.fetchCount(), 1, 'Oversized hostile chunk must stop on the first loop iteration');
-  console.log('[PASS] pullLiveKev per-chunk padded base64 + exact-multiple EOF + first-iteration 25 MiB hostile cap');
+
+  for (const failureType of ['trace_start', 'trace_stop', 'fetch_kev']) {
+    const connector = new QnxTargetConnector({ rootDir: ROOT, qnxPort: 9101 });
+    connector.mode = 'qemu';
+    connector.explicitOffline = false;
+    connector.guardian = {
+      isConnected: true,
+      async request(payload, predicate) {
+        const reply = payload.type === failureType ? { error: `hostile_${failureType}` } : { ack: payload.type };
+        assert.ok(predicate(reply), `${failureType} predicate must accept Guardian errors`);
+        return reply;
+      },
+    };
+    const startedAt = Date.now();
+    await assert.rejects(connector.pullLiveKev(0.01), new RegExp(`hostile_${failureType}`));
+    assert.ok(Date.now() - startedAt < 2000, `${failureType} error must not wait for the 6-8s request timeout`);
+  }
+  console.log('[PASS] pullLiveKev base64/EOF/25 MiB bounds + immediate trace_start/trace_stop/fetch_kev error propagation');
 }
 
 async function testFragmentedGuardianAndMidConnectClose() {
@@ -691,6 +945,15 @@ async function testQconn(bridge) {
     const result = await response(`http://127.0.0.1:${bridge.options.port}/api/target/qconn-snapshot?host=127.0.0.1&port=${port}`);
     assert.equal(result.res.status, 200);
     assert.equal(result.body.ok, true);
+    const transitioning = new QnxTargetConnector({ rootDir: ROOT, qnxPort: 9101 });
+    await transitioning.connectTarget({ mode: 'tcp_guardian', host: '127.0.0.1', port: bridge.connector.port });
+    const previousGuardian = transitioning.guardian;
+    assert.equal(previousGuardian.isConnected, true);
+    await transitioning.connectTarget({ mode: 'qconn', host: '127.0.0.1', port });
+    assert.equal(previousGuardian.isConnected, false, 'tcp_guardian -> qconn must close the old Guardian socket');
+    assert.equal(transitioning.mode, 'qconn');
+    assert.equal(await transitioning.canReachGuardian(), false, 'qconn health must not reconnect the stale Guardian');
+    transitioning.shutdown();
   } finally {
     await closeNet(validServer);
   }
@@ -702,7 +965,8 @@ async function testQconn(bridge) {
     await closeNet(invalidServer);
   }
   assert.throws(() => new QconnClient('127.0.0.1', 0), /Invalid port/);
-  console.log('[PASS] qconn banner validation/loopback snapshot/final EOF process token');
+  assert.throws(() => new QconnClient('127.0.0.1', true), /Invalid port/);
+  console.log('[PASS] qconn banner/loopback/EOF + strict port types + tcp_guardian -> qconn cleanup');
 }
 
 async function testFragmentedQconn() {
@@ -758,6 +1022,144 @@ async function testFragmentedQconn() {
   console.log('[PASS] qconn byte-at-a-time IAC WILL/DO + SB/SE + trailing-space banner + line-anchored OK');
 }
 
+async function testQconnRawFlood() {
+  const sockets = new Set();
+  const floods = new Map();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.on('close', () => {
+      clearInterval(floods.get(socket));
+      floods.delete(socket);
+      sockets.delete(socket);
+    });
+    socket.write('QCONN 1.0\r\n');
+    socket.on('data', (chunk) => {
+      if (!chunk.toString('utf8').includes('Info') || floods.has(socket)) return;
+      const chunkOut = Buffer.alloc(16 * 1024, 0x41);
+      chunkOut[0] = 0xff;
+      chunkOut[1] = 0xfa;
+      socket.write(chunkOut);
+      floods.set(socket, setInterval(() => {
+        if (!socket.destroyed) socket.write(chunkOut);
+      }, 1));
+    });
+  });
+  const port = await listen(server);
+  try {
+    const startedAt = Date.now();
+    await assert.rejects(new QconnClient('127.0.0.1', port).inspectTarget(5000), /64 KiB/);
+    assert.ok(Date.now() - startedAt < 1000, 'Raw IAC SB flood must abort immediately, not at the overall timeout');
+    await waitFor(() => sockets.size === 0);
+  } finally {
+    for (const timer of floods.values()) clearInterval(timer);
+    for (const socket of sockets) socket.destroy();
+    await closeNet(server);
+  }
+  console.log('[PASS] qconn unterminated IAC SB raw-byte flood aborts and closes the socket immediately');
+}
+
+async function testQemuLifecycle() {
+  const fixture = await fsp.mkdtemp(path.join(RUN_ROOT, 'qemu-lifecycle-'));
+  let wrapper;
+  let wrapperExit;
+  let fakePid = null;
+  let replacementConnector;
+  let bootGuardian;
+  const bootSockets = new Set();
+  try {
+    const imageOut = path.join(fixture, '.run', 'image', 'output');
+    const scriptsDir = path.join(fixture, 'scripts');
+    await fsp.mkdir(imageOut, { recursive: true });
+    await fsp.mkdir(scriptsDir, { recursive: true });
+    for (const name of ['ifs.bin', 'disk-qemu', 'disk-qemu.vmdk']) await fsp.writeFile(path.join(imageOut, name), name);
+    const scriptCopy = path.join(scriptsDir, 'qemu-live.py');
+    await fsp.copyFile(path.join(ROOT, 'scripts', 'qemu-live.py'), scriptCopy);
+    const pidFile = path.join(fixture, 'fake-qemu.pid');
+    const fakeQemu = path.join(fixture, 'fake-qemu.py');
+    await fsp.writeFile(fakeQemu, `#!/usr/bin/python3\nimport os\nimport time\nwith open(${JSON.stringify(pidFile)}, "w") as f:\n    f.write(str(os.getpid()))\nprint("FAKE_QEMU_READY", flush=True)\nwhile True:\n    time.sleep(60)\n`);
+    await fsp.chmod(fakeQemu, 0o755);
+    let wrapperStderr = '';
+    wrapper = spawn('/usr/bin/python3', [scriptCopy], {
+      cwd: fixture,
+      env: { ...process.env, AEGIS_QEMU_BIN: fakeQemu, FAKE_QEMU_PID_FILE: pidFile },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    wrapper.stderr.on('data', (chunk) => { wrapperStderr += chunk.toString('utf8'); });
+    wrapperExit = new Promise((resolve, reject) => {
+      wrapper.once('error', reject);
+      wrapper.once('exit', (code, signal) => resolve({ code, signal }));
+    });
+    await waitFor(() => {
+      if (!fs.existsSync(pidFile)) return false;
+      const logPath = path.join(fixture, '.run', 'live-qemu.console');
+      return fs.existsSync(logPath) && fs.readFileSync(logPath, 'utf8').includes('FAKE_QEMU_READY');
+    });
+    fakePid = Number(await fsp.readFile(pidFile, 'utf8'));
+    const startedAt = Date.now();
+    wrapper.kill('SIGTERM');
+    const exited = await wrapperExit;
+    const elapsed = Date.now() - startedAt;
+    assert.deepEqual(exited, { code: 0, signal: null }, wrapperStderr);
+    assert.ok(elapsed < 200, `SIGTERM cleanup took ${elapsed} ms`);
+    assert.throws(() => process.kill(fakePid, 0), (err) => err?.code === 'ESRCH');
+    const runEntries = await fsp.readdir(path.join(fixture, '.run'));
+    assert.equal(runEntries.filter((name) => name.startsWith('live-boot-')).length, 0);
+    fakePid = null;
+    console.log(`[PASS] qemu-live.py SIGTERM interrupted wait_for, reaped fake child, removed boot dir in ${elapsed} ms`);
+
+    const bootRoot = path.join(fixture, 'replacement');
+    await fsp.mkdir(path.join(bootRoot, 'scripts'), { recursive: true });
+    const readyFile = path.join(fixture, 'guardian.ready');
+    await fsp.writeFile(
+      path.join(bootRoot, 'scripts', 'qemu-live.py'),
+      `#!/usr/bin/python3\nimport os\nimport time\nwhile not os.path.exists(${JSON.stringify(readyFile)}):\n    time.sleep(0.01)\nprint("AEGIS_QEMU_LIVE port=9101", flush=True)\nwhile True:\n    time.sleep(60)\n`,
+    );
+    bootGuardian = net.createServer((socket) => {
+      bootSockets.add(socket);
+      socket.on('error', () => {});
+      socket.on('close', () => bootSockets.delete(socket));
+    });
+    const guardianPort = await listen(bootGuardian);
+    await closeNet(bootGuardian);
+    replacementConnector = new QnxTargetConnector({ rootDir: bootRoot, qnxPort: guardianPort });
+    const firstBoot = replacementConnector.ensureQemuBooted();
+    await waitFor(() => replacementConnector.child !== null);
+    await listen(bootGuardian, guardianPort);
+    await fsp.writeFile(readyFile, 'ready');
+    await firstBoot;
+    const firstChild = replacementConnector.child;
+    assert.ok(firstChild?.pid);
+    for (const socket of bootSockets) socket.destroy();
+    await closeNet(bootGuardian);
+    bootGuardian = null;
+    await waitFor(() => !replacementConnector.guardian.isConnected);
+    const secondBoot = replacementConnector.ensureQemuBooted();
+    await waitFor(() => replacementConnector.child && replacementConnector.child !== firstChild);
+    const secondChild = replacementConnector.child;
+    await assert.rejects(secondBoot, /did not connect/);
+    await waitFor(() => firstChild.exitCode !== null || firstChild.signalCode !== null);
+    assert.notEqual(firstChild, secondChild);
+    assert.ok(firstChild.signalCode === 'SIGTERM' || firstChild.signalCode === 'SIGKILL');
+    assert.notEqual(replacementConnector.child, firstChild, 'Stale child exit must not clear its replacement');
+    console.log('[PASS] ensureQemuBooted terminates stale child before replacement and guards stale exit handlers');
+  } finally {
+    if (replacementConnector) replacementConnector.shutdown();
+    for (const socket of bootSockets) socket.destroy();
+    if (bootGuardian) await closeNet(bootGuardian);
+    if (wrapper && wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill('SIGKILL');
+    if (fakePid) {
+      try {
+        process.kill(-fakePid, 'SIGKILL');
+      } catch (err) {
+        if (err?.code !== 'ESRCH') throw err;
+      }
+    }
+    if (wrapperExit) await Promise.race([wrapperExit, delay(1000)]);
+    await fsp.rm(fixture, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await fsp.mkdir(RUN_ROOT, { recursive: true });
   const fixture = await fsp.mkdtemp(path.join(RUN_ROOT, 'backend-fixture-'));
@@ -783,16 +1185,19 @@ async function main() {
 
     await mock.start();
     const connector = makeConnector(mock.port);
-    bridge = createBridgeServer({ port: 0, serveDist: true, connector, capturesDir, distDir });
+    bridge = createBridgeServer({ port: 0, serveDist: true, connector, capturesDir, distDir, bodyTimeoutMs: 100 });
     await bridge.listen();
     await testHttp(bridge, connector, { capturesDir, distDir });
     await testQconn(bridge);
     await testWebSocketOrigins(bridge);
     await testWebSockets(bridge, mock);
+    await testCrossWebSocketConcurrency();
     await testFragmentedGuardianAndMidConnectClose();
     await testGuardianRecovery(mock);
     await testFragmentedQconn();
+    await testQconnRawFlood();
     await testPullLiveKevBounds();
+    await testQemuLifecycle();
     console.log('ALL BACKEND HTTP/WS/CONNECTOR SECURITY TESTS PASSED!');
   } finally {
     if (bridge) await bridge.close();

@@ -61,6 +61,7 @@ def print_config():
 
 def validate_target(args):
     host = args.host.strip()
+    args.host = host
     if not host or len(host) > 253 or host.startswith("-") or any(ord(c) < 32 or ord(c) == 127 or c.isspace() for c in host):
         raise ValueError("Invalid target host")
     try:

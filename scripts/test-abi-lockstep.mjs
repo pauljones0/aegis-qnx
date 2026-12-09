@@ -67,13 +67,13 @@ function detailedSharedLayouts(rawById = null) {
 
 function sharedLayouts() {
   const detailed = detailedSharedLayouts();
-  return Object.fromEntries(Object.entries(detailed).map(([id, fields]) => [id, fields.map((f) => ({ name: f.name, offset: f.offset, length: f.length }))]));
+  return Object.fromEntries(Object.entries(detailed).map(([id, fields]) => [id, fields.map((f) => ({ name: f.name, cType: f.cType, offset: f.offset, length: f.length }))]));
 }
 
 function luaLayouts() {
-  const fieldNames = {};
-  for (const match of LUA.matchAll(/local\s+(f_c_\w+)\s*=\s*ProtoField\.\w+\s*\(\s*"[^"]+"\s*,\s*"([^"]+)"/g)) {
-    fieldNames[match[1]] = match[2];
+  const fields = {};
+  for (const match of LUA.matchAll(/local\s+(f_c_\w+)\s*=\s*ProtoField\.(\w+)\s*\(\s*"[^"]+"\s*,\s*"([^"]+)"/g)) {
+    fields[match[1]] = { kind: match[2], name: match[3] };
   }
   const layouts = {};
   let currentId = null;
@@ -82,9 +82,9 @@ function luaLayouts() {
     if (structMatch) currentId = Number(structMatch[1]);
     const fieldMatch = line.match(/add_pay\(ptree,\s*(f_c_\w+),\s*pay,\s*(\d+),\s*(\d+)\)/);
     if (!fieldMatch || currentId === null) continue;
-    const name = fieldNames[fieldMatch[1]];
-    assert.ok(name, `Unknown Lua ProtoField ${fieldMatch[1]}`);
-    (layouts[currentId] ??= []).push({ name, offset: Number(fieldMatch[2]), length: Number(fieldMatch[3]) });
+    const field = fields[fieldMatch[1]];
+    assert.ok(field, `Unknown Lua ProtoField ${fieldMatch[1]}`);
+    (layouts[currentId] ??= []).push({ ...field, offset: Number(fieldMatch[2]), length: Number(fieldMatch[3]) });
   }
   return layouts;
 }
@@ -104,9 +104,16 @@ function compareLayouts() {
     );
     const cType = id === 6 ? 'struct _pulse' : id === 7 ? 'traceevent_t' : C_TYPES[id];
     assert.equal(jsFields.length, Object.keys(c[cType]).length, `C/shared struct ${id} field count mismatch`);
-    for (const f of jsFields) {
+    for (let index = 0; index < jsFields.length; index += 1) {
+      const f = jsFields[index];
       assert.ok(Object.hasOwn(c[cType], f.name), `C ${cType} missing ${f.name}`);
       assert.equal(c[cType][f.name], f.offset, `C/shared ${cType}.${f.name} offset`);
+      const expectedKind = {
+        int8_t: 'int8', uint8_t: 'uint8', 'uint8_t[3]': 'bytes', uint16_t: 'uint16', int32_t: 'int32',
+        pid_t: 'int32', uint32_t: 'uint32', uint64_t: 'uint64', shm_handle_t: 'uint64', double: 'double',
+        string: 'string', bytes: 'bytes',
+      }[f.cType];
+      assert.equal(luaFields[index].kind, expectedKind, `Lua/shared ${cType}.${f.name} signedness/type`);
     }
   }
   assert.ok(LUA.includes('aegis_qnx.corr_id'));
@@ -162,8 +169,8 @@ function makeGoldenStructs() {
         raw.set([0xa0, 0xb1, 0xc2], field.offset);
         values.push('a0b1c2');
       } else if (field.cType === 'int8_t') {
-        dv.setInt8(field.offset, -5);
-        values.push('-5');
+        dv.setInt8(field.offset, -32);
+        values.push('-32');
       } else if (field.cType === 'uint16_t') {
         dv.setUint16(field.offset, 0x1234, true);
         values.push('4660');
@@ -217,7 +224,11 @@ function testGoldenRoundtrips() {
     }
   }
   assert.equal(raws[7][0], 0x78);
-  console.log(`[PASS] Golden non-zero sentinels: 8/8 structs, ${fieldCount} exact fields, LE bytes, 0x12345678 hex, ${truncationCount} safe truncations`);
+  assert.equal(raws[6][4], 0xe0);
+  const pulse = decodePcapng(encodePcapng([{ abiLabel: ABI_LABELS[6], rawBytes: raws[6] }])).packets[0];
+  assert.equal(buildPcapngStructLayers(6, pulse.rawBytes, META).layers[0].fields.find((field) => field.name === 'code').value, '-32');
+  assert.equal(pulse.layers.find((layer) => layer.id === 'c11').fields.find((field) => field.name === 'code').value, '-32');
+  console.log(`[PASS] Golden non-zero sentinels: 8/8 structs, ${fieldCount} exact fields, LE bytes, 0x12345678 hex, signed pulse -32, ${truncationCount} safe truncations`);
   return raws;
 }
 
@@ -245,6 +256,8 @@ async function compileArchitectures() {
     + '_Static_assert(offsetof(struct _pulse, type) == 0, "pulse type");\n'
     + '_Static_assert(offsetof(struct _pulse, subtype) == 2, "pulse subtype");\n'
     + '_Static_assert(offsetof(struct _pulse, code) == 4, "pulse code");\n'
+    + '_Static_assert(((__typeof__(((struct _pulse *)0)->code))-1) < 0, "pulse code must be signed");\n'
+    + '_Static_assert(sizeof(((struct _pulse *)0)->code) == 1, "pulse code size");\n'
     + '_Static_assert(offsetof(struct _pulse, zero) == 5, "pulse zero");\n'
     + '_Static_assert(sizeof(((struct _pulse *)0)->zero) == 3, "pulse zero size");\n'
     + '_Static_assert(offsetof(struct _pulse, value) == 8, "pulse value");\n'
@@ -319,7 +332,7 @@ async function testLuaRuntime(raws) {
 local registered_proto = nil
 function Proto(name, desc) return { name = name, desc = desc, fields = {} } end
 ProtoField = {}
-for _, k in ipairs({"string", "bytes", "uint8", "uint16", "uint32", "int32", "uint64", "double"}) do
+for _, k in ipairs({"string", "bytes", "int8", "uint8", "uint16", "uint32", "int32", "uint64", "double"}) do
   ProtoField[k] = function(abbr, name, base_mode, vs) return { abbr = abbr, name = name, type = k } end
 end
 base = { DEC = 1, HEX = 2 }
@@ -338,6 +351,7 @@ local function make_tvb(bytes)
     setmetatable(obj, { __call = function(_, a, b)
       local sa = a or 0
       local sb = b or (#sub - sa)
+      assert(sa >= 0 and sb >= 0 and sa + sb <= #sub, "out-of-bounds sub-TVB slice")
       return wrap(slice_start + sa, sb)
     end })
     return obj
@@ -349,6 +363,11 @@ local function make_tree(items)
   function t:add(field, tvb_slice, label)
     local node = make_tree(items)
     if type(field) == "table" and field.abbr and field.abbr:match("^aegis_qnx%.c%.") then table.insert(items, field.name) end
+    if type(field) == "table" and field.abbr == "aegis_qnx.c.pulse_code" then
+      assert(field.type == "int8")
+      local raw = tvb_slice:le_uint()
+      pulse_code_decoded = raw >= 128 and raw - 256 or raw
+    end
     function node:set_text(txt) return self end
     return node
   end
@@ -371,6 +390,11 @@ for idx, h in ipairs(inputs) do
   assert(consumed == #bin)
   print(string.format("LUA_FIELDS %d %s", ids[idx], table.concat(seen, ",")))
 end
+assert(pulse_code_decoded == -32, "Lua pulse code must decode as -32")
+local root_tvb = make_tvb("abc")
+local sub_tvb = root_tvb(1, 2)
+assert(not pcall(function() return sub_tvb(1, 2) end), "Sub-TVB overrun must raise")
+assert(not pcall(function() return sub_tvb(-1, 1) end), "Negative sub-TVB offset must raise")
 `;
   await fsp.writeFile(harnessPath, harness);
   try {

@@ -80,8 +80,11 @@ function parseCliArgs(argv) {
 
 function parseNonNegIntFlag(val, name, fallback) {
   if (val === undefined) return fallback;
+  if (typeof val !== 'string' || !/^\d+$/.test(val.trim())) {
+    throw new CliUsageError(`Invalid --${name} value '${val}': expected a non-negative integer.`);
+  }
   const n = Number(val);
-  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
+  if (!Number.isSafeInteger(n)) {
     throw new CliUsageError(`Invalid --${name} value '${val}': expected a non-negative integer.`);
   }
   return n;
@@ -100,7 +103,8 @@ function loadTracePackets(filePath, maxEvents = 500000) {
   const ext = stdin ? '' : path.extname(filePath).toLowerCase();
   const sourceFile = stdin ? 'stdin' : sourceLabel(filePath);
   const head = buf.subarray(0, 64 * 1024).toString('latin1');
-  if (head.includes('TRACE_HEADER_BEGIN::') || ext === '.kev') {
+  const hasPcapngMagic = buf.length >= 4 && buf.readUInt32LE(0) === 0x0a0d0d0a;
+  if (!hasPcapngMagic && (head.includes('TRACE_HEADER_BEGIN::') || ext === '.kev')) {
     const parsed = parseKev(buf, { sourceFile, maxEvents });
     return { kind: 'kev', header: parsed.header, packets: parsed.packets, summary: parsed.summary };
   }
@@ -239,7 +243,7 @@ async function cmdConvert(positionals, flags) {
 
 async function cmdAttach(positionals, flags) {
   if (positionals.length > 1) throw new CliUsageError('Usage: qnxshark attach [host[:port]] [options]');
-  const targetArg = positionals[0] || '127.0.0.1:9101';
+  const targetArg = positionals[0] ?? '127.0.0.1:9101';
   let hostPart = targetArg;
   let portPart;
   const ipv6Match = targetArg.match(/^\[([^\]]+)\](?::(\d+))?$/);
@@ -253,13 +257,13 @@ async function cmdAttach(positionals, flags) {
       portPart = targetArg.slice(colonIdx + 1);
     }
   }
-  const host = hostPart || '127.0.0.1';
-  if (host.startsWith('-') || host.length > 253 || /[\s\x00-\x1f\x7f]/.test(host) || (net.isIP(host) === 0 && !/^[A-Za-z0-9.-]+$/.test(host))) {
+  const host = hostPart;
+  if (!host || host.startsWith('-') || host.length > 253 || /[\s\x00-\x1f\x7f]/.test(host) || (net.isIP(host) === 0 && !/^[A-Za-z0-9.-]+$/.test(host))) {
     throw new CliUsageError('Invalid target host');
   }
   const mode = flags.mode || 'tcp_guardian';
   if (!['tcp_guardian', 'qconn', 'ssh', 'ssh_tracelogger'].includes(mode)) throw new CliUsageError(`Invalid mode '${mode}'`);
-  const user = flags.user || 'root';
+  const user = flags.user ?? 'root';
   if (!/^[A-Za-z0-9._-]+$/.test(user) || user.startsWith('-')) throw new CliUsageError('Invalid --user value');
   const defaultPort = mode === 'qconn' ? 8000 : mode === 'ssh' || mode === 'ssh_tracelogger' ? 22 : 9101;
   const port = Number(portPart ?? flags.port ?? defaultPort);

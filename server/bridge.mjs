@@ -21,7 +21,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 const CAPTURES_DIR = path.join(ROOT, 'captures');
-const DIST_DIR = path.join(ROOT, 'dist');
 const SPIKE_LOG_PATH = path.join(ROOT, 'SPIKE_LOG.md');
 const LUA_DISSECTOR_PATH = path.join(ROOT, 'tools', 'wireshark', 'qnx_ipc.lua');
 
@@ -80,6 +79,10 @@ const SCENARIO_META = {
 const VALID_SCENARIOS = new Set(Object.keys(SCENARIO_META));
 const UPLOAD_LIMIT_BYTES = 25 * 1024 * 1024;
 
+function cliUsageError(message) {
+  return Object.assign(new Error(message), { exitCode: 2 });
+}
+
 function parseArgs(argv) {
   const opts = {
     port: 4173,
@@ -92,9 +95,13 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--port' && i + 1 < argv.length) {
-      opts.port = Number(argv[++i]);
+      const value = argv[++i];
+      if (!/^\d+$/.test(value)) throw cliUsageError('Invalid --port value: expected an integer in 0..65535');
+      opts.port = Number(value);
     } else if (arg === '--qnx-port' && i + 1 < argv.length) {
-      opts.qnxPort = Number(argv[++i]);
+      const value = argv[++i];
+      if (!/^\d+$/.test(value)) throw cliUsageError('Invalid --qnx-port value: expected an integer in 1..65535');
+      opts.qnxPort = Number(value);
     } else if (arg === '--serve-dist') {
       opts.serveDist = true;
     } else if (arg === '--boot-qemu') {
@@ -104,14 +111,14 @@ function parseArgs(argv) {
     } else if (arg === '--host' && i + 1 < argv.length) {
       opts.host = argv[++i];
     } else {
-      throw new Error(`Unknown or incomplete argument: ${arg}`);
+      throw cliUsageError(`Unknown or incomplete argument: ${arg}`);
     }
   }
   if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) {
-    throw new Error('Invalid --port value: expected an integer in 0..65535');
+    throw cliUsageError('Invalid --port value: expected an integer in 0..65535');
   }
   if (!Number.isInteger(opts.qnxPort) || opts.qnxPort < 1 || opts.qnxPort > 65535) {
-    throw new Error('Invalid --qnx-port value: expected an integer in 1..65535');
+    throw cliUsageError('Invalid --qnx-port value: expected an integer in 1..65535');
   }
   return opts;
 }
@@ -425,10 +432,30 @@ function isLoopbackHostname(hostname) {
   return normalized === 'localhost' || normalized === '::1' || (net.isIP(normalized) === 4 && normalized.startsWith('127.'));
 }
 
-function isAllowedOrigin(req, opts) {
+function isAllowedHost(req, opts, boundPort) {
+  const host = req.headers.host;
+  if (typeof host !== 'string' || !host) return false;
+  let url;
+  try {
+    url = new URL(`http://${host}`);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' || !url.hostname || url.username || url.password || url.pathname !== '/' || url.search || url.hash) return false;
+  const hostPort = url.port || '80';
+  const boundPortText = String(boundPort);
+  const boundLoopback = isLoopbackHostname(opts.host);
+  if (boundLoopback) {
+    if (!isLoopbackHostname(url.hostname) || (hostPort !== boundPortText && hostPort !== '5173')) return false;
+    return true;
+  }
+  return normalizedHostname(url.hostname) === normalizedHostname(opts.host) && hostPort === boundPortText;
+}
+
+function isAllowedOrigin(req, opts, boundPort) {
+  if (!('origin' in req.headers)) return true;
   const origin = req.headers.origin;
-  if (origin === undefined) return true;
-  if (typeof origin !== 'string' || origin === 'null') return false;
+  if (typeof origin !== 'string' || origin === '' || origin === 'null') return false;
   let url;
   try {
     url = new URL(origin);
@@ -436,20 +463,16 @@ function isAllowedOrigin(req, opts) {
     return false;
   }
   if (url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) return false;
-  if (['http://127.0.0.1:5173', 'http://localhost:5173', 'http://[::1]:5173'].includes(url.origin)) return true;
-
-  try {
-    const requestUrl = new URL(`http://${req.headers.host ?? ''}`);
-    if (url.host === requestUrl.host) return true;
-  } catch {
-    return false;
-  }
+  if (isLoopbackHostname(opts.host) && ['http://127.0.0.1:5173', 'http://localhost:5173', 'http://[::1]:5173'].includes(url.origin)) return true;
   const originPort = url.port || '80';
-  return isLoopbackHostname(url.hostname) && isLoopbackHostname(opts.host) && originPort === String(opts.port);
+  if (originPort !== String(boundPort)) return false;
+  return isLoopbackHostname(opts.host)
+    ? isLoopbackHostname(url.hostname)
+    : normalizedHostname(url.hostname) === normalizedHostname(opts.host);
 }
 
-function enforcePostGuards(req, pathname, opts) {
-  if (!isAllowedOrigin(req, opts)) throw httpError(403, 'Forbidden Origin');
+function enforcePostGuards(req, pathname, opts, boundPort) {
+  if (!isAllowedOrigin(req, opts, boundPort)) throw httpError(403, 'Forbidden Origin');
   if (pathname === '/api/trace/upload') return;
   const contentType = req.headers['content-type'];
   if (contentType !== undefined) {
@@ -463,7 +486,7 @@ function enforcePostGuards(req, pathname, opts) {
   if (!emptyBody) throw httpError(415, 'JSON Content-Type required');
 }
 
-async function readBodyBuffer(req, limitBytes = UPLOAD_LIMIT_BYTES) {
+async function readBodyBuffer(req, limitBytes = UPLOAD_LIMIT_BYTES, timeoutMs = 15000) {
   const lengthHeader = req.headers['content-length'];
   if (lengthHeader !== undefined) {
     const declared = Number(lengthHeader);
@@ -520,7 +543,7 @@ async function readBodyBuffer(req, limitBytes = UPLOAD_LIMIT_BYTES) {
       err.destroySocket = true;
       req.pause();
       fail(err);
-    }, 15000);
+    }, timeoutMs);
     req.on('data', onData);
     req.once('end', onEnd);
     req.once('error', onError);
@@ -528,8 +551,8 @@ async function readBodyBuffer(req, limitBytes = UPLOAD_LIMIT_BYTES) {
   });
 }
 
-async function readJsonBody(req) {
-  const buf = await readBodyBuffer(req, 1024 * 1024);
+async function readJsonBody(req, timeoutMs = 15000) {
+  const buf = await readBodyBuffer(req, 1024 * 1024, timeoutMs);
   if (buf.length === 0) return {};
   let parsed;
   try {
@@ -542,9 +565,13 @@ async function readJsonBody(req) {
   return parsed;
 }
 
+function serializeJson(payload) {
+  return JSON.stringify(payload, (_key, value) => typeof value === 'bigint' ? value.toString() : value);
+}
+
 function sendJson(res, status, payload, extraHeaders = {}) {
   applySecurityHeaders(res);
-  const body = JSON.stringify(payload, (_key, value) => typeof value === 'bigint' ? value.toString() : value);
+  const body = serializeJson(payload);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -625,12 +652,23 @@ function validateTargetAddress(hostValue, portValue, allowRemoteTargets) {
   if (!host || host.length > 253 || /[\s\x00-\x1f\x7f]/.test(host) || host.startsWith('-')) {
     throw httpError(400, 'Invalid target host');
   }
-  const ipVersion = net.isIP(host);
-  if (ipVersion === 6 && host.toLowerCase().startsWith('::ffff:')) {
-    throw httpError(400, 'IPv4-mapped IPv6 target addresses are not accepted');
+  let ipVersion = net.isIP(host);
+  if (ipVersion === 6) {
+    try {
+      host = normalizedHostname(new URL(`http://[${host}]`).hostname);
+    } catch {
+      throw httpError(400, 'Invalid target host');
+    }
+    ipVersion = net.isIP(host);
+    if (host.toLowerCase().startsWith('::ffff:')) {
+      throw httpError(400, 'IPv4-mapped IPv6 target addresses are not accepted');
+    }
   }
   if (ipVersion === 0 && !/^[A-Za-z0-9.-]+$/.test(host)) throw httpError(400, 'Invalid target host');
-  const port = typeof portValue === 'number' ? portValue : Number(portValue);
+  let port;
+  if (typeof portValue === 'number') port = portValue;
+  else if (typeof portValue === 'string' && /^\d+$/.test(portValue)) port = Number(portValue);
+  else throw httpError(400, 'Port must be an integer in 1..65535');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw httpError(400, 'Port must be an integer in 1..65535');
   const lower = host.toLowerCase();
   const loopback = lower === 'localhost' || (ipVersion === 4 && host.startsWith('127.')) || (ipVersion === 6 && host === '::1');
@@ -746,14 +784,16 @@ export function createBridgeServer(options = {}) {
     bootQemu: false,
     host: '127.0.0.1',
     allowRemoteTargets: process.env.AEGIS_ALLOW_REMOTE_TARGETS === '1',
+    bodyTimeoutMs: 15000,
     ...options,
   };
+  if (!Number.isFinite(opts.bodyTimeoutMs) || opts.bodyTimeoutMs <= 0) throw new Error('Invalid body timeout');
   if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) throw new Error('Invalid bridge port');
   if (!Number.isInteger(opts.qnxPort) || opts.qnxPort < 1 || opts.qnxPort > 65535) throw new Error('Invalid QNX port');
   if (typeof opts.host !== 'string' || !opts.host || /[\s\x00-\x1f\x7f]/.test(opts.host)) throw new Error('Invalid bridge host');
   const rootDir = path.resolve(options.rootDir ?? ROOT);
-  const capturesDir = path.resolve(options.capturesDir ?? CAPTURES_DIR);
-  const distDir = path.resolve(options.distDir ?? DIST_DIR);
+  const capturesDir = path.resolve(options.capturesDir ?? path.join(rootDir, 'captures'));
+  const distDir = path.resolve(options.distDir ?? path.join(rootDir, 'dist'));
   const spikeLogPath = path.join(rootDir, 'SPIKE_LOG.md');
   const luaDissectorPath = path.join(rootDir, 'tools', 'wireshark', 'qnx_ipc.lua');
   const connector = options.connector ?? new QnxTargetConnector({ rootDir, qnxPort: opts.qnxPort });
@@ -761,6 +801,8 @@ export function createBridgeServer(options = {}) {
   const server = http.createServer(async (req, res) => {
     applySecurityHeaders(res);
     try {
+      const boundPort = server.address()?.port ?? opts.port;
+      if (!isAllowedHost(req, opts, boundPort)) throw httpError(403, 'Forbidden Host');
       const declaredLength = Number(req.headers['content-length'] ?? 0);
       if (!Number.isSafeInteger(declaredLength) || declaredLength < 0) throw httpError(400, 'Invalid Content-Length');
       if (declaredLength > UPLOAD_LIMIT_BYTES) {
@@ -768,10 +810,15 @@ export function createBridgeServer(options = {}) {
         err.destroySocket = true;
         throw err;
       }
-      const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+      let reqUrl;
+      try {
+        reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+      } catch {
+        throw httpError(400, 'Bad request URL');
+      }
       const pathname = reqUrl.pathname;
       const method = req.method === 'HEAD' ? 'GET' : req.method;
-      if (method === 'POST' && pathname.startsWith('/api/')) enforcePostGuards(req, pathname, opts);
+      if (method === 'POST' && pathname.startsWith('/api/')) enforcePostGuards(req, pathname, opts, boundPort);
       if (method === 'GET' && pathname === '/api/health') {
         await connector.canReachGuardian();
         sendJson(res, 200, connector.status());
@@ -785,7 +832,7 @@ export function createBridgeServer(options = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/target/connect') {
-        const body = validateConnectBody(await readJsonBody(req), opts.allowRemoteTargets);
+        const body = validateConnectBody(await readJsonBody(req, opts.bodyTimeoutMs), opts.allowRemoteTargets);
         const status = await connector.connectTarget(body);
         sendJson(res, 200, status);
         return;
@@ -798,7 +845,7 @@ export function createBridgeServer(options = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/target/pull-kev') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, opts.bodyTimeoutMs);
         const seconds = Number(body.seconds ?? 2);
         if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 30) throw httpError(400, 'Invalid capture seconds');
         const parsed = await connector.pullLiveKev(seconds);
@@ -836,7 +883,7 @@ export function createBridgeServer(options = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/trace/upload') {
-        const raw = await readBodyBuffer(req);
+        const raw = await readBodyBuffer(req, UPLOAD_LIMIT_BYTES, opts.bodyTimeoutMs);
         const fname = sanitizeUploadFilename(reqUrl.searchParams.get('filename'));
         if (raw.length === 0) throw httpError(400, 'Empty trace upload');
         try {
@@ -1020,11 +1067,24 @@ export function createBridgeServer(options = {}) {
     path: '/ws',
     maxPayload: 64 * 1024,
     verifyClient: ({ req }, done) => {
-      if (isAllowedOrigin(req, opts)) done(true);
+      const boundPort = server.address()?.port ?? opts.port;
+      if (isAllowedHost(req, opts, boundPort) && isAllowedOrigin(req, opts, boundPort)) done(true);
       else done(false, 403, 'Forbidden');
     },
   });
+  let sharedRpcChain = Promise.resolve();
+  let sessionTransitionChain = Promise.resolve();
   let activeSession = null;
+  const gateRpc = (operation) => {
+    const pending = sharedRpcChain.then(operation, operation);
+    sharedRpcChain = pending.catch(() => {});
+    return pending;
+  };
+  const gateSessionTransition = (operation) => {
+    const pending = sessionTransitionChain.then(operation, operation);
+    sessionTransitionChain = pending.catch(() => {});
+    return pending;
+  };
 
   wss.on('connection', (ws) => {
     let activeRun = null;
@@ -1034,29 +1094,25 @@ export function createBridgeServer(options = {}) {
     const sendWs = (obj) => {
       if (ws.readyState !== ws.OPEN) return false;
       if ((obj.type === 'frame' || obj.type === 'live_kev_batch') && ws.bufferedAmount > 1024 * 1024) return false;
-      ws.send(JSON.stringify(obj), () => {});
+      ws.send(serializeJson(obj), () => {});
       return true;
     };
 
-    let rpcChain = Promise.resolve();
     let liveSessionChain = Promise.resolve();
     let sessionGeneration = 0;
-    const gateRpc = (operation) => {
-      const pending = rpcChain.then(operation, operation);
-      rpcChain = pending.catch(() => {});
-      return pending;
-    };
     const guardianRequest = (...args) => gateRpc(() => connector.guardian.request(...args));
     const gatedPullLiveKev = (...args) => gateRpc(() => connector.pullLiveKev(...args));
 
-    const stopActiveRun = () => {
+    const stopActiveRun = async () => {
       const token = activeRun;
       if (token) {
         token.cancelled = true;
         activeRun = null;
-        if (activeSession?.token === token) activeSession = null;
       }
-      return rpcChain;
+      const session = activeSession;
+      if (session && (session.token === token || session.token.cancelled)) {
+        await session.settledPromise;
+      }
     };
 
     const enqueueAction = (token, action) => {
@@ -1070,28 +1126,35 @@ export function createBridgeServer(options = {}) {
 
     const runLiveSession = async ({ scenario = 'chaos_storm', mode = 'continuous', autoFault = false, generation }) => {
       if (generation !== sessionGeneration) return;
-      if (activeSession && activeSession.ws !== ws && !activeSession.token.cancelled) {
-        sendWs({ type: 'error', message: 'Another WebSocket client owns the active QNX session' });
-        return;
-      }
-      await stopActiveRun();
-      if (generation !== sessionGeneration) return;
       const continuous = mode === 'continuous' || !autoFault;
-
-    const runToken = {
-      cancelled: false,
-      actionQueue: [],
-      paused: false,
-      kevStreaming: false,
-      lastKevPullAt: 0,
-      kevStreamInFlight: false,
-      manualDrive: null,
-      evasiveEnabled: false,
-    };
-      activeRun = runToken;
-      activeSession = { ws, token: runToken };
+      const runToken = {
+        cancelled: false,
+        actionQueue: [],
+        paused: false,
+        kevStreaming: false,
+        lastKevPullAt: 0,
+        kevStreamInFlight: false,
+        manualDrive: null,
+        evasiveEnabled: false,
+      };
+      let started = false;
+      let settleSession;
+      const settledPromise = new Promise((resolve) => { settleSession = resolve; });
 
       try {
+        await gateSessionTransition(async () => {
+          if (generation !== sessionGeneration || ws.readyState !== ws.OPEN) return;
+          if (activeSession && activeSession.ws !== ws && !activeSession.token.cancelled) {
+            sendWs({ type: 'error', message: 'Another WebSocket client owns the active QNX session' });
+            return;
+          }
+          await stopActiveRun();
+          if (generation !== sessionGeneration || runToken.cancelled || ws.readyState !== ws.OPEN) return;
+          activeRun = runToken;
+          activeSession = { ws, token: runToken, settledPromise };
+          started = true;
+        });
+        if (!started) return;
         if (!(await connector.canReachGuardian())) {
           sendWs({ type: 'status', phase: 'booting', message: 'Booting disposable QNX 8.0 QEMU guest...' });
           await connector.ensureQemuBooted();
@@ -1286,14 +1349,21 @@ export function createBridgeServer(options = {}) {
           sendWs({ type: 'error', message: err instanceof Error ? err.message : String(err) });
         }
       } finally {
-        if (activeRun === runToken) activeRun = null;
-        if (activeSession?.token === runToken) activeSession = null;
+        if (started) {
+          try {
+            await sharedRpcChain;
+          } finally {
+            if (activeRun === runToken) activeRun = null;
+            if (activeSession?.token === runToken) activeSession = null;
+            settleSession();
+          }
+        }
       }
     };
 
     const queueLiveSession = (args) => {
       const generation = ++sessionGeneration;
-      stopActiveRun();
+      void stopActiveRun();
       const start = () => generation === sessionGeneration ? runLiveSession({ ...args, generation }) : undefined;
       const pending = liveSessionChain.then(start, start);
       liveSessionChain = pending.catch(() => {});
@@ -1324,8 +1394,9 @@ export function createBridgeServer(options = {}) {
         }
         if (msg.type === 'stop' || msg.type === 'reset') {
           sessionGeneration += 1;
-          stopActiveRun();
-          sendWs({ type: 'status', phase: 'idle' });
+          void gateSessionTransition(stopActiveRun).then(() => {
+            sendWs({ type: 'status', phase: 'idle' });
+          });
           return;
         }
         if (!activeRun) throw new Error('No active QNX session on this WebSocket');
@@ -1383,7 +1454,7 @@ export function createBridgeServer(options = {}) {
 
     const handleSocketEnd = () => {
       sessionGeneration += 1;
-      stopActiveRun();
+      void gateSessionTransition(stopActiveRun);
     };
     ws.on('error', handleSocketEnd);
     ws.on('close', handleSocketEnd);
@@ -1465,9 +1536,17 @@ async function main() {
   process.on('SIGTERM', cleanup);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+let directEntry = false;
+if (process.argv[1]) {
+  try {
+    directEntry = import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+  } catch {
+    directEntry = false;
+  }
+}
+if (directEntry) {
   main().catch((err) => {
     console.error('[aegis-bridge] Fatal:', err);
-    process.exit(1);
+    process.exit(err?.exitCode === 2 ? 2 : 1);
   });
 }

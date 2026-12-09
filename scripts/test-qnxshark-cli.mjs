@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decodePcapng } from '../shared/pcapngCodec.mjs';
+import { decodePcapng, encodePcapng } from '../shared/pcapngCodec.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,7 +49,17 @@ async function main() {
   assert.match(version, /^qnxshark \d+\.\d+\.\d+/);
   assert.equal(spawnSync(nodeBin, [QNXSHARK, '--not-a-flag'], { encoding: 'utf8' }).status, 2);
   assert.equal(spawnSync(nodeBin, [QNXSHARK, 'attach', '--', '-oProxyCommand=bad'], { encoding: 'utf8' }).status, 2);
-  console.log('[PASS] qnxshark --version/-v, SSH option-smuggling rejection, usage exit=2');
+  for (const flag of ['--limit', '--max-events']) {
+    for (const value of ['', '   ', '1x', '+1']) {
+      assert.equal(spawnSync(nodeBin, [QNXSHARK, 'inspect', CHAOS_KEV, flag, value], { encoding: 'utf8' }).status, 2, `${flag}=${JSON.stringify(value)}`);
+    }
+  }
+  for (const args of [
+    ['attach', ':9101'], ['attach', '[bad][host]'], ['attach', ''], ['attach', '127.0.0.1', '--user', ''],
+  ]) {
+    assert.equal(spawnSync(nodeBin, [QNXSHARK, ...args], { encoding: 'utf8' }).status, 2, args.join(' '));
+  }
+  console.log('[PASS] qnxshark version, strict empty/numeric flags, attach host/user validation, usage exit=2');
 
   // 2. Inspect with display filter (--json)
   const inspRaw = execFileSync(
@@ -122,7 +132,12 @@ async function main() {
     assert.equal(inspPcap.totalPackets, decoded.packets.length);
     const limitedPcap = JSON.parse(execFileSync(nodeBin, [QNXSHARK, 'inspect', outPcap, '--max-events', '1', '--json'], { encoding: 'utf8' }));
     assert.equal(limitedPcap.totalPackets, 1, '--max-events must also bound PCAPNG decoding');
-    console.log(`[PASS] qnxshark convert (.kev -> .pcapng -> inspect): ${decoded.packets.length} packets`);
+    const markerPcap = path.join(tmpDir, 'marker.pcapng');
+    fs.writeFileSync(markerPcap, encodePcapng([], { app: 'TRACE_HEADER_BEGIN:: PCAPNG metadata' }));
+    const markerResult = spawnSync(nodeBin, [QNXSHARK, 'inspect', markerPcap, '--json'], { encoding: 'utf8' });
+    assert.equal(markerResult.status, 0, markerResult.stderr);
+    assert.equal(JSON.parse(markerResult.stdout).kind, 'pcapng', 'SHB magic must precede marker sniffing');
+    console.log(`[PASS] qnxshark convert (.kev -> .pcapng -> inspect): ${decoded.packets.length} packets; magic-first sniffing`);
 
     // 4. Diagnose --json verifies causal findings with #no citations
     const diagRaw = execFileSync(nodeBin, [QNXSHARK, 'diagnose', CHAOS_KEV, '--json'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
