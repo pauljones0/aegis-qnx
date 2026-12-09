@@ -1,14 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  Eye,
+  EyeOff,
   FlaskConical,
   Filter,
   KeyRound,
   Network,
+  RotateCcw,
   Search,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   analyzeQnxTrace,
@@ -30,6 +34,7 @@ interface AiForensicsViewProps {
   onApplyFilter: (expr: string) => void;
   onImportTraceFile?: (file: File) => Promise<string>;
   onOpenPolicySandbox?: () => void;
+  onReturnVerifiedCapture?: () => void;
 }
 
 function fmtUs(us: number): string {
@@ -70,18 +75,34 @@ export function AiForensicsView({
   onApplyFilter,
   onImportTraceFile,
   onOpenPolicySandbox,
+  onReturnVerifiedCapture,
 }: AiForensicsViewProps) {
   const [query, setQuery] = useState<{ text: string; traceEpoch: number }>();
   const [nlResult, setNlResult] = useState<CopilotAnswerResult | null>(null);
   const [busy, setBusy] = useState(false);
   const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
     reqSeqRef.current += 1;
     setBusy(false);
     setNlResult(null);
   }, [scenario, traceSourceLabel, traceEpoch]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showByokKey, setShowByokKey] = useState(false);
 
   const [byokOpen, setByokOpen] = useState(false);
   const [byokEndpoint, setByokEndpoint] = useState(() =>
@@ -113,41 +134,75 @@ export function AiForensicsView({
   const quickPrompts = report.isGenericTrace ? report.quickPrompts?.map((prompt) => prompt.label) ?? [] : SAMPLE_PROMPTS;
   const defaultQuestion = quickPrompts[0] ?? '';
   const question = query?.traceEpoch === traceEpoch ? query.text : defaultQuestion;
+  const deferredQuestion = useDeferredValue(question);
   const setQuestion = (text: string) => setQuery({ text, traceEpoch });
 
   const liveNl = useMemo(
-    () => compileNaturalLanguageToFilter(question, pktList, report),
-    [question, pktList, report],
+    () => compileNaturalLanguageToFilter(deferredQuestion, pktList, report),
+    [deferredQuestion, pktList, report],
   );
 
   const handleAsk = async (qOverride?: string) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     const seq = ++reqSeqRef.current;
     const activeQ = (qOverride ?? question).trim() || defaultQuestion;
     if (qOverride) setQuestion(activeQ);
     setBusy(true);
     try {
-      const res = await askByokCopilot({
-        endpoint: byokEndpoint,
-        apiKey: report.isGenericTrace && qOverride ? undefined : byokKey,
-        model: byokModel,
-        question: activeQ,
-        packets: pktList,
-        meta: { sourceLabel: traceSourceLabel, scenario },
+      const abortPromise = new Promise<never>((_, reject) => {
+        if (controller.signal.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        controller.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
       });
-      if (seq === reqSeqRef.current) {
+      const res = await Promise.race([
+        askByokCopilot({
+          endpoint: byokEndpoint,
+          apiKey: byokKey.trim() || undefined,
+          model: byokModel,
+          question: activeQ,
+          packets: pktList,
+          meta: { sourceLabel: traceSourceLabel, scenario },
+        }),
+        abortPromise,
+      ]);
+      if (seq === reqSeqRef.current && !controller.signal.aborted) {
         setNlResult(res);
+      }
+    } catch (err) {
+      if (seq === reqSeqRef.current && err instanceof DOMException && err.name === 'AbortError') {
+        const offline = compileNaturalLanguageToFilter(activeQ, pktList, report);
+        setNlResult({
+          provider: 'Deterministic Offline Engine',
+          answer: `Cancelled remote request. Translated display filter: ${offline.filter || '(all packets)'} (${offline.matchedCount} matches).`,
+          suggestedFilter: offline.filter,
+          filterExplanation: offline.explanation,
+          matchedCount: offline.matchedCount,
+          citedPackets: [],
+          report,
+          byokError: 'Request cancelled by user',
+        });
       }
     } finally {
       if (seq === reqSeqRef.current) {
+        abortRef.current = null;
         setBusy(false);
       }
     }
   };
 
-  const handleCopyPatch = (id: string, text: string) => {
-    void copyTextSafe(text);
+  const handleCopyPatch = async (id: string, text: string) => {
+    const ok = await copyTextSafe(text);
+    if (!ok) return;
     setCopiedId(id);
-    setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1500);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedId((cur) => (cur === id ? null : cur));
+    }, 1500);
   };
 
   return (
@@ -203,6 +258,17 @@ export function AiForensicsView({
               <button type="submit" className="ws-inject-btn" disabled={busy}>
                 <span>{busy ? 'Analyzing…' : 'Diagnose'}</span>
               </button>
+              {busy && (
+                <button
+                  type="button"
+                  className="pill-btn subtle"
+                  onClick={() => abortRef.current?.abort()}
+                  aria-label="Cancel forensics request"
+                >
+                  <X size={11} />
+                  <span>Cancel</span>
+                </button>
+              )}
             </form>
 
             <div className="copilot-nl-preview">
@@ -221,7 +287,7 @@ export function AiForensicsView({
           </div>
 
           {nlResult && (
-            <div className="copilot-answer-box">
+            <div className="copilot-answer-box" aria-live="polite">
               <div className="copilot-answer-head mono">
                 <span>Provider: {nlResult.provider}</span>
                 {nlResult.byokError && <span className="err-text">BYOK fallback ({nlResult.byokError})</span>}
@@ -255,11 +321,55 @@ export function AiForensicsView({
               <KeyRound size={11} style={{ verticalAlign: 'middle', marginRight: 5 }} />
               Optional BYOK LLM Endpoint (sessionStorage only · zero disk/server storage)
             </summary>
+            <div className="copilot-byok-presets">
+              <span className="mono muted-caption">Presets:</span>
+              <button
+                type="button"
+                className="pill-btn subtle"
+                onClick={() => {
+                  const ep = 'https://api.openai.com/v1/chat/completions';
+                  const m = 'gpt-4o-mini';
+                  setByokEndpoint(ep);
+                  setByokModel(m);
+                  writeSessionItem('aegis_byok_endpoint', ep);
+                  writeSessionItem('aegis_byok_model', m);
+                }}
+              >
+                OpenAI Cloud
+              </button>
+              <button
+                type="button"
+                className="pill-btn subtle"
+                onClick={() => {
+                  const ep = 'http://localhost:11434/v1/chat/completions';
+                  const m = 'llama3.2';
+                  setByokEndpoint(ep);
+                  setByokModel(m);
+                  writeSessionItem('aegis_byok_endpoint', ep);
+                  writeSessionItem('aegis_byok_model', m);
+                }}
+              >
+                Local Ollama
+              </button>
+              {byokKey && (
+                <button
+                  type="button"
+                  className="pill-btn subtle"
+                  onClick={() => {
+                    setByokKey('');
+                    writeSessionItem('aegis_byok_key', '');
+                  }}
+                >
+                  Clear Key
+                </button>
+              )}
+            </div>
             <div className="copilot-byok-grid">
               <label className="target-input-lbl mono">
                 Endpoint
                 <input
                   type="text"
+                  autoComplete="off"
                   value={byokEndpoint}
                   onChange={(e) => {
                     setByokEndpoint(e.target.value);
@@ -271,6 +381,7 @@ export function AiForensicsView({
                 Model
                 <input
                   type="text"
+                  autoComplete="off"
                   value={byokModel}
                   onChange={(e) => {
                     setByokModel(e.target.value);
@@ -278,18 +389,31 @@ export function AiForensicsView({
                   }}
                 />
               </label>
-              <label className="target-input-lbl mono">
-                API Key
-                <input
-                  type="password"
-                  placeholder="Optional Bearer token"
-                  value={byokKey}
-                  onChange={(e) => {
-                    setByokKey(e.target.value);
-                    writeSessionItem('aegis_byok_key', e.target.value);
-                  }}
-                />
-              </label>
+              <div className="target-input-lbl mono">
+                <label htmlFor="copilot-byok-key">API Key</label>
+                <div className="copilot-key-row">
+                  <input
+                    id="copilot-byok-key"
+                    type={showByokKey ? 'text' : 'password'}
+                    autoComplete="off"
+                    placeholder="Optional Bearer token"
+                    value={byokKey}
+                    onChange={(e) => {
+                      setByokKey(e.target.value);
+                      writeSessionItem('aegis_byok_key', e.target.value);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="pill-btn subtle icon-only"
+                    onClick={() => setShowByokKey((v) => !v)}
+                    aria-label={showByokKey ? 'Hide API key' : 'Show API key'}
+                    title={showByokKey ? 'Hide API key' : 'Show API key'}
+                  >
+                    {showByokKey ? <EyeOff size={12} /> : <Eye size={12} />}
+                  </button>
+                </div>
+              </div>
             </div>
           </details>
         </div>
@@ -335,9 +459,19 @@ export function AiForensicsView({
                 <span>Try generic .kev</span>
               </button>
             )}
-            {report.isGenericTrace && <span className="mono verified-badge">IMPORTED TRACE</span>}
+            {report.isGenericTrace && (
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <span className="mono verified-badge">IMPORTED TRACE</span>
+                {onReturnVerifiedCapture && (
+                  <button type="button" className="pill-btn subtle" onClick={onReturnVerifiedCapture}>
+                    <RotateCcw size={11} />
+                    <span>Return to Verified Capture</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
-          {genericMsg && !report.isGenericTrace && <p className="mono muted-caption" role="status">{genericMsg}</p>}
+          {genericMsg && <p className="mono muted-caption" role="status">{genericMsg}</p>}
           <div className="discovery-stats mono">
             <span><b>{discovery.processCount}</b> processes</span>
             <span><b>{discovery.edgeCount}</b> IPC channels</span>
@@ -347,8 +481,17 @@ export function AiForensicsView({
           <div className="discovery-grid">
             <div className="discovery-block">
               <div className="discovery-sub mono">Top IPC hot edges</div>
-              {discovery.hotEdges.slice(0, 5).map((e) => (
-                <div key={`${e.src}-${e.dst}`} className="discovery-edge" title={`${e.src} -> ${e.dst}: ${JSON.stringify(e.kinds)}`}>
+              {discovery.hotEdges.slice(0, 5).map((e) => {
+                const escSrc = e.src.replace(/\s*\(.*?\)/g, '').trim().replace(/"/g, '\\"');
+                const escDst = e.dst.replace(/\s*\(.*?\)/g, '').trim().replace(/"/g, '\\"');
+                return (
+                <button
+                  key={`${e.src}-${e.dst}`}
+                  type="button"
+                  className="discovery-edge discovery-edge-btn"
+                  title={`Filter Dissector to ${e.src} -> ${e.dst}: ${JSON.stringify(e.kinds)}`}
+                  onClick={() => onApplyFilter(`src contains "${escSrc}" && dst contains "${escDst}"`)}
+                >
                   <span className="discovery-edge-lbl mono">
                     {e.src} <i>→</i> {e.dst}
                   </span>
@@ -356,14 +499,17 @@ export function AiForensicsView({
                     <span style={{ width: `${Math.max(4, (e.count / maxEdge) * 100)}%` }} className={e.errors > 0 ? 'err' : ''} />
                   </span>
                   <span className="discovery-edge-n mono">{e.count.toLocaleString()}</span>
-                </div>
-              ))}
+                </button>
+                );
+              })}
               {discovery.hotEdges.length === 0 && <div className="muted-caption">No IPC edges in this trace.</div>}
             </div>
             <div className="discovery-block">
               <div className="discovery-sub mono">Kernel-recorded priority bands</div>
               <div className="discovery-bands">
-                {discovery.priorityBands.length === 0 && <span className="muted-caption">No recorded values</span>}
+                {discovery.priorityBands.length === 0 && (
+                  <span className="muted-caption">No kernel priority bands recorded</span>
+                )}
                 {discovery.priorityBands.map((b) => (
                   <span key={b.prio} className="discovery-band mono" title={b.processes.join(', ')}>
                     p{b.prio} <b>×{b.processes.length}</b>
@@ -387,6 +533,7 @@ export function AiForensicsView({
                   <span className="muted-caption"> @{fmtUs(b.startUs)}</span>
                 </div>
               ))}
+              {discovery.signalBursts.length === 0 && <div className="muted-caption">No signal/fault bursts detected.</div>}
               <div className="discovery-sub mono" id="discovery-starvation">Run-queue starvation risk</div>
               {discovery.starvation.slice(0, 2).map((st) => (
                 <div key={st.name} className="discovery-line mono">
@@ -409,7 +556,7 @@ export function AiForensicsView({
               <div key={ax.axis} className="copilot-ffi-card">
                 <div className="copilot-ffi-head">
                   <strong>{ax.axis}</strong>
-                  <span className={`verified-badge mono ${ax.tone === 'allow' ? '' : 'muted-badge'}`}>
+                  <span className={`verified-badge mono ${ax.tone === 'allow' ? '' : ax.tone === 'warn' ? 'warn-badge' : ax.tone === 'crit' ? 'crit-badge' : 'muted-badge'}`}>
                     {ax.status}
                   </span>
                 </div>
@@ -438,7 +585,7 @@ export function AiForensicsView({
                   <button
                     type="button"
                     className="pill-btn subtle"
-                    onClick={() => handleCopyPatch(patch.id, patch.snippet)}
+                    onClick={() => void handleCopyPatch(patch.id, patch.snippet)}
                   >
                     {copiedId === patch.id ? <Check size={11} /> : <Copy size={11} />}
                     <span>{copiedId === patch.id ? 'Copied' : 'Copy'}</span>

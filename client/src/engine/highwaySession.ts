@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { parseKev } from '../../../shared/kevParser';
-import { decodePcapng, encodePcapng } from '../../../shared/pcapngCodec';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
+import { runTraceTask } from './traceClient';
 import {
   POLICY_RULES,
   policyActuation,
@@ -18,7 +26,6 @@ import {
 import {
   bytesToHexString,
   dissectQnxTrace,
-  exportPacketsToCsv,
   fuseKernelAndWireTraces,
   hexStringToBytes,
   serializeAegisCmd,
@@ -254,6 +261,23 @@ export function resolveOfflineCaptureScenario(faults: FaultChipId[]): ScenarioId
   return 'chaos_storm';
 }
 
+function capKevOverlayPackets(packets: QnxTracePacket[], limit = 120000): QnxTracePacket[] {
+  if (packets.length <= limit) return packets;
+  const selected = new Map<number, QnxTracePacket>();
+  for (const packet of packets) {
+    if (packet.severity !== 'nominal' || packet.errCode !== 'EOK') {
+      if (selected.size < limit) selected.set(packet.no, packet);
+    }
+  }
+  const step = Math.max(1, Math.floor(packets.length / Math.max(1, limit - selected.size)));
+  for (let i = 0; i < packets.length && selected.size < limit; i += step) {
+    selected.set(packets[i].no, packets[i]);
+  }
+  return Array.from(selected.values()).sort((a, b) =>
+    (a.tUs ?? a.tSec * 1_000_000) - (b.tUs ?? b.tSec * 1_000_000) || a.no - b.no,
+  );
+}
+
 export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const initialDirectScenario = Boolean(opts.initialScenario);
 
@@ -263,9 +287,10 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const [sessionMode, setSessionMode] = useState<SessionOperationMode>(
     initialDirectScenario ? 'verified_replay' : 'interactive_sandbox',
   );
-  const [frames, setFrames] = useState<TelemetryFrame[]>([]);
-  const [cursor, setCursor] = useState<number>(0);
-  const [playing, setPlaying] = useState<boolean>(!opts.initialPaused);
+  const [playback, setPlayback] = useState<{ frames: TelemetryFrame[]; cursor: number }>({ frames: [], cursor: 0 });
+  const frames = playback.frames;
+  const cursor = playback.cursor;
+  const [playing, setPlayingState] = useState<boolean>(!opts.initialPaused);
   const [statusBanner, setStatusBanner] = useState<string>(
     initialDirectScenario ? 'Verified QNX 8.0 Capture Replay · SHA-256' : 'Interactive Sandbox · Calibrated from QNX 8.0 Captures',
   );
@@ -276,8 +301,6 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const [manualDrive, setManualDriveState] = useState<ManualDriveInput>({ active: false, throttle: 0, brake: 0, steer: 0 });
   const manualDriveRef = useRef<ManualDriveInput>(manualDrive);
   const evasiveRef = useRef<boolean>(evasiveEnabled);
-  manualDriveRef.current = manualDrive;
-  evasiveRef.current = evasiveEnabled;
 
   const [evidence, setEvidence] = useState<EvidenceData | null>(null);
   const [targetStatus, setTargetStatus] = useState<TargetConnectionStatus>({
@@ -305,21 +328,75 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const sandboxRef = useRef<SandboxFaultEngineState>(createInitialSandboxEngine());
   const baselineCacheRef = useRef<TelemetryFrame[]>([]);
   const framesRef = useRef<TelemetryFrame[]>(frames);
-  framesRef.current = frames;
   const cursorRef = useRef<number>(cursor);
-  cursorRef.current = cursor;
+  const playingRef = useRef<boolean>(playing);
   const scenarioCacheRef = useRef<Map<ScenarioId, TelemetryFrame[]>>(new Map());
   const kevCacheRef = useRef<Map<ScenarioId, QnxTracePacket[]>>(new Map());
+  const dissectionCacheRef = useRef<{
+    frames: TelemetryFrame[];
+    evidence: EvidenceData | null;
+    packets: QnxTracePacket[];
+  } | null>(null);
+  const fusionCacheRef = useRef<{
+    overlay: QnxTracePacket[];
+    wireCount: number;
+    craftedCount: number;
+    packets: QnxTracePacket[];
+  } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const wsReconnectTimerRef = useRef<number | null>(null);
+  const wsReconnectAttemptsRef = useRef(0);
+  const wsIntentRef = useRef(false);
   const autoConnectedLiveRef = useRef<boolean>(false);
   const startLiveWsRef = useRef<() => void>(() => {});
   const presetSeqRef = useRef<number>(0);
   const traceSeqRef = useRef<number>(0);
+  const traceAbortRef = useRef<AbortController | null>(null);
+  const activeExportsRef = useRef<number>(0);
+  const bootSeqRef = useRef<number>(0);
+  const connectSeqRef = useRef<number>(0);
+  const connectAbortRef = useRef<AbortController | null>(null);
   const didInitTraceSourceRef = useRef<boolean>(false);
   const faultPlaybackRef = useRef<{ active: boolean; baseTick: number }>({
     active: initialDirectScenario ? true : false,
     baseTick: 0,
   });
+
+  useLayoutEffect(() => {
+    manualDriveRef.current = manualDrive;
+    evasiveRef.current = evasiveEnabled;
+    framesRef.current = frames;
+    cursorRef.current = cursor;
+    playingRef.current = playing;
+  }, [manualDrive, evasiveEnabled, frames, cursor, playing]);
+
+  const setCursor = useCallback<Dispatch<SetStateAction<number>>>((update) => {
+    const next = typeof update === 'function' ? update(cursorRef.current) : update;
+    cursorRef.current = next;
+    setPlayback((prev) => ({ ...prev, cursor: next }));
+  }, []);
+
+  const commitPlayback = useCallback((nextFrames: TelemetryFrame[], nextCursor: number) => {
+    framesRef.current = nextFrames;
+    cursorRef.current = nextCursor;
+    setPlayback({ frames: nextFrames, cursor: nextCursor });
+  }, []);
+
+  const setPlaying = useCallback<Dispatch<SetStateAction<boolean>>>((update) => {
+    const next = typeof update === 'function' ? update(playingRef.current) : update;
+    playingRef.current = next;
+    setPlayingState(next);
+    const ws = wsRef.current;
+    if (ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'pause', paused: !next }));
+    }
+  }, []);
+
+  const cancelPendingTrace = useCallback(() => {
+    traceAbortRef.current?.abort();
+    traceAbortRef.current = null;
+    traceSeqRef.current += 1;
+  }, []);
 
   // Load cryptographic proof metadata (SHA256SUMS + SPIKE_LOG.md)
   useEffect(() => {
@@ -359,12 +436,12 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
   // Poll host bridge target status periodically
   const refreshTargetStatus = useCallback(async () => {
-    if (IS_STATIC_PAGES) return;
+    if (IS_STATIC_PAGES || document.hidden) return;
     try {
       const res = await fetch('/api/target/status');
       if (res.ok) {
         const data = (await res.json()) as TargetConnectionStatus;
-        setTargetStatus(data);
+        setTargetStatus((prev) => JSON.stringify(prev) === JSON.stringify(data) ? prev : data);
         if (
           (data.mode === 'qemu' || data.mode === 'tcp_guardian') &&
           !wsRef.current &&
@@ -382,33 +459,39 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
   useEffect(() => {
     void refreshTargetStatus();
+    const onVisibility = () => {
+      if (!document.hidden) void refreshTargetStatus();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     const t = window.setInterval(() => {
       void refreshTargetStatus();
     }, 4500);
-    return () => window.clearInterval(t);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(t);
+    };
   }, [refreshTargetStatus]);
 
   // Initial load: either deterministic capture deep-link (?scenario=...&tick=...) OR continuous cruising loop
   useEffect(() => {
     let cancelled = false;
+    const seq = ++bootSeqRef.current;
     const boot = async () => {
       const targetSc = initialDirectScenario ? opts.initialScenario : undefined;
       const [baseFrames, fetchedTarget] =
         targetSc && targetSc !== 'baseline_cruise'
           ? await Promise.all([fetchJsonlCapture('baseline_cruise'), fetchJsonlCapture(targetSc)])
           : [await fetchJsonlCapture('baseline_cruise'), null];
-      if (cancelled) return;
+      if (cancelled || seq !== bootSeqRef.current) return;
       baselineCacheRef.current = baseFrames;
       scenarioCacheRef.current.set('baseline_cruise', baseFrames);
 
       if (initialDirectScenario && targetSc) {
         const targetFrames = targetSc === 'baseline_cruise' ? baseFrames : (fetchedTarget ?? []);
         if (targetFrames.length > 0) scenarioCacheRef.current.set(targetSc, targetFrames);
-        setFrames(targetFrames);
         const targetIdx = targetFrames.findIndex((f) => f.tick >= (opts.initialTick ?? 1));
         const idx = targetIdx >= 0 ? targetIdx : Math.max(0, targetFrames.length - 1);
-        cursorRef.current = idx;
-        setCursor(idx);
+        commitPlayback(targetFrames, idx);
       } else {
         // Start with initial 12 cruise ticks cleanly populated so the debugger is alive immediately on frame 1
         const world = createHighwayWorld(2026);
@@ -416,24 +499,15 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         const initCount = opts.initialTick && opts.initialTick > 0 ? Math.min(opts.initialTick, 60) : 14;
         const seeded = buildCruiseSeedFrames(baseFrames, world, initCount);
         sandboxRef.current.lastCmdTick = world.tick;
-        setFrames(seeded);
         const lastIdx = Math.max(0, seeded.length - 1);
-        cursorRef.current = lastIdx;
-        setCursor(lastIdx);
+        commitPlayback(seeded, lastIdx);
       }
     };
     void boot();
     return () => {
       cancelled = true;
     };
-  }, [initialDirectScenario, opts.initialScenario, opts.initialTick]);
-
-  // Keep cursor anchored to latest cruising tick cleanly without nesting setState
-  useEffect(() => {
-    if (!faultPlaybackRef.current.active && playing && frames.length > 0) {
-      setCursor(frames.length - 1);
-    }
-  }, [frames.length, playing]);
+  }, [initialDirectScenario, opts.initialScenario, opts.initialTick, commitPlayback]);
 
   // Continuous Interactive C11-Mirror Sandbox ticker (drives 2D EV, arbitrary fault composition, & manual/crafted mutations)
   useEffect(() => {
@@ -799,9 +873,13 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         wire_taps: wireTaps,
       };
 
-      setFrames((prev) => {
-        const capped = prev.length >= 120 ? prev.slice(prev.length - 95) : prev;
-        return [...capped, newFrame];
+      setPlayback((prev) => {
+        const capped = prev.frames.length >= 120 ? prev.frames.slice(prev.frames.length - 95) : prev.frames;
+        const nextFrames = [...capped, newFrame];
+        const nextCursor = playing && !faultPlaybackRef.current.active
+          ? nextFrames.length - 1
+          : Math.min(prev.cursor, nextFrames.length - 1);
+        return { frames: nextFrames, cursor: Math.max(0, nextCursor) };
       });
     }, 85);
 
@@ -810,100 +888,167 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
   // Connect live WebSocket whenever target switches to `qemu` or `tcp_guardian`
   const startLiveWs = useCallback(() => {
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
+    wsIntentRef.current = true;
+    if (wsReconnectTimerRef.current !== null) {
+      window.clearTimeout(wsReconnectTimerRef.current);
+      wsReconnectTimerRef.current = null;
     }
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-    wsRef.current = ws;
+    const previous = wsRef.current;
+    wsRef.current = null;
+    if (previous) {
+      previous.onopen = null;
+      previous.onmessage = null;
+      previous.onerror = null;
+      previous.onclose = null;
+      previous.close();
+    }
     faultPlaybackRef.current.active = false;
-    setFrames([]);
-    cursorRef.current = 0;
-    setCursor(0);
+    commitPlayback([], 0);
     setStatusBanner('Connecting to Live QNX 8.0 Target…');
 
-    ws.onopen = () => {
-      setSessionMode('live_qnx');
-      setStatusBanner('Live QNX 8.0 Kernel · Continuous EV Highway');
-      ws.send(JSON.stringify({ type: 'start', mode: 'continuous', scenario: 'chaos_storm', autoFault: false }));
-      setPlaying(true);
+    const connect = () => {
+      if (!wsIntentRef.current) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (wsRef.current !== ws) return;
+        wsReconnectAttemptsRef.current = 0;
+        setSessionMode('live_qnx');
+        setStatusBanner('Live QNX 8.0 Kernel · Continuous EV Highway');
+        ws.send(JSON.stringify({ type: 'start', mode: 'continuous', scenario: 'chaos_storm', autoFault: false }));
+        ws.send(JSON.stringify({ type: 'pause', paused: !playingRef.current }));
+      };
+      ws.onmessage = (evt) => {
+        if (wsRef.current !== ws) return;
+        let msg: { type?: string; frame?: TelemetryFrame; packets?: Array<QnxTracePacket & { rawBytes: number[] }>; message?: string };
+        try {
+          msg = JSON.parse(String(evt.data)) as typeof msg;
+        } catch {
+          setStatusBanner('Live Target Error: ignored malformed WebSocket message');
+          return;
+        }
+        if (msg.type === 'frame' && msg.frame) {
+          const f = msg.frame;
+          setPlayback((prev) => {
+            const capped = prev.frames.length >= 400 ? prev.frames.slice(prev.frames.length - 320) : prev.frames;
+            const nextFrames = [...capped, f];
+            const nextCursor = playingRef.current
+              ? nextFrames.length - 1
+              : Math.max(0, Math.min(prev.cursor, nextFrames.length - 1));
+            return { frames: nextFrames, cursor: nextCursor };
+          });
+        } else if (msg.type === 'live_kev_batch' && Array.isArray(msg.packets)) {
+          const pkts = msg.packets.map((p) => ({
+            ...p,
+            rawBytes: new Uint8Array(p.rawBytes ?? []),
+          }));
+          setKevOverlayPackets(capKevOverlayPackets(pkts));
+        } else if (msg.type === 'status' && msg.message) {
+          setStatusBanner(msg.message);
+        } else if (msg.type === 'error') {
+          setStatusBanner(`Live Target Error: ${msg.message ?? 'unknown target error'}`);
+        }
+      };
+      ws.onerror = () => {
+        if (wsRef.current === ws) setStatusBanner('Live link unavailable; reconnecting with bounded backoff…');
+      };
+      ws.onclose = () => {
+        if (wsRef.current !== ws) return;
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        wsRef.current = null;
+        if (!wsIntentRef.current) return;
+        const attempt = wsReconnectAttemptsRef.current++;
+        const delayMs = Math.min(8000, 500 * 2 ** Math.min(4, attempt));
+        setSessionMode('interactive_sandbox');
+        setStatusBanner(`Live link closed · reconnecting in ${(delayMs / 1000).toFixed(1)}s`);
+        wsReconnectTimerRef.current = window.setTimeout(() => {
+          wsReconnectTimerRef.current = null;
+          connect();
+        }, delayMs);
+      };
     };
-    ws.onmessage = (evt) => {
-      const msg = JSON.parse(evt.data);
-      if (msg.type === 'frame' && msg.frame) {
-        const f = msg.frame as TelemetryFrame;
-        const curLen = framesRef.current.length;
-        const nextIdx = curLen >= 400 ? 320 : curLen;
-        setFrames((prev) => {
-          const capped = prev.length >= 400 ? prev.slice(prev.length - 320) : prev;
-          return [...capped, f];
-        });
-        cursorRef.current = nextIdx;
-        setCursor(nextIdx);
-      } else if (msg.type === 'live_kev_batch' && Array.isArray(msg.packets)) {
-        const pkts = msg.packets.map((p: QnxTracePacket & { rawBytes: number[] }) => ({
-          ...p,
-          rawBytes: new Uint8Array(p.rawBytes ?? []),
-        }));
-        setKevOverlayPackets(pkts);
-      } else if (msg.type === 'status' && msg.message) {
-        setStatusBanner(msg.message);
-      } else if (msg.type === 'error') {
-        setStatusBanner(`Live Target Error: ${msg.message}`);
-      }
-    };
-    ws.onerror = () => {
-      setSessionMode('interactive_sandbox');
-      setStatusBanner('WebSocket unavailable — Interactive Sandbox (Calibrated)');
-    };
-  }, []);
-  startLiveWsRef.current = startLiveWs;
+    connect();
+  }, [commitPlayback]);
+  useLayoutEffect(() => {
+    startLiveWsRef.current = startLiveWs;
+  }, [startLiveWs]);
 
   useEffect(() => {
     return () => {
-      wsRef.current?.close();
+      wsIntentRef.current = false;
+      if (wsReconnectTimerRef.current !== null) window.clearTimeout(wsReconnectTimerRef.current);
+      traceAbortRef.current?.abort();
+      connectAbortRef.current?.abort();
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+      }
     };
   }, []);
 
   // Load real SHA-256 .kev file from public/data or server endpoint
-  const fetchKevPacketsForScenario = useCallback(async (targetSc: ScenarioId): Promise<QnxTracePacket[]> => {
+  const fetchKevPacketsForScenario = useCallback(async (targetSc: ScenarioId, signal?: AbortSignal): Promise<QnxTracePacket[]> => {
     const cached = kevCacheRef.current.get(targetSc);
-    if (cached && cached.length > 0) return cached;
+    if (cached && cached.length > 0) {
+      kevCacheRef.current.delete(targetSc);
+      kevCacheRef.current.set(targetSc, cached);
+      return cached;
+    }
     const urls = IS_STATIC_PAGES
       ? [`./data/${targetSc}.kev`]
       : [`/api/captures/${targetSc}/kev`, `./data/${targetSc}.kev`];
     for (const u of urls) {
       try {
-        const res = await fetch(u);
+        const res = await fetch(u, { signal });
         if (!res.ok) continue;
         const buf = await res.arrayBuffer();
-        const parsed = parseKev(buf, { sourceFile: `${targetSc}.kev`, maxEvents: 500000 });
-        const pkts = parsed.packets as QnxTracePacket[];
+        if (buf.byteLength > 50 * 1024 * 1024) throw new Error('Trace imports are limited to 50 MB');
+        const pkts = await runTraceTask<QnxTracePacket[]>({
+          kind: 'parse-kev',
+          buffer: buf,
+          sourceFile: `${targetSc}.kev`,
+        }, signal);
         kevCacheRef.current.set(targetSc, pkts);
+        while (kevCacheRef.current.size > 2) {
+          const oldest = kevCacheRef.current.keys().next().value as ScenarioId | undefined;
+          if (oldest) kevCacheRef.current.delete(oldest);
+        }
         return pkts;
-      } catch {
-        // Try next URL
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') throw error;
       }
     }
     return [];
   }, []);
 
   const loadRealKevForScenario = useCallback(
-    async (targetSc: ScenarioId, mode: 'raw_kev' | 'fused' = 'raw_kev') => {
-      const seq = ++traceSeqRef.current;
+    async (targetSc: ScenarioId, mode: 'raw_kev' | 'fused', operationMode: SessionOperationMode) => {
+      cancelPendingTrace();
+      const seq = traceSeqRef.current;
       const pSeq = presetSeqRef.current;
+      const controller = new AbortController();
+      traceAbortRef.current = controller;
       setTraceLoading(true);
       try {
-        const pkts = await fetchKevPacketsForScenario(targetSc);
+        const pkts = await fetchKevPacketsForScenario(targetSc, controller.signal);
         if (seq !== traceSeqRef.current || pSeq !== presetSeqRef.current) return 0;
         if (pkts.length > 0) {
           if (mode === 'fused') {
             setExternalPackets(null);
-            setKevOverlayPackets(pkts);
+            setKevOverlayPackets(capKevOverlayPackets(pkts));
             setTraceSource('fused');
             setTraceSourceLabel(
-              sessionMode === 'interactive_sandbox'
+              operationMode === 'interactive_sandbox'
                 ? `Fused: Live Sandbox Wire + Static SHA-256 (${targetSc}.kev)`
                 : `Fused C11 + .kev (${pkts.length.toLocaleString()} raw kernel events)`,
             );
@@ -912,7 +1057,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
             setExternalPackets(pkts);
             setTraceSource('raw_kev');
             setTraceSourceLabel(
-              sessionMode === 'interactive_sandbox'
+              operationMode === 'interactive_sandbox'
                 ? `Static SHA-256 .kev (${targetSc}.kev · ${pkts.length.toLocaleString()} events)`
                 : `Raw QNX 8.0 .kev (${pkts.length.toLocaleString()} events)`,
             );
@@ -920,25 +1065,28 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           bumpTraceEpoch();
           return pkts.length;
         }
-      } finally {
-        if (seq === traceSeqRef.current) {
-          setTraceLoading(false);
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'AbortError')) {
+          setStatusBanner(`Trace load failed: ${error instanceof Error ? error.message : 'unknown codec error'}`);
         }
+      } finally {
+        if (traceAbortRef.current === controller) traceAbortRef.current = null;
+        if (seq === traceSeqRef.current) setTraceLoading(false);
       }
       return 0;
     },
-    [fetchKevPacketsForScenario, sessionMode, bumpTraceEpoch],
+    [fetchKevPacketsForScenario, cancelPendingTrace, bumpTraceEpoch],
   );
 
   useEffect(() => {
     if (didInitTraceSourceRef.current) return;
     didInitTraceSourceRef.current = true;
     if (opts.initialTraceSource === 'raw_kev') {
-      void loadRealKevForScenario(opts.initialScenario ?? 'chaos_storm', 'raw_kev');
+      void loadRealKevForScenario(opts.initialScenario ?? 'chaos_storm', 'raw_kev', initialDirectScenario ? 'verified_replay' : 'interactive_sandbox');
     } else if (opts.initialTraceSource === 'fused') {
-      void loadRealKevForScenario(opts.initialScenario ?? 'chaos_storm', 'fused');
+      void loadRealKevForScenario(opts.initialScenario ?? 'chaos_storm', 'fused', initialDirectScenario ? 'verified_replay' : 'interactive_sandbox');
     }
-  }, [opts.initialTraceSource, opts.initialScenario, loadRealKevForScenario]);
+  }, [opts.initialTraceSource, opts.initialScenario, initialDirectScenario, loadRealKevForScenario]);
 
   const currentFrame = frames[cursor] ?? frames[frames.length - 1] ?? null;
 
@@ -963,7 +1111,37 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   }, [currentFrame, initialDirectScenario]);
 
   const dissectedIpcPackets = useMemo(() => {
-    const base = dissectQnxTrace(frames, evidence);
+    const cache = dissectionCacheRef.current;
+    let base: QnxTracePacket[];
+    let overlap = -1;
+    if (cache && cache.evidence === evidence && frames.length > 0) {
+      overlap = cache.frames.indexOf(frames[0]);
+      if (overlap >= 0) {
+        const sharedCount = cache.frames.length - overlap;
+        for (let i = 0; i < sharedCount; i += 1) {
+          if (cache.frames[overlap + i] !== frames[i]) {
+            overlap = -1;
+            break;
+          }
+        }
+      }
+    }
+    if (cache && overlap >= 0 && frames.length > overlap) {
+      const sharedCount = cache.frames.length - overlap;
+      const kept = overlap === 0
+        ? cache.packets
+        : cache.packets
+            .filter((packet) => packet.frameIndex >= overlap)
+            .map((packet) => ({ ...packet, frameIndex: packet.frameIndex - overlap }));
+      const appended = dissectQnxTrace(frames.slice(sharedCount), evidence).map((packet) => ({
+        ...packet,
+        frameIndex: packet.frameIndex + sharedCount,
+      }));
+      base = [...kept, ...appended].map((packet, index) => ({ ...packet, no: index + 1 }));
+    } else {
+      base = dissectQnxTrace(frames, evidence);
+    }
+    dissectionCacheRef.current = { frames, evidence, packets: base };
     if (craftedPackets.length === 0) return base;
     const merged = [...base, ...craftedPackets].sort((a, b) => a.tick - b.tick || (a.tUs ?? 0) - (b.tUs ?? 0));
     return merged.map((p, idx) => ({ ...p, no: idx + 1 }));
@@ -971,7 +1149,24 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
   const tracePackets = useMemo(() => {
     if (traceSource === 'fused' && kevOverlayPackets && kevOverlayPackets.length > 0) {
-      return fuseKernelAndWireTraces(dissectedIpcPackets, kevOverlayPackets);
+      const cache = fusionCacheRef.current;
+      if (
+        cache &&
+        cache.overlay === kevOverlayPackets &&
+        cache.craftedCount === craftedPackets.length &&
+        cache.wireCount <= dissectedIpcPackets.length &&
+        dissectedIpcPackets.length - cache.wireCount < 6
+      ) {
+        return cache.packets;
+      }
+      const fused = fuseKernelAndWireTraces(dissectedIpcPackets, kevOverlayPackets);
+      fusionCacheRef.current = {
+        overlay: kevOverlayPackets,
+        wireCount: dissectedIpcPackets.length,
+        craftedCount: craftedPackets.length,
+        packets: fused,
+      };
+      return fused;
     }
     if (externalPackets) {
       if (craftedPackets.length === 0) return externalPackets;
@@ -983,7 +1178,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
   const applyFaultsToSandbox = useCallback((faults: FaultChipId[]) => {
     presetSeqRef.current += 1;
-    traceSeqRef.current += 1;
+    cancelPendingTrace();
     setTraceLoading(false);
     setExternalPackets(null);
     setKevOverlayPackets(null);
@@ -997,10 +1192,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       setCraftedPackets([]);
       const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 12);
       sandboxRef.current.lastCmdTick = fresh.tick;
-      setFrames(seeded);
       const lastIdx = Math.max(0, seeded.length - 1);
-      cursorRef.current = lastIdx;
-      setCursor(lastIdx);
+      commitPlayback(seeded, lastIdx);
       bumpTraceEpoch();
     }
     const sb = sandboxRef.current;
@@ -1048,7 +1241,12 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         sb.pendingEvents.push(
           { tick: curTick, msg: `FAULT planner pid=${sb.plannerPid} signal=11` },
           { tick: curTick, msg: `CRASH mono pid=557080 signal=11` },
-          { tick: curTick, msg: `WATCHDOG AEB HOLD tripped tick=${curTick} (35ms CLOCK_MONOTONIC deadline missed)` },
+          {
+            tick: curTick,
+            msg: sb.policy && !sb.policy.watchdog35ms
+              ? 'POLICY EXPERIMENT: 35ms watchdog DISARMED — stale planner command remains latched during respawn gap'
+              : `WATCHDOG AEB HOLD tripped tick=${curTick} (35ms CLOCK_MONOTONIC deadline missed)`,
+          },
         );
       } else if (f === 'kill_motor') {
         sb.motorDownTicks = 3;
@@ -1058,7 +1256,12 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         sb.pendingEvents.push(
           { tick: curTick, msg: `FAULT motor pid=${sb.motorPid} signal=9` },
           { tick: curTick, msg: `CRASH mono pid=557080 signal=9` },
-          { tick: curTick, msg: `MOTOR WATCHDOG TORQUE-CUT tripped tick=${curTick} (35ms CLOCK_MONOTONIC deadline missed)` },
+          {
+            tick: curTick,
+            msg: sb.policy && !sb.policy.watchdog35ms
+              ? 'POLICY EXPERIMENT: motor watchdog DISARMED — traction deadline enforcement omitted'
+              : `MOTOR WATCHDOG TORQUE-CUT tripped tick=${curTick} (35ms CLOCK_MONOTONIC deadline missed)`,
+          },
         );
       } else if (f === 'cpu_flood') {
         sb.iviFlooding = true;
@@ -1140,38 +1343,39 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   // Load an exact SHA-256 verified QEMU capture for deterministic replay inspection
   const loadVerifiedCapturePreset = useCallback(async (sc: ScenarioId) => {
     const seq = ++presetSeqRef.current;
-    traceSeqRef.current += 1;
+    const loaded = scenarioCacheRef.current.get(sc) ?? (await fetchJsonlCapture(sc));
+    if (seq !== presetSeqRef.current) return;
+    if (loaded.length === 0) {
+      setStatusBanner(`Unable to load verified QNX capture (${sc}) — preserving active workspace`);
+      return;
+    }
+    scenarioCacheRef.current.set(sc, loaded);
+    cancelPendingTrace();
     setExternalPackets(null);
     setCraftedPackets([]);
+    setPolicyExperimentLabel(null);
     sandboxRef.current = createInitialSandboxEngine();
-    const loaded = scenarioCacheRef.current.get(sc) ?? (await fetchJsonlCapture(sc));
-    if (loaded.length > 0) scenarioCacheRef.current.set(sc, loaded);
-    if (seq !== presetSeqRef.current) return;
-    if (loaded.length > 0) {
-      faultPlaybackRef.current.active = true;
-      setScenario(sc);
-      setSessionMode('verified_replay');
-      setFrames(loaded);
-      const startIdx = sc === 'baseline_cruise' ? 0 : Math.max(0, loaded.findIndex((f) => f.tick >= 16));
-      cursorRef.current = startIdx;
-      setCursor(startIdx);
-      setPlaying(true);
-      setStatusBanner(`${SCENARIOS[sc].title} (Verified QNX 8.0 Capture · SHA-256)`);
-      if (traceSource === 'uploaded_trace') {
-        setTraceSource('live_ipc');
-        setTraceSourceLabel('C11 Wire IPC Pipeline');
-        setKevOverlayPackets(null);
-        bumpTraceEpoch();
-      } else if (traceSource === 'fused') {
-        void loadRealKevForScenario(sc, 'fused');
-      } else if (traceSource === 'raw_kev') {
-        void loadRealKevForScenario(sc, 'raw_kev');
-      } else {
-        setKevOverlayPackets(null);
-        bumpTraceEpoch();
-      }
+    faultPlaybackRef.current.active = true;
+    setScenario(sc);
+    setSessionMode('verified_replay');
+    const startIdx = sc === 'baseline_cruise' ? 0 : Math.max(0, loaded.findIndex((f) => f.tick >= 16));
+    commitPlayback(loaded, startIdx);
+    setPlaying(true);
+    setStatusBanner(`${SCENARIOS[sc].title} (Verified QNX 8.0 Capture · SHA-256)`);
+    if (traceSource === 'uploaded_trace') {
+      setTraceSource('live_ipc');
+      setTraceSourceLabel('C11 Wire IPC Pipeline');
+      setKevOverlayPackets(null);
+      bumpTraceEpoch();
+    } else if (traceSource === 'fused') {
+      void loadRealKevForScenario(sc, 'fused', 'verified_replay');
+    } else if (traceSource === 'raw_kev') {
+      void loadRealKevForScenario(sc, 'raw_kev', 'verified_replay');
+    } else {
+      setKevOverlayPackets(null);
+      bumpTraceEpoch();
     }
-  }, [traceSource, loadRealKevForScenario, bumpTraceEpoch]);
+  }, [traceSource, loadRealKevForScenario, bumpTraceEpoch, cancelPendingTrace, commitPlayback]);
 
   const setEvasiveEnabled = useCallback((enabled: boolean) => {
     setEvasiveEnabledState(enabled);
@@ -1206,10 +1410,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       setScenario('baseline_cruise');
       const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 12);
       sandboxRef.current.lastCmdTick = fresh.tick;
-      setFrames(seeded);
       const lastIdx = Math.max(0, seeded.length - 1);
-      cursorRef.current = lastIdx;
-      setCursor(lastIdx);
+      commitPlayback(seeded, lastIdx);
       bumpTraceEpoch();
     }
     placeRoadHazard(worldRef.current, { laneX, distM, kind });
@@ -1243,10 +1445,12 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
 
       if (onlyCutin) {
-        traceSeqRef.current += 1;
+        cancelPendingTrace();
         setTraceLoading(false);
         setExternalPackets(null);
         setKevOverlayPackets(null);
+        setPolicyExperimentLabel(null);
+        setCraftedPackets([]);
         setTraceSource('live_ipc');
         setTraceSourceLabel('C11 Wire IPC Pipeline');
         if (faultPlaybackRef.current.active) {
@@ -1255,10 +1459,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           sandboxRef.current = createInitialSandboxEngine();
           const seeded = buildCruiseSeedFrames(baselineCacheRef.current, worldRef.current, 14);
           sandboxRef.current.lastCmdTick = worldRef.current.tick;
-          setFrames(seeded);
           const lastIdx = Math.max(0, seeded.length - 1);
-          cursorRef.current = lastIdx;
-          setCursor(lastIdx);
+          commitPlayback(seeded, lastIdx);
           setScenario('baseline_cruise');
           bumpTraceEpoch();
         }
@@ -1282,7 +1484,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     async (spec: InjectedCommandSpec): Promise<string> => {
       if (spec.action === 'reset') {
         presetSeqRef.current += 1;
-        traceSeqRef.current += 1;
+        cancelPendingTrace();
         setTraceLoading(false);
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           startLiveWs();
@@ -1291,6 +1493,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         }
         faultPlaybackRef.current.active = false;
         setPolicyExperimentLabel(null);
+        setEvasiveEnabledState(true);
+        evasiveRef.current = true;
         const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
         clearRoadHazards(fresh);
         worldRef.current = fresh;
@@ -1304,10 +1508,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         setKevOverlayPackets(null);
         setTraceSource('live_ipc');
         setTraceSourceLabel('C11 Wire IPC Pipeline');
-        setFrames(seeded);
         const lastIdx = Math.max(0, seeded.length - 1);
-        cursorRef.current = lastIdx;
-        setCursor(lastIdx);
+        commitPlayback(seeded, lastIdx);
         setPlaying(true);
         bumpTraceEpoch();
         setStatusBanner('Interactive Sandbox · Autonomous EV Highway (Zero Faults)');
@@ -1331,7 +1533,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
 
       // Live Packet Crafter & CLI Execution inside Interactive C11-Mirror Sandbox
-      traceSeqRef.current += 1;
+      cancelPendingTrace();
       setTraceLoading(false);
       setExternalPackets(null);
       setKevOverlayPackets(null);
@@ -1345,11 +1547,9 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         sandboxRef.current = createInitialSandboxEngine();
         const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 12);
         sandboxRef.current.lastCmdTick = fresh.tick;
-        setFrames(seeded);
         sandboxFramesCount = seeded.length;
         const lastIdx = Math.max(0, seeded.length - 1);
-        cursorRef.current = lastIdx;
-        setCursor(lastIdx);
+        commitPlayback(seeded, lastIdx);
         bumpTraceEpoch();
       }
 
@@ -1504,7 +1704,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
       // Self-contained reset to clean cruise before arming the what-if policy overrides
       presetSeqRef.current += 1;
-      traceSeqRef.current += 1;
+      cancelPendingTrace();
       setTraceLoading(false);
       faultPlaybackRef.current.active = false;
       const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
@@ -1519,10 +1719,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       setTraceSourceLabel('C11 Wire IPC Pipeline');
       const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 14);
       sandboxRef.current.lastCmdTick = fresh.tick;
-      setFrames(seeded);
       const lastIdx = Math.max(0, seeded.length - 1);
-      cursorRef.current = lastIdx;
-      setCursor(lastIdx);
+      commitPlayback(seeded, lastIdx);
       bumpTraceEpoch();
       setEvasiveEnabledState(false);
       evasiveRef.current = false;
@@ -1538,90 +1736,86 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
   // Import local .kev or .pcapng file completely in browser (and optionally cross-check via server)
   const importTraceFile = useCallback(async (file: File) => {
-    const seq = ++traceSeqRef.current;
+    cancelPendingTrace();
+    const seq = traceSeqRef.current;
+    const controller = new AbortController();
+    traceAbortRef.current = controller;
     setTraceLoading(true);
     try {
+      if (file.size > 50 * 1024 * 1024) throw new Error('Trace imports are limited to 50 MB');
       const buf = await file.arrayBuffer();
       const bytes = new Uint8Array(buf);
-      const head = new TextDecoder('latin1').decode(bytes.subarray(0, 64));
-      if (head.includes('TRACE_HEADER_BEGIN::') || file.name.toLowerCase().endsWith('.kev')) {
-        const parsed = parseKev(bytes, { sourceFile: file.name, maxEvents: 500000 });
-        if (seq !== traceSeqRef.current) return '';
-        if (!parsed.packets || parsed.packets.length === 0) {
-          throw new Error(`No QNX kernel events decoded from ${file.name}`);
-        }
-        setCraftedPackets([]);
-        setKevOverlayPackets(null);
-        setExternalPackets(parsed.packets as QnxTracePacket[]);
-        setTraceSource('uploaded_trace');
-        setTraceSourceLabel(`Imported .kev: ${file.name} (${parsed.packets.length.toLocaleString()} events)`);
-        bumpTraceEpoch();
-        return `Loaded ${parsed.packets.length.toLocaleString()} QNX kernel events from ${file.name}`;
-      }
-      const decoded = decodePcapng(bytes);
+      const isKev = new TextDecoder('latin1').decode(bytes.subarray(0, 64)).includes('TRACE_HEADER_BEGIN::') || file.name.toLowerCase().endsWith('.kev');
+      const packets = isKev
+        ? await runTraceTask<QnxTracePacket[]>({ kind: 'parse-kev', buffer: buf, sourceFile: file.name }, controller.signal)
+        : await runTraceTask<QnxTracePacket[]>({ kind: 'decode-pcapng', buffer: buf }, controller.signal);
       if (seq !== traceSeqRef.current) return '';
-      if (!decoded.packets || decoded.packets.length === 0) {
-        throw new Error(`No packets decoded from ${file.name}`);
+      if (packets.length === 0) {
+        throw new Error(isKev ? `No QNX kernel events decoded from ${file.name}` : `No packets decoded from ${file.name}`);
       }
       setCraftedPackets([]);
       setKevOverlayPackets(null);
-      setExternalPackets(decoded.packets as QnxTracePacket[]);
+      setExternalPackets(packets);
       setTraceSource('uploaded_trace');
-      setTraceSourceLabel(`Imported .pcapng: ${file.name} (${decoded.packets.length.toLocaleString()} packets)`);
+      setTraceSourceLabel(isKev
+        ? `Imported .kev: ${file.name} (${packets.length.toLocaleString()} events)`
+        : `Imported .pcapng: ${file.name} (${packets.length.toLocaleString()} packets)`);
       bumpTraceEpoch();
-      return `Loaded ${decoded.packets.length.toLocaleString()} PCAPNG packets from ${file.name}`;
+      return isKev
+        ? `Loaded ${packets.length.toLocaleString()} QNX kernel events from ${file.name}`
+        : `Loaded ${packets.length.toLocaleString()} PCAPNG packets from ${file.name}`;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return '';
+      throw error;
     } finally {
-      if (seq === traceSeqRef.current) {
-        setTraceLoading(false);
-      }
+      if (traceAbortRef.current === controller) traceAbortRef.current = null;
+      if (seq === traceSeqRef.current) setTraceLoading(false);
     }
-  }, [bumpTraceEpoch]);
+  }, [bumpTraceEpoch, cancelPendingTrace]);
 
   // Export trace formats cleanly
   const exportTrace = useCallback(
     (kind: 'pcapng' | 'csv' | 'lua' | 'audit' | 'kev') => {
-      if (kind === 'lua') {
-        const a = document.createElement('a');
-        a.href = './tools/qnx_ipc.lua';
-        a.download = 'qnx_ipc.lua';
-        a.click();
-        return;
-      }
-      if (kind === 'kev') {
-        const a = document.createElement('a');
-        a.href = `./data/${scenario}.kev`;
-        a.download = `aegis-qnx-${scenario}.kev`;
-        a.click();
-        return;
-      }
-      if (kind === 'pcapng') {
-        const pcapBytes = encodePcapng(
-          tracePackets as unknown as Array<Record<string, unknown>>,
-          {
-            os: 'QNX 8.0.0 x86_64',
-            app: `AegisQNX (${scenario})`,
-          },
-        );
-        const ab = new ArrayBuffer(pcapBytes.byteLength);
-        new Uint8Array(ab).set(pcapBytes);
-        const blob = new Blob([ab], { type: 'application/octet-stream' });
+      const download = (blob: Blob, filename: string) => {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `aegis-qnx-${scenario}.pcapng`;
+        a.download = filename;
         a.click();
-        URL.revokeObjectURL(url);
+        window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+      };
+      if (kind === 'lua' || kind === 'kev') {
+        const a = document.createElement('a');
+        a.href = kind === 'lua' ? './tools/qnx_ipc.lua' : `./data/${scenario}.kev`;
+        a.download = kind === 'lua' ? 'qnx_ipc.lua' : `aegis-qnx-${scenario}.kev`;
+        a.click();
         return;
       }
-      if (kind === 'csv') {
-        const csv = exportPacketsToCsv(tracePackets);
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `aegis-qnx-${scenario}.csv`;
-        a.click();
-        URL.revokeObjectURL(url);
+      if (kind === 'pcapng' || kind === 'csv') {
+        activeExportsRef.current += 1;
+        setTraceLoading(true);
+        void (async () => {
+          try {
+            if (kind === 'pcapng') {
+              const buffer = await runTraceTask<ArrayBuffer>({
+                kind: 'encode-pcapng',
+                packets: tracePackets as unknown as Array<Record<string, unknown>>,
+                metadata: { os: 'QNX 8.0.0 x86_64', app: `AegisQNX (${scenario})` },
+              });
+              download(new Blob([buffer], { type: 'application/octet-stream' }), `aegis-qnx-${scenario}.pcapng`);
+            } else {
+              const csv = await runTraceTask<string>({ kind: 'csv', packets: tracePackets });
+              download(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `aegis-qnx-${scenario}.csv`);
+            }
+          } catch (error) {
+            setStatusBanner(`Export failed: ${error instanceof Error ? error.message : 'trace worker error'}`);
+          } finally {
+            activeExportsRef.current = Math.max(0, activeExportsRef.current - 1);
+            if (activeExportsRef.current === 0 && !traceAbortRef.current) {
+              setTraceLoading(false);
+            }
+          }
+        })();
         return;
       }
       const bundle = {
@@ -1633,13 +1827,10 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         checksums: evidence?.checksums ?? [],
         evidence,
       };
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'aegis-qnx-iso26262-audit-bundle.json';
-      a.click();
-      URL.revokeObjectURL(url);
+      download(
+        new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' }),
+        'aegis-qnx-iso26262-audit-bundle.json',
+      );
     },
     [scenario, tracePackets, evidence],
   );
@@ -1652,7 +1843,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       }
       if (IS_STATIC_PAGES) {
         if (cfg.mode === 'offline') {
-          traceSeqRef.current += 1;
+          cancelPendingTrace();
           setTraceLoading(false);
           faultPlaybackRef.current.active = false;
           const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
@@ -1667,10 +1858,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           setScenario('baseline_cruise');
           const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 14);
           sandboxRef.current.lastCmdTick = fresh.tick;
-          setFrames(seeded);
           const lastIdx = Math.max(0, seeded.length - 1);
-          cursorRef.current = lastIdx;
-          setCursor(lastIdx);
+          commitPlayback(seeded, lastIdx);
           setPlaying(true);
           const st: TargetConnectionStatus = { ...targetStatus, mode: 'offline', error: null };
           setTargetStatus(st);
@@ -1681,26 +1870,59 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         }
         throw new Error('Static GitHub Pages build — run "npm run live" locally to attach a live QNX 8.0 target.');
       }
+      const seq = ++connectSeqRef.current;
+      connectAbortRef.current?.abort();
+      const controller = new AbortController();
+      connectAbortRef.current = controller;
       setStatusBanner(`Connecting to ${cfg.mode} (${cfg.host ?? '127.0.0.1'})…`);
-      const res = await fetch('/api/target/connect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cfg),
-      });
-      const data = (await res.json()) as TargetConnectionStatus;
-      if (!res.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
+      let res: Response;
+      try {
+        res = await fetch('/api/target/connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(cfg),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return targetStatus;
+        throw error;
       }
+      if (seq !== connectSeqRef.current) return targetStatus;
+      let data: TargetConnectionStatus;
+      if (res.ok) {
+        data = (await res.json()) as TargetConnectionStatus;
+      } else {
+        const bodyText = await res.text();
+        let parsedErr = '';
+        try {
+          parsedErr = String((JSON.parse(bodyText) as { error?: string }).error || '');
+        } catch {
+          parsedErr = '';
+        }
+        if (connectAbortRef.current === controller) connectAbortRef.current = null;
+        throw new Error(parsedErr || (bodyText.trim().startsWith('<') ? `HTTP ${res.status}` : bodyText.trim()) || `HTTP ${res.status}`);
+      }
+      if (connectAbortRef.current === controller) connectAbortRef.current = null;
+      if (seq !== connectSeqRef.current) return targetStatus;
       setTargetStatus(data);
       if (data.mode === 'qemu' || data.mode === 'tcp_guardian') {
         autoConnectedLiveRef.current = true;
         startLiveWs();
       } else if (data.mode === 'offline') {
-        traceSeqRef.current += 1;
+        cancelPendingTrace();
         setTraceLoading(false);
         autoConnectedLiveRef.current = false;
-        wsRef.current?.close();
+        wsIntentRef.current = false;
+        if (wsReconnectTimerRef.current !== null) window.clearTimeout(wsReconnectTimerRef.current);
+        const activeWs = wsRef.current;
         wsRef.current = null;
+        if (activeWs) {
+          activeWs.onopen = null;
+          activeWs.onmessage = null;
+          activeWs.onerror = null;
+          activeWs.onclose = null;
+          activeWs.close();
+        }
         setExternalPackets(null);
         setKevOverlayPackets(null);
         setTraceSource('live_ipc');
@@ -1715,10 +1937,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
           setScenario('baseline_cruise');
           const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 14);
           sandboxRef.current.lastCmdTick = fresh.tick;
-          setFrames(seeded);
           const lastIdx = Math.max(0, seeded.length - 1);
-          cursorRef.current = lastIdx;
-          setCursor(lastIdx);
+          commitPlayback(seeded, lastIdx);
           setPlaying(true);
         }
         setSessionMode('interactive_sandbox');
@@ -1745,8 +1965,17 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ seconds }),
       });
+      if (!res.ok) {
+        const bodyText = await res.text();
+        let parsedErr = '';
+        try {
+          parsedErr = String((JSON.parse(bodyText) as { error?: string }).error || '');
+        } catch {
+          parsedErr = '';
+        }
+        throw new Error(parsedErr || (bodyText.trim().startsWith('<') ? `HTTP ${res.status}` : bodyText.trim()) || `HTTP ${res.status}`);
+      }
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       if (seq !== traceSeqRef.current) return 0;
       const pkts = (data.packets ?? []).map((p: QnxTracePacket & { rawBytes: number[] }) => ({
         ...p,
@@ -1767,7 +1996,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const switchTraceSource = useCallback(
     async (kind: 'fused' | 'live_ipc' | 'raw_kev') => {
       if (kind === 'live_ipc') {
-        traceSeqRef.current += 1;
+        cancelPendingTrace();
         setTraceLoading(false);
         setExternalPackets(null);
         setKevOverlayPackets(null);
@@ -1775,12 +2004,12 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         setTraceSourceLabel('C11 Wire IPC Pipeline');
         bumpTraceEpoch();
       } else if (kind === 'fused') {
-        await loadRealKevForScenario(scenario, 'fused');
+        await loadRealKevForScenario(scenario, 'fused', sessionMode);
       } else {
-        await loadRealKevForScenario(scenario, 'raw_kev');
+        await loadRealKevForScenario(scenario, 'raw_kev', sessionMode);
       }
     },
-    [scenario, loadRealKevForScenario, bumpTraceEpoch],
+    [scenario, sessionMode, loadRealKevForScenario, bumpTraceEpoch],
   );
 
   return {

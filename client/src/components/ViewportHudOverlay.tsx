@@ -7,6 +7,7 @@ interface ViewportHudOverlayProps {
   scenario: ScenarioId;
   phase: HighwayPhase;
   statusBanner?: string;
+  policyExperimentLabel?: string | null;
   draggingFault?: FaultChipId | null;
   onTriggerSubsystemFault?: (sub: QnxSandboxId, droppedFault?: FaultChipId) => void;
 }
@@ -24,6 +25,7 @@ export function ViewportHudOverlay({
   scenario,
   phase,
   statusBanner,
+  policyExperimentLabel,
   draggingFault,
   onTriggerSubsystemFault,
 }: ViewportHudOverlayProps) {
@@ -73,14 +75,18 @@ export function ViewportHudOverlay({
   const qnxRawKw = frame?.qnx_world.power_kw ?? frame?.qnx.motor?.power_kw ?? 2.4;
   const qnxKw = String(Math.abs(qnxRawKw) < 0.5 ? 0 : Math.round(qnxRawKw));
   const qnxStopped = Boolean(frame && qnxVel < 0.25 && !frame.qnx_world.collided);
+  const qnxCollided = Boolean(frame?.qnx_world.collided);
   const brakeWatchdog = Boolean(frame?.qnx.watchdog_tripped);
   const motorWatchdog = Boolean(frame?.qnx.motor?.watchdog_tripped);
   const epermCount = (frame?.qnx.rogue_blocks ?? 0) + (frame?.qnx.motor?.rogue_blocks ?? 0);
   const torqueCut = Boolean(frame?.qnx.motor?.torque_cut);
 
   let qnxBadge = '5 ISOLATED ECUs';
-  let qnxTone: 'nominal' | 'good' | 'warn' = 'nominal';
-  if (qnxStopped && frame?.fault_injected) {
+  let qnxTone: 'nominal' | 'good' | 'warn' | 'crit' = 'nominal';
+  if (qnxCollided) {
+    qnxBadge = 'COLLIDED (POLICY WEAKENED)';
+    qnxTone = 'crit';
+  } else if (qnxStopped && frame?.fault_injected) {
     qnxBadge = `SAFE STOP ${qnxDist}m`;
     qnxTone = 'good';
   } else if (epermCount > 0) {
@@ -97,7 +103,10 @@ export function ViewportHudOverlay({
   // Concise 1-line narrative strip above bottom rails so judges grasp the FFI proof in 3 seconds
   let narrative = spec.approachStory;
   let narrativeTone: 'nominal' | 'good' | 'warn' | 'crit' = 'nominal';
-  if (phase === 'safe_stop' || (qnxStopped && frame?.fault_injected)) {
+  if (qnxCollided) {
+    narrative = `POLICY WEAKENED: ${policyExperimentLabel ?? 'protection disabled'} — QNX-lane collision; the hardened fault story does not apply.`;
+    narrativeTone = 'crit';
+  } else if (phase === 'safe_stop' || (qnxStopped && frame?.fault_injected)) {
     narrative = spec.safeStopStory;
     narrativeTone = 'good';
   } else if (frame?.fault_injected || phase === 'panic' || phase === 'collided') {
@@ -109,7 +118,7 @@ export function ViewportHudOverlay({
   }
 
   return (
-    <div className="viewport-hud" aria-hidden="false">
+    <div className="viewport-hud">
       {/* Subtle 1px Center Split Divider */}
       <div className="split-divider" />
 
@@ -126,7 +135,7 @@ export function ViewportHudOverlay({
       {/* Flush 22px Plain-English Narrative & 3-Second Onboarding Strip */}
       <div className={`stage-narrative-strip tone-${narrativeTone}`} role="status" aria-live="polite">
         <span className="sns-dot" />
-        <span className="sns-text">{narrative}</span>
+        <span className="sns-text" title={narrative}>{narrative}</span>
       </div>
 
       {/* Flush Bottom-Edge 34px Telemetry Rails */}
@@ -194,13 +203,18 @@ export function ViewportHudOverlay({
                   type="button"
                   className={`rail-ecu-pill tone-${tone} ${blockedAttack ? 'shielded' : ''} ${hoverRail === ecu.id ? 'drop-hover' : ''}`}
                   onClick={() => onTriggerSubsystemFault?.(ecu.id)}
+                  aria-label={`Inject fault on ${ecu.label} ECU`}
                   onDragOver={(e) => {
                     if (draggingFault || e.dataTransfer.types.includes('text/aegis-fault')) {
                       e.preventDefault();
                       setHoverRail(ecu.id);
                     }
                   }}
-                  onDragLeave={() => setHoverRail(null)}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setHoverRail((cur) => (cur === ecu.id ? null : cur));
+                    }
+                  }}
                   onDrop={(e) => {
                     e.preventDefault();
                     setHoverRail(null);
@@ -215,7 +229,7 @@ export function ViewportHudOverlay({
                         : `Click or drop fault onto ${ecu.label} ECU`
                   }
                 >
-                  <i className="ecu-dot" />
+                  <span className="ecu-dot" aria-hidden="true" />
                   <span>{ecu.label}</span>
                 </button>
               );

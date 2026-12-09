@@ -13,7 +13,10 @@ import {
 interface PolicySandboxViewProps {
   sessionMode: 'live_qnx' | 'verified_replay' | 'interactive_sandbox';
   activeExperiment: string | null;
+  policyState?: Record<PolicyRuleId, boolean>;
+  onPolicyStateChange?: (next: Record<PolicyRuleId, boolean>) => void;
   onRunExperiment: (evaluation: PolicyEvaluation) => Promise<string>;
+  onResetExperiment?: () => Promise<string>;
   onOpenDissector: (filterExpr: string) => void;
 }
 
@@ -45,15 +48,44 @@ function DiffBlock({ rows, title, file }: { rows: PolicyDiffRow[]; title: string
   );
 }
 
-export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperiment, onOpenDissector }: PolicySandboxViewProps) {
-  const [state, setState] = useState<Record<PolicyRuleId, boolean>>(() => defaultPolicyState());
+export function PolicySandboxView({
+  sessionMode,
+  activeExperiment,
+  policyState,
+  onPolicyStateChange,
+  onRunExperiment,
+  onResetExperiment,
+  onOpenDissector,
+}: PolicySandboxViewProps) {
+  const [localState, setLocalState] = useState<Record<PolicyRuleId, boolean>>(() => defaultPolicyState());
+  const state = policyState ?? localState;
+  const updateState = (next: Record<PolicyRuleId, boolean>) => {
+    setLocalState(next);
+    onPolicyStateChange?.(next);
+  };
   const [runMsg, setRunMsg] = useState<string>('');
   const [running, setRunning] = useState(false);
   const evaluation = useMemo(() => evaluatePolicy(state), [state]);
   const secure = evaluation.weakened.length === 0;
   const VerdictIcon = evaluation.verdict.tone === 'ok' ? ShieldCheck : evaluation.verdict.tone === 'warn' ? ShieldAlert : ShieldX;
 
-  const toggle = (id: PolicyRuleId) => setState((prev) => ({ ...prev, [id]: !prev[id] }));
+  const toggle = (id: PolicyRuleId) => updateState({ ...state, [id]: !state[id] });
+
+  const restore = async () => {
+    updateState(defaultPolicyState());
+    if (activeExperiment && onResetExperiment) {
+      setRunning(true);
+      try {
+        setRunMsg(await onResetExperiment());
+      } catch (err) {
+        setRunMsg(err instanceof Error ? err.message : 'Policy restore failed');
+      } finally {
+        setRunning(false);
+      }
+    } else {
+      setRunMsg('Restored shipped least-privilege policy.');
+    }
+  };
 
   const run = async () => {
     setRunning(true);
@@ -166,8 +198,8 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
             <button
               type="button"
               className="pill-btn subtle"
-              onClick={() => setState(defaultPolicyState())}
-              disabled={secure}
+              onClick={() => void restore()}
+              disabled={running || (secure && !activeExperiment)}
               title="Restore the shipped least-privilege policy"
             >
               <RotateCcw size={11} />
@@ -228,7 +260,7 @@ export function PolicySandboxView({ sessionMode, activeExperiment, onRunExperime
           <DiffBlock rows={evaluation.secpolDiff} title="aegis.secpol · aegis_ivi_t" file="qnx/aegis.secpol" />
           <DiffBlock rows={evaluation.c11Diff} title="C11 isolation primitives" file="qnx/*.c" />
           <div className="policy-compile-foot mono">
-            <span><b>secpol_id: 0xe98c034c</b> · immutable kernel MAC</span>
+            <span><b>verified capture secpol_id: 0xe98c034c</b> · immutable kernel MAC</span>
             <span>{secure ? '0 hunks · shipped guest policy' : `${evaluation.weakened.length} weakened rules · simulation only`}</span>
           </div>
         </div>

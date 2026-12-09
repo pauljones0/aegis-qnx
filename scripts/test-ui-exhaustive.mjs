@@ -1387,6 +1387,7 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   for (const label of ['.pcapng', 'qnx_ipc.lua', 'CSV']) {
     await evalJs(cdp, `Array.from(document.querySelectorAll('.trace-wb-actions button')).find((b) => b.textContent?.includes(${JSON.stringify(label)}))?.click()`);
   }
+  await waitUntil(cdp, `(window.__aegisDownloads || []).length >= 3`, 'Expected >=3 workbench downloads', 15000);
   const dlList = await evalJs(cdp, `window.__aegisDownloads`);
   assert(dlList.length >= 3, `Expected >=3 workbench downloads, got ${dlList.length}`);
 
@@ -1483,7 +1484,18 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   assert(secpolPreText.includes('allow aegis_ivi_t self:ability') && !secpolPreText.includes('deny aegis_ivi_t'), `Valid QNX allow-list secpol syntax required: ${secpolPreText}`);
   await evalJs(cdp, `document.querySelector('.copilot-prompt-row button')?.click()`);
   await waitUntil(cdp, `Boolean(document.querySelector('.copilot-answer-box'))`, 'AI Copilot answered sample prompt');
-  await evalJs(cdp, `document.querySelector('.copilot-patch-card button')?.click()`);
+  const patchCopyPt = await evalJs(
+    cdp,
+    `(() => {
+      const btn = document.querySelector('.copilot-patch-card button');
+      if (!btn) return null;
+      btn.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`,
+  );
+  assert(patchCopyPt, 'Copy secpol patch button visible');
+  await cdpClickPoint(cdp, patchCopyPt.x, patchCopyPt.y);
   await waitUntil(cdp, `document.querySelector('.copilot-patch-card button')?.textContent?.includes('Copied')`, 'Secpol patch copied');
   await evalJs(cdp, `document.querySelector('.copilot-chain-item .ws-pkt-cite')?.click()`);
   await waitUntil(cdp, `Boolean(document.querySelector('.ws-packet-table')) && Boolean(document.querySelector('tr.ws-pkt-row.selected'))`, '#pkt citation jumped to Packet Dissector');
@@ -1700,32 +1712,218 @@ async function runCodelabSuite(cdp, staticBaseUrl) {
   console.log('\n[ui-e2e] === Running Codelab Suite (docs/codelab/index.html) ===');
   cdp.clearTelemetry();
   await cdp.call('Page.bringToFront');
+  await setViewport(cdp, 1440, 900);
   await cdp.call('Page.navigate', { url: `${staticBaseUrl}/codelab/index.html` });
   await waitUntil(cdp, `document.readyState === 'complete' && document.body.innerText.includes('secpolcompile')`, 'codelab loaded');
   const rawFence = await evalJs(cdp, `document.body.innerText.includes('\`\`\`')`);
   assert(!rawFence, 'Codelab must contain zero raw triple-backtick fences');
-  await assertNoOverflow(cdp, 'CODELAB');
+  await assertNoOverflow(cdp, 'CODELAB_1440');
 
-  // Click sidebar links 1..6
+  // Theme toggle Dark <-> Light
+  const initialTheme = await evalJs(cdp, `document.documentElement.dataset.theme`);
+  await evalJs(cdp, `document.getElementById('themeToggle')?.click()`);
+  await waitUntil(cdp, `document.documentElement.dataset.theme !== ${JSON.stringify(initialTheme)}`, 'Codelab theme toggled');
+  await evalJs(cdp, `document.getElementById('themeToggle')?.click()`);
+  await waitUntil(cdp, `document.documentElement.dataset.theme === ${JSON.stringify(initialTheme)}`, 'Codelab theme restored');
+
+  // Click sidebar links 1..6 & verify aria-current="step"
   const navCount = await evalJs(cdp, `document.querySelectorAll('.nav-step').length`);
   assert(navCount === 6, `Expected 6 codelab steps, got ${navCount}`);
   for (let i = 0; i < navCount; i += 1) {
     await evalJs(cdp, `document.querySelectorAll('.nav-step')[${i}]?.click()`);
     await delay(50);
-    const activeOk = await evalJs(cdp, `document.querySelectorAll('.nav-step')[${i}]?.classList.contains('active')`);
-    assert(activeOk, `Codelab sidebar step ${i + 1} active highlight failed`);
+    const activeOk = await evalJs(
+      cdp,
+      `document.querySelectorAll('.nav-step')[${i}]?.classList.contains('active') && document.querySelectorAll('.nav-step')[${i}]?.getAttribute('aria-current') === 'step'`,
+    );
+    assert(activeOk, `Codelab sidebar step ${i + 1} active + aria-current failed`);
   }
 
   // Click copy button
   await evalJs(cdp, `document.querySelector('.copy-btn')?.click()`);
   await waitUntil(cdp, `document.querySelector('.copy-btn')?.textContent === 'Copied!'`, 'Codelab Copy button');
 
+  // Mobile 390x844 Codelab zero horizontal overflow & drawer interaction
+  await setViewport(cdp, 390, 844);
+  const mobileOv = await evalJs(cdp, `({ sw: document.documentElement.scrollWidth, iw: window.innerWidth })`);
+  assert(mobileOv.sw <= mobileOv.iw + 1, `Codelab 390x844 horizontal overflow: scrollWidth=${mobileOv.sw} > innerWidth=${mobileOv.iw}`);
+  await evalJs(cdp, `document.getElementById('drawerToggle')?.click()`);
+  await waitUntil(cdp, `document.getElementById('codelab-sidebar')?.classList.contains('open')`, 'Codelab mobile drawer opens');
+  await cdpKey(cdp, 'Escape');
+  await waitUntil(cdp, `!document.getElementById('codelab-sidebar')?.classList.contains('open')`, 'Codelab mobile drawer closes on Escape');
+  await setViewport(cdp, 1440, 900);
+
   // Launch Live 3D Cockpit link works cleanly
   await evalJs(cdp, `document.querySelector('header a.pill')?.click()`);
   await waitUntil(cdp, `window.__aegisModelsLoaded && document.querySelectorAll('.ws-pkt-row').length >= 1`, 'Codelab -> Live Cockpit transition');
 
   cdp.assertClean('CODELAB');
-  console.log(`[ui-e2e] [PASS] Codelab Suite: navCount=${navCount}, 0 errors, 0 overflows, all steps & links working!`);
+  console.log(`[ui-e2e] [PASS] Codelab Suite: navCount=${navCount}, Dark/Light, 390px zero-overflow, 0 errors!`);
+}
+
+async function runSeason6GateChecks(cdp, liveUrl) {
+  console.log('\n[ui-e2e] === Running Season 6 Frontend Architecture, Responsive & WebGL Gate ===');
+  const distAssetsDir = path.join(ROOT, 'dist', 'assets');
+  const assetFiles = await fsp.readdir(distAssetsDir);
+  const entryFile = assetFiles.find((f) => /^index-.*\.js$/.test(f));
+  assert(entryFile, `Missing split entry bundle index-*.js in ${distAssetsDir}`);
+  const entryStat = await fsp.stat(path.join(distAssetsDir, entryFile));
+  assert(entryStat.size < 380_000, `Entry chunk ${entryFile} exceeded 380 kB budget: ${entryStat.size} bytes`);
+  assert(assetFiles.some((f) => /^vendor-three-.*\.js$/.test(f)), 'Expected vendor-three split chunk');
+
+  cdp.clearTelemetry();
+  await openReady(cdp, liveUrl, 1440, 900);
+
+  // 1. Landmarks, h1, skip link, Spacebar button focus guard
+  const landmarksOk = await evalJs(
+    cdp,
+    `Boolean(document.querySelector('h1') && document.querySelector('main') && document.querySelector('a.skip-link'))`,
+  );
+  assert(landmarksOk, 'Cockpit requires <h1>, <main>, and skip link');
+  await evalJs(cdp, `document.querySelector('button[title*="Kernel X-Ray"]')?.focus()`);
+  const beforePlayLabel = await evalJs(cdp, `document.querySelector('.scrubber-play-btn')?.getAttribute('aria-label')`);
+  await cdpKey(cdp, ' ');
+  await delay(120);
+  const afterPlayLabel = await evalJs(cdp, `document.querySelector('.scrubber-play-btn')?.getAttribute('aria-label')`);
+  assert(beforePlayLabel === afterPlayLabel, 'Spacebar on focused utility button must not toggle simulation playback');
+  await evalJs(cdp, `if (document.querySelector('button[title*="Kernel X-Ray"]')?.getAttribute('aria-pressed') === 'true') document.querySelector('button[title*="Kernel X-Ray"]')?.click(); document.activeElement?.blur();`);
+
+  // 2. DPR=2 Retina split canvas pixel variance on BOTH left & right panes
+  await cdp.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
+  await delay(500);
+  const { data: dpr2B64 } = await cdp.call('Page.captureScreenshot', { format: 'png' });
+  const dpr2Check = await evalJs(
+    cdp,
+    `(async () => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + ${JSON.stringify(dpr2B64)};
+      await img.decode();
+      const cv = document.createElement('canvas');
+      cv.width = img.width;
+      cv.height = img.height;
+      const ctx = cv.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const stats = (x0, y0, x1, y1) => {
+        const d = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+        let sum = 0; let sumSq = 0; let n = 0;
+        for (let i = 0; i < d.length; i += 16) {
+          const lum = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+          sum += lum; sumSq += lum * lum; n += 1;
+        }
+        const mean = sum / Math.max(1, n);
+        return Math.sqrt(Math.max(0, sumSq / Math.max(1, n) - mean * mean));
+      };
+      const halfX = Math.floor(img.width / 2);
+      const y0 = Math.floor(img.height * 0.14);
+      const y1 = Math.floor(img.height * 0.34);
+      return {
+        w: img.width,
+        h: img.height,
+        leftStd: stats(80, y0, halfX - 40, y1),
+        rightStd: stats(halfX + 40, y0, img.width - 80, y1),
+      };
+    })()`,
+  );
+  assert(dpr2Check.w === 2880 && dpr2Check.leftStd > 5 && dpr2Check.rightStd > 5, `DPR=2 split render invalid: ${JSON.stringify(dpr2Check)}`);
+  await setViewport(cdp, 1440, 900);
+
+  // 3. Full mode pauses 3D draw calls while preserving <main>
+  await evalJs(
+    cdp,
+    `(() => {
+      window.__s6DrawCalls = 0;
+      const p = WebGL2RenderingContext?.prototype;
+      if (p && !p.__s6Hooked) {
+        p.__s6Hooked = true;
+        const origE = p.drawElements;
+        p.drawElements = function () { window.__s6DrawCalls++; return origE.apply(this, arguments); };
+        const origA = p.drawArrays;
+        p.drawArrays = function () { window.__s6DrawCalls++; return origA.apply(this, arguments); };
+      }
+      document.querySelector('button[aria-label*="Expand debugger to full"]')?.click();
+    })()`,
+  );
+  await delay(150);
+  await evalJs(cdp, `window.__s6DrawCalls = 0`);
+  await delay(350);
+  const fullState = await evalJs(
+    cdp,
+    `({ calls: window.__s6DrawCalls, mainDisplay: getComputedStyle(document.querySelector('main')).display })`,
+  );
+  assert(fullState.calls === 0 && fullState.mainDisplay !== 'none', `Full mode check failed: ${JSON.stringify(fullState)}`);
+  await evalJs(cdp, `document.querySelector('button[aria-label*="Restore split 3D"]')?.click()`);
+  await delay(250);
+
+  // 4. Policy Sandbox weakened-crash narrative truth on right pane
+  await evalJs(cdp, `Array.from(document.querySelectorAll('.wb-tab')).find((b) => b.textContent?.includes('Policy Sandbox'))?.click()`);
+  await waitUntil(cdp, `Boolean(document.querySelector('[data-rule-id="deny_ivi_motor_write"]'))`, 'Policy Sandbox loaded');
+  await evalJs(cdp, `document.querySelector('[data-rule-id="deny_ivi_motor_write"]')?.click()`);
+  await evalJs(cdp, `document.querySelector('.policy-run-btn')?.click()`);
+  await waitUntil(
+    cdp,
+    `(() => {
+      const badge = document.querySelector('.telemetry-rail.right .rail-badge')?.textContent || '';
+      const strip = document.querySelector('.stage-narrative-strip')?.textContent || '';
+      return /COLLIDED.*WEAKENED/i.test(badge) && /POLICY WEAKENED/i.test(strip);
+    })()`,
+    'Weakened policy experiment reaches COLLIDED (POLICY WEAKENED) without false SAFE STOP',
+    15000,
+  );
+  const weakenedHud = await evalJs(
+    cdp,
+    `({
+      badge: document.querySelector('.telemetry-rail.right .rail-badge')?.textContent || '',
+      strip: document.querySelector('.stage-narrative-strip')?.textContent || '',
+    })`,
+  );
+  assert(
+    !weakenedHud.badge.includes('SAFE STOP') && /COLLIDED.*WEAKENED/i.test(weakenedHud.badge) && /POLICY WEAKENED/i.test(weakenedHud.strip),
+    `False SAFE STOP under weakened policy: ${JSON.stringify(weakenedHud)}`,
+  );
+  await evalJs(cdp, `document.activeElement?.blur()`);
+  await cdpKey(cdp, 'r');
+  await waitUntil(cdp, `(document.querySelector('.phase-pill')?.textContent || '').includes('CRUISING')`, 'Reset after Policy Sandbox truth check');
+
+  // 5. Responsive 1024x768, 768x900, 390x844 zero overflow & zero header collisions/clipping
+  for (const [rw, rh] of [[1024, 768], [768, 900], [390, 844]]) {
+    await setViewport(cdp, rw, rh);
+    const resp = await evalJs(
+      cdp,
+      `(() => {
+        const sw = document.documentElement.scrollWidth;
+        const iw = window.innerWidth;
+        const clipped = [];
+        for (const el of document.querySelectorAll('.top-header button, .top-header select')) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          if (r.right > iw + 2 || r.left < -2) clipped.push(el.getAttribute('aria-label') || el.textContent?.trim());
+        }
+        const tickR = document.querySelector('.timeline-tick')?.getBoundingClientRect();
+        const tourR = document.querySelector('.judge-tour-trigger')?.getBoundingClientRect();
+        const overlap = Boolean(tickR && tourR && !(tickR.right <= tourR.left + 1 || tourR.right <= tickR.left + 1 || tickR.bottom <= tourR.top + 1 || tourR.bottom <= tickR.top + 1));
+        return { sw, iw, clipped, overlap };
+      })()`,
+    );
+    assert(resp.sw <= resp.iw + 1 && resp.clipped.length === 0 && !resp.overlap, `Responsive failure at ${rw}x${rh}: ${JSON.stringify(resp)}`);
+  }
+  await setViewport(cdp, 1440, 900);
+
+  // 6. WebGL context loss recovery overlay & restoration
+  await evalJs(
+    cdp,
+    `(() => {
+      const c = document.querySelector('.split-canvas');
+      c?.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    })()`,
+  );
+  await waitUntil(cdp, `Boolean(document.querySelector('.webgl-recovery'))`, 'WebGL recovery overlay renders on context loss');
+  const idxLoss = cdp.consoleErrors.indexOf('WebGL context lost');
+  if (idxLoss >= 0) cdp.consoleErrors.splice(idxLoss, 1);
+  await evalJs(cdp, `document.querySelector('.split-canvas')?.dispatchEvent(new Event('webglcontextrestored'))`);
+  await waitUntil(cdp, `!document.querySelector('.webgl-recovery')`, 'WebGL recovery overlay dismisses on restore');
+
+  cdp.assertClean('SEASON6_GATES');
+  console.log(`[ui-e2e] [PASS] Season 6 Gates: split bundle=${(entryStat.size / 1024).toFixed(1)}kB, DPR=2, Full pause, Policy truth, 1024/768/390 responsive & WebGL recovery OK!`);
 }
 
 async function main() {
@@ -1793,6 +1991,7 @@ async function main() {
       await runCockpitSuite(cdp, `http://127.0.0.1:${livePort}`, false);
       await runCockpitSuite(cdp, `http://127.0.0.1:${staticPort}`, true);
       await runCodelabSuite(cdp, `http://127.0.0.1:${staticPort}`);
+      await runSeason6GateChecks(cdp, `http://127.0.0.1:${livePort}`);
       console.log('\n[PASS] ALL UI & WIRESHARK EXHAUSTIVE E2E SUITES PASSED WITH 0 ERRORS!');
     }
   } finally {

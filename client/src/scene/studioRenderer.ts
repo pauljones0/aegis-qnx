@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { Pass } from 'three/examples/jsm/postprocessing/Pass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 
 export type StudioTheme = 'dark' | 'light';
@@ -10,6 +11,34 @@ export interface StudioEnvironmentHandle {
   texture: THREE.Texture;
   dispose: () => void;
 }
+
+const environmentCache = new WeakMap<THREE.WebGLRenderer, Map<StudioTheme, StudioEnvironmentHandle>>();
+
+export function acquireStudioEnvironment(
+  renderer: THREE.WebGLRenderer,
+  theme: StudioTheme,
+): StudioEnvironmentHandle {
+  let themes = environmentCache.get(renderer);
+  if (!themes) {
+    themes = new Map();
+    environmentCache.set(renderer, themes);
+  }
+  let cached = themes.get(theme);
+  if (!cached) {
+    cached = createStudioEnvironment(renderer, theme);
+    themes.set(theme, cached);
+  }
+  return { texture: cached.texture, dispose: () => {} };
+}
+
+export function disposeStudioEnvironments(renderer: THREE.WebGLRenderer): void {
+  const themes = environmentCache.get(renderer);
+  if (!themes) return;
+  for (const environment of themes.values()) environment.dispose();
+  environmentCache.delete(renderer);
+}
+
+let sharedAsphaltGrain: HTMLCanvasElement | null = null;
 
 export interface AsphaltTexturePair {
   map: THREE.CanvasTexture;
@@ -105,8 +134,11 @@ class SplitRenderPass extends Pass {
   private readonly leftCamera: THREE.PerspectiveCamera;
   private readonly rightScene: THREE.Scene;
   private readonly rightCamera: THREE.PerspectiveCamera;
-  private cssW = 1280;
-  private cssH = 520;
+  private readonly logicalSize = new THREE.Vector2();
+  private readonly oldViewport = new THREE.Vector4();
+  private readonly oldScissor = new THREE.Vector4();
+  private readonly oldTargetViewport = new THREE.Vector4();
+  private readonly oldTargetScissor = new THREE.Vector4();
 
   constructor(
     leftScene: THREE.Scene,
@@ -122,44 +154,74 @@ class SplitRenderPass extends Pass {
     this.needsSwap = false;
   }
 
-  override setSize(width: number, height: number): void {
-    this.cssW = Math.max(2, width);
-    this.cssH = Math.max(2, height);
-  }
-
   override render(
     renderer: THREE.WebGLRenderer,
     _writeBuffer: THREE.WebGLRenderTarget,
     readBuffer: THREE.WebGLRenderTarget,
   ): void {
     const oldAutoClear = renderer.autoClear;
+    const oldScissorTest = renderer.getScissorTest();
+    renderer.getViewport(this.oldViewport);
+    renderer.getScissor(this.oldScissor);
     renderer.autoClear = false;
-    renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
 
-    const rtW = this.renderToScreen ? this.cssW : readBuffer.width;
-    const rtH = this.renderToScreen ? this.cssH : readBuffer.height;
-    const halfW = Math.floor(rtW / 2);
-    const rightW = rtW - halfW;
+    if (!this.renderToScreen) {
+      const rtW = readBuffer.width;
+      const rtH = readBuffer.height;
+      const halfW = Math.floor(rtW / 2);
+      const rightW = rtW - halfW;
+      this.oldTargetViewport.copy(readBuffer.viewport);
+      this.oldTargetScissor.copy(readBuffer.scissor);
+      const oldTargetScissorTest = readBuffer.scissorTest;
 
-    this.leftCamera.aspect = Math.max(0.4, halfW / Math.max(1, rtH));
-    this.leftCamera.updateProjectionMatrix();
-    this.rightCamera.aspect = Math.max(0.4, rightW / Math.max(1, rtH));
-    this.rightCamera.updateProjectionMatrix();
+      this.leftCamera.aspect = Math.max(0.4, halfW / Math.max(1, rtH));
+      this.leftCamera.updateProjectionMatrix();
+      this.rightCamera.aspect = Math.max(0.4, rightW / Math.max(1, rtH));
+      this.rightCamera.updateProjectionMatrix();
 
-    renderer.setScissorTest(true);
+      readBuffer.scissorTest = true;
+      readBuffer.viewport.set(0, 0, halfW, rtH);
+      readBuffer.scissor.set(0, 0, halfW, rtH);
+      renderer.setRenderTarget(readBuffer);
+      renderer.clear(true, true, false);
+      renderer.render(this.leftScene, this.leftCamera);
 
-    renderer.setViewport(0, 0, halfW, rtH);
-    renderer.setScissor(0, 0, halfW, rtH);
-    renderer.clear(true, true, false);
-    renderer.render(this.leftScene, this.leftCamera);
+      readBuffer.viewport.set(halfW, 0, rightW, rtH);
+      readBuffer.scissor.set(halfW, 0, rightW, rtH);
+      renderer.setRenderTarget(readBuffer);
+      renderer.clear(true, true, false);
+      renderer.render(this.rightScene, this.rightCamera);
 
-    renderer.setViewport(halfW, 0, rightW, rtH);
-    renderer.setScissor(halfW, 0, rightW, rtH);
-    renderer.clear(true, true, false);
-    renderer.render(this.rightScene, this.rightCamera);
+      readBuffer.viewport.copy(this.oldTargetViewport);
+      readBuffer.scissor.copy(this.oldTargetScissor);
+      readBuffer.scissorTest = oldTargetScissorTest;
+      renderer.setRenderTarget(readBuffer);
+    } else {
+      renderer.getSize(this.logicalSize);
+      const width = Math.max(2, this.logicalSize.x);
+      const height = Math.max(2, this.logicalSize.y);
+      const halfW = Math.floor(width / 2);
+      const rightW = width - halfW;
+      this.leftCamera.aspect = Math.max(0.4, halfW / height);
+      this.leftCamera.updateProjectionMatrix();
+      this.rightCamera.aspect = Math.max(0.4, rightW / height);
+      this.rightCamera.updateProjectionMatrix();
+      renderer.setRenderTarget(null);
+      renderer.setScissorTest(true);
+      renderer.setViewport(0, 0, halfW, height);
+      renderer.setScissor(0, 0, halfW, height);
+      renderer.clear(true, true, false);
+      renderer.render(this.leftScene, this.leftCamera);
+      renderer.setViewport(halfW, 0, rightW, height);
+      renderer.setScissor(halfW, 0, rightW, height);
+      renderer.clear(true, true, false);
+      renderer.render(this.rightScene, this.rightCamera);
+    }
 
-    renderer.setScissorTest(false);
-    renderer.setViewport(0, 0, rtW, rtH);
+    renderer.setRenderTarget(null);
+    renderer.setViewport(this.oldViewport);
+    renderer.setScissor(this.oldScissor);
+    renderer.setScissorTest(oldScissorTest);
     renderer.autoClear = oldAutoClear;
   }
 }
@@ -178,8 +240,10 @@ export class SplitBloomComposer {
   private composer: EffectComposer | null = null;
   private splitPass: SplitRenderPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private seamPass: ShaderPass | null = null;
   private outputPass: OutputPass | null = null;
   private useComposer = true;
+  private pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   private width = 1280;
   private height = 520;
 
@@ -200,13 +264,39 @@ export class SplitBloomComposer {
       this.composer = new EffectComposer(renderer);
       this.splitPass = new SplitRenderPass(leftScene, leftCamera, rightScene, rightCamera);
       this.bloomPass = new UnrealBloomPass(new THREE.Vector2(640, 260), 0.24, 0.28, 1.22);
+      this.seamPass = new ShaderPass({
+        uniforms: {
+          tDiffuse: { value: null },
+          uTexelX: { value: 1 / 1280 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D tDiffuse;
+          uniform float uTexelX;
+          varying vec2 vUv;
+          void main() {
+            vec4 color = texture2D(tDiffuse, vUv);
+            float seamMask = smoothstep(0.0, uTexelX * 2.0, abs(vUv.x - 0.5));
+            color.rgb *= mix(0.64, 1.0, seamMask);
+            gl_FragColor = color;
+          }
+        `,
+      });
       this.outputPass = new OutputPass();
 
       this.composer.addPass(this.splitPass);
       this.composer.addPass(this.bloomPass);
+      this.composer.addPass(this.seamPass);
       this.composer.addPass(this.outputPass);
     } catch {
       this.useComposer = false;
+      this.composer?.dispose();
       this.composer = null;
     }
   }
@@ -227,11 +317,18 @@ export class SplitBloomComposer {
   setSize(w: number, h: number): void {
     this.width = Math.max(2, w);
     this.height = Math.max(2, h);
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    if (this.renderer.getPixelRatio() !== pixelRatio) this.renderer.setPixelRatio(pixelRatio);
     if (this.composer) {
+      if (this.pixelRatio !== pixelRatio) this.composer.setPixelRatio(pixelRatio);
       this.composer.setSize(this.width, this.height);
     }
+    this.pixelRatio = pixelRatio;
     if (this.bloomPass) {
       this.bloomPass.resolution.set(Math.max(2, Math.floor(this.width * 0.5)), Math.max(2, Math.floor(this.height * 0.5)));
+    }
+    if (this.seamPass) {
+      this.seamPass.uniforms.uTexelX.value = 1 / Math.max(2, this.width * pixelRatio);
     }
   }
 
@@ -266,6 +363,7 @@ export class SplitBloomComposer {
 
   dispose(): void {
     this.bloomPass?.dispose();
+    this.seamPass?.dispose();
     this.outputPass?.dispose();
     this.splitPass?.dispose();
     this.composer?.dispose();
@@ -363,19 +461,40 @@ export function createAsphaltTextures(maxAnisotropy = 4): AsphaltTexturePair {
     rctx.fillStyle = rGrad;
     rctx.fillRect(0, 0, size, size);
 
-    for (let i = 0; i < 14000; i += 1) {
-      const x = nextRand() * size;
-      const y = nextRand() * size;
-      const v = nextRand();
-      const s = v > 0.86 ? 2 : 1;
-      const shade = Math.floor(24 + v * 20);
-      actx.fillStyle = `rgb(${shade}, ${shade + 2}, ${shade + 5})`;
-      actx.fillRect(x, y, s, s);
-
-      const rv = Math.floor(172 + v * 72);
-      rctx.fillStyle = `rgb(${rv}, ${rv}, ${rv})`;
-      rctx.fillRect(x, y, s, s);
+    if (!sharedAsphaltGrain) {
+      const grainCanvas = document.createElement('canvas');
+      grainCanvas.width = size;
+      grainCanvas.height = size;
+      const grainCtx = grainCanvas.getContext('2d');
+      if (grainCtx) {
+        const grainImage = grainCtx.createImageData(size, size);
+        const pixels = grainImage.data;
+        for (let i = 0; i < 14000; i += 1) {
+          const x = Math.floor(nextRand() * size);
+          const y = Math.floor(nextRand() * size);
+          const v = nextRand();
+          const shade = Math.floor(24 + v * 20);
+          const offset = (y * size + x) * 4;
+          pixels[offset] = shade;
+          pixels[offset + 1] = shade + 2;
+          pixels[offset + 2] = shade + 5;
+          pixels[offset + 3] = 255;
+          if (v > 0.86 && x + 1 < size) {
+            pixels[offset + 4] = shade;
+            pixels[offset + 5] = shade + 2;
+            pixels[offset + 6] = shade + 5;
+            pixels[offset + 7] = 255;
+          }
+        }
+        grainCtx.putImageData(grainImage, 0, 0);
+      }
+      sharedAsphaltGrain = grainCanvas;
     }
+    actx.drawImage(sharedAsphaltGrain, 0, 0);
+    rctx.save();
+    rctx.globalCompositeOperation = 'soft-light';
+    rctx.drawImage(sharedAsphaltGrain, 0, 0);
+    rctx.restore();
   }
 
   const map = new THREE.CanvasTexture(albedoCanvas);
@@ -397,8 +516,11 @@ export function createAsphaltTextures(maxAnisotropy = 4): AsphaltTexturePair {
     lightCtx.drawImage(albedoCanvas, 0, 0);
   }
   const lightMap = new THREE.CanvasTexture(lightCanvas);
-  lightMap.copy(map);
-  lightMap.source = new THREE.Source(lightCanvas);
+  lightMap.colorSpace = THREE.SRGBColorSpace;
+  lightMap.wrapS = THREE.RepeatWrapping;
+  lightMap.wrapT = THREE.RepeatWrapping;
+  lightMap.repeat.set(3, 38);
+  lightMap.anisotropy = maxAnisotropy;
   lightMap.needsUpdate = true;
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);

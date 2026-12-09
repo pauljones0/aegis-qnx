@@ -4,6 +4,9 @@ const CORRIDOR_SEGMENTS = 38;
 const CUTIN_SEGMENTS = 24;
 const LIDAR_RAYS = 180;
 const LIDAR_RINGS = 5;
+const LIDAR_RING_SLOPES = [-0.018, -0.03, -0.046, -0.068, -0.1];
+const LIDAR_SIN = new Float32Array(LIDAR_RAYS);
+const LIDAR_COS = new Float32Array(LIDAR_RAYS);
 const SCENE_M_PER_M = 0.72;
 
 export interface PerceptionTarget {
@@ -113,6 +116,7 @@ export class FsdOverlays {
   private readonly ttcCanvas: HTMLCanvasElement | null = null;
   private readonly ttcTex: THREE.CanvasTexture | null = null;
   private lastTtcKey = '';
+  private lastTtcDrawAt = 0;
 
   // QNX emerald containment corridor walls, Monolithic crash shockwave + fault light, ground halo
   private readonly containWalls: THREE.Mesh[] = [];
@@ -364,9 +368,9 @@ export class FsdOverlays {
           uniform float uPhase;
           uniform float uOpacity;
           void main() {
-            vec2 p = vec2(vPos.x, vPos.y - 0.5); // origin near Ego sensor
+            vec2 p = vec2(vPos.x, 15.68 - vPos.y);
             float r = length(p);
-            float forwardMask = smoothstep(-0.2, 0.35, vPos.y / max(1.0, r));
+            float forwardMask = smoothstep(-0.2, 0.35, p.y / max(1.0, r));
             float w1 = fract(uPhase);
             float w2 = fract(uPhase + 0.5);
             float ring1 = smoothstep(0.32, 0.0, abs(r - (4.0 + w1 * 24.0))) * (1.0 - w1);
@@ -622,6 +626,9 @@ export class FsdOverlays {
     const ttcTxt = t.mode === 'lost' ? 'NO PERCEPTION' : t.mode === 'impact' ? 'IMPACT' : t.mode === 'stopped' ? 'HELD · 0 m/s' : t.ttcSec === null ? 'TTC ∞' : `TTC ${t.ttcSec.toFixed(1)} s`;
     const key = `${this.theme}|${t.mode}|${t.distM.toFixed(1)}|${ttcTxt}|${t.closingMps.toFixed(1)}`;
     if (key === this.lastTtcKey) return;
+    const now = performance.now();
+    if (now - this.lastTtcDrawAt < 100) return;
+    this.lastTtcDrawAt = now;
     this.lastTtcKey = key;
     const ctx = this.ttcCanvas.getContext('2d');
     if (!ctx) return;
@@ -658,15 +665,38 @@ export class FsdOverlays {
     this.targetBoxMat.color.set(isLight ? boxLightHex : accent);
   }
 
-  updatePerceptionTarget(t: PerceptionTarget): void {
+  updatePerceptionTarget(t: PerceptionTarget, showCallout = true, xrayOpen = false): void {
     this.targetBox.visible = t.visible;
-    this.ttcSprite.visible = t.visible;
+    this.ttcSprite.visible = t.visible && showCallout;
     if (!t.visible) return;
     this.targetBox.position.set(t.x, 0.02, t.z);
     this.targetBox.scale.set(t.hw * 2 + 0.24, t.h + 0.12, t.hl * 2 + 0.24);
     this.targetBoxMat.opacity = t.mode === 'lost' ? 0.55 : 0.95;
-    this.ttcSprite.position.set(t.x, t.h + 0.35, t.z - t.hl * 0.6);
+    if (xrayOpen) {
+      this.ttcSprite.position.set(t.x, Math.max(1.35, t.h - 0.18), t.z - t.hl * 0.6);
+      this.ttcSprite.scale.set(0.25, 0.064, 1);
+    } else {
+      this.ttcSprite.position.set(t.x, t.h + 0.35, t.z - t.hl * 0.6);
+      this.ttcSprite.scale.set(0.30, 0.0775, 1);
+    }
     this.drawTtcLabel(t);
+  }
+
+  hideAll(): void {
+    this.safeBarMat.opacity = 0;
+    this.safeWallMat.uniforms.uOpacity.value = 0;
+    this.cutInMesh.visible = false;
+    this.crashRippleMesh.visible = false;
+    if (this.scanPlaneMesh) this.scanPlaneMesh.visible = false;
+    if (this.targetArcMesh) this.targetArcMesh.visible = false;
+    if (this.lidarCloudPoints) this.lidarCloudPoints.visible = false;
+    if (this.rangeRingMesh) this.rangeRingMesh.visible = false;
+    this.targetBox.visible = false;
+    this.ttcSprite.visible = false;
+    for (const wall of this.containWalls) wall.visible = false;
+    this.shockMesh.visible = false;
+    this.faultLight.intensity = 0;
+    this.haloMesh.visible = false;
   }
 
   updateContainment(active: boolean, egoX: number, lengthZ: number, nowSec: number, watchdog: boolean): void {
@@ -690,8 +720,10 @@ export class FsdOverlays {
     this.containMat.uniforms.uTime.value = nowSec;
   }
 
-  updateShockwave(collided: boolean, faulted: boolean, nowSec: number): void {
+  updateShockwave(collided: boolean, faulted: boolean, nowSec: number, egoX = 0): void {
     const isLight = this.theme === 'light';
+    this.shockMesh.position.x = egoX;
+    this.faultLight.position.x = egoX;
     if (collided && !this.isQnx) {
       const life = (nowSec * 0.8) % 1;
       const rad = 0.8 + life * 6.2;
@@ -748,6 +780,7 @@ export class FsdOverlays {
 
   setTheme(theme: 'dark' | 'light'): void {
     this.theme = theme;
+    this.lastTtcKey = '';
     this.corridorMat.uniforms.uLight.value = theme === 'light' ? 1 : 0;
     if (this.lidarCloudMat) {
       this.lidarCloudMat.size = theme === 'light' ? 0.38 : 0.18;
@@ -849,15 +882,15 @@ export class FsdOverlays {
     }
   }
 
-  updateCutInRibbon(tick: number, hazardZ: number, nowSec: number): void {
-    if (tick >= 14 && tick <= 30) {
+  updateCutInRibbon(hazard: boolean, cutInProgress: number, hazardZ: number, nowSec: number): void {
+    if (hazard && cutInProgress < 0.99) {
       const attr = this.cutInGeo.getAttribute('position') as THREE.BufferAttribute;
       const arr = attr.array as Float32Array;
       const widthHalf = 0.22;
       for (let i = 0; i <= CUTIN_SEGMENTS; i += 1) {
         const u = i / CUTIN_SEGMENTS;
         const mergeU = u * u * (3 - 2 * u);
-        const cx = -3.7 * (1.0 - mergeU);
+        const cx = -3.8 * (1.0 - mergeU);
         const cz = hazardZ - 5.2 + u * 4.8;
         const vIdx = i * 6;
         arr[vIdx + 0] = cx - widthHalf;
@@ -868,7 +901,7 @@ export class FsdOverlays {
         arr[vIdx + 5] = cz;
       }
       attr.needsUpdate = true;
-      const fadeOut = tick <= 26 ? 0.82 : Math.max(0, 0.82 * (1 - (tick - 26) / 4));
+      const fadeOut = Math.max(0, 0.82 * (1 - cutInProgress * 0.72));
       this.cutInMat.uniforms.uOpacity.value = fadeOut;
       this.cutInMat.uniforms.uTime.value = nowSec;
       this.cutInMesh.visible = fadeOut > 0.01;
@@ -878,8 +911,9 @@ export class FsdOverlays {
     }
   }
 
-  updateCrashRipple(collided: boolean, nowSec: number): void {
+  updateCrashRipple(collided: boolean, nowSec: number, egoX = 0): void {
     this.crashRippleMesh.visible = collided;
+    this.crashRippleMesh.position.x = egoX;
     this.crashRippleMat.uniforms.uOpacity.value = collided ? 0.86 : 0.0;
     this.crashRippleMat.uniforms.uTime.value = nowSec;
   }
@@ -890,8 +924,10 @@ export class FsdOverlays {
     hazardZ: number,
     nowSec: number,
     respawnFlash: number,
+    egoX = 0,
   ): void {
     if (!this.scanPlaneMesh || !this.scanPlaneMat || !this.targetArcMesh || !this.targetArcMat) return;
+    this.scanPlaneMesh.position.x = egoX;
     this.scanPlaneMesh.visible = lidarAlive;
     this.targetArcMesh.visible = lidarAlive;
     if (!lidarAlive) return;
@@ -900,12 +936,13 @@ export class FsdOverlays {
     const isLight = this.theme === 'light';
     const baseTeal = isLight ? 0x0b5d56 : 0x14b8a6;
     const brightTeal = isLight ? 0x0d7a70 : 0x2dd4bf;
+    const flashHex = isLight ? 0xb45309 : 0xf59e0b;
     this.scanPlaneMat.uniforms.uPhase.value = nowSec * 0.48;
     this.scanPlaneMat.uniforms.uOpacity.value = flash ? 0.82 : (isLight ? 0.80 : 0.46);
-    this.scanPlaneMat.uniforms.uColor.value.setHex(flash ? 0xb45309 : baseTeal);
+    this.scanPlaneMat.uniforms.uColor.value.setHex(flash ? flashHex : baseTeal);
 
     this.targetArcMesh.position.set(hazardX, 0.82, hazardZ - 2.45);
-    this.targetArcMat.uniforms.uColor.value.setHex(flash ? 0xb45309 : brightTeal);
+    this.targetArcMat.uniforms.uColor.value.setHex(flash ? flashHex : brightTeal);
     this.targetArcMat.uniforms.uOpacity.value = flash ? 0.90 : (isLight ? 0.84 : 0.45);
   }
 
@@ -950,16 +987,20 @@ export class FsdOverlays {
     const oy = 1.56;
     const oz = 0.32;
     const maxRange = 64.0;
-    const ringSlopes = [-0.018, -0.03, -0.046, -0.068, -0.1];
+    const ringSlopes = LIDAR_RING_SLOPES;
     const sweepSpin = nowSec * 1.4;
+    for (let r = 0; r < LIDAR_RAYS; r += 1) {
+      const theta = ((r / LIDAR_RAYS) * Math.PI * 2 + sweepSpin) % (Math.PI * 2);
+      LIDAR_COS[r] = Math.cos(theta);
+      LIDAR_SIN[r] = Math.sin(theta);
+    }
 
     let ptIdx = 0;
     for (let ring = 0; ring < LIDAR_RINGS; ring += 1) {
       const dySlope = ringSlopes[ring];
       for (let r = 0; r < LIDAR_RAYS; r += 1) {
-        const theta = ((r / LIDAR_RAYS) * Math.PI * 2 + sweepSpin) % (Math.PI * 2);
-        const dx = Math.sin(theta);
-        const dz = Math.cos(theta);
+        const dx = LIDAR_SIN[r];
+        const dz = LIDAR_COS[r];
 
         let bestT = maxRange;
         let hitKind = 0; // 0=sky/far, 1=ground, 2=rail, 3=vehicle/hazard
@@ -973,9 +1014,9 @@ export class FsdOverlays {
           }
         }
 
-        // Guardrail intersections |x| = 5.85 (aligned to visible road edges)
+        // Guardrail intersections |x| = 5.70 (aligned to outer road edges)
         if (Math.abs(dx) > 0.05) {
-          const rx = dx > 0 ? 5.85 : -5.85;
+          const rx = dx > 0 ? 5.7 : -5.7;
           const tr = (rx - ox) / dx;
           const hy = oy + tr * dySlope;
           if (tr > 2.0 && tr < bestT && hy >= 0.04 && hy <= 1.55) {

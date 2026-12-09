@@ -61,6 +61,7 @@ export function FaultInjectorBar({
   const [trayHover, setTrayHover] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const overflowRef = useRef<HTMLDivElement | null>(null);
+  const overflowBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!overflowOpen) return;
@@ -69,11 +70,25 @@ export function FaultInjectorBar({
         setOverflowOpen(false);
       }
     };
+    const onEsc = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setOverflowOpen(false);
+        overflowBtnRef.current?.focus();
+      }
+    };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onEsc, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onEsc, true);
+    };
   }, [overflowOpen]);
 
-  const secondaryChips = FAULT_CHIPS.filter((c) => !PRIMARY_INLINE_FAULTS.has(c.id));
+  const menuChips = FAULT_CHIPS.filter(
+    (c) => !PRIMARY_INLINE_FAULTS.has(c.id) || (stagedFaults.length > 0 && stagedFaults.includes(c.id)),
+  );
 
   return (
     <div className="ws-injector-bar" role="toolbar" aria-label="Debugger fault injection palette">
@@ -128,6 +143,7 @@ export function FaultInjectorBar({
         {/* Compact overflow menu at narrower viewports (<= 1480px) so qnx> CLI keeps >=240px */}
         <div className="ws-fault-overflow" ref={overflowRef}>
           <button
+            ref={overflowBtnRef}
             type="button"
             className={`ws-action-btn ws-overflow-btn ${overflowOpen || stagedFaults.length > 0 ? 'active' : ''}`}
             onClick={() => setOverflowOpen((v) => !v)}
@@ -142,7 +158,7 @@ export function FaultInjectorBar({
             <div className="ws-fault-overflow-menu" role="menu" aria-label="Secondary fault injections">
               <div className="ws-overflow-head mono">Fault Injection &amp; Storm Staging</div>
               <div className="ws-overflow-list">
-                {secondaryChips.map((chip) => {
+                {menuChips.map((chip) => {
                   const isStaged = stagedFaults.includes(chip.id);
                   return (
                     <div key={chip.id} className={`ws-fault-chip-wrap tone-${chip.tone}`}>
@@ -201,7 +217,11 @@ export function FaultInjectorBar({
             e.dataTransfer.dropEffect = 'copy';
             if (!trayHover) setTrayHover(true);
           }}
-          onDragLeave={() => setTrayHover(false)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setTrayHover(false);
+            }
+          }}
           onDrop={(e) => {
             e.preventDefault();
             setTrayHover(false);
@@ -269,6 +289,8 @@ export function FaultInjectorBar({
         <div className="ws-source-switch" role="group" aria-label="Kernel trace source">
           <button
             type="button"
+            aria-pressed={traceSource === 'fused'}
+            disabled={traceLoading}
             className={`ws-src-btn ${traceSource === 'fused' ? 'active' : ''}`}
             onClick={() => onSwitchTraceSource('fused')}
             title="Interleave real QNX C11 wire taps with correlated .kev kernel events"
@@ -277,6 +299,8 @@ export function FaultInjectorBar({
           </button>
           <button
             type="button"
+            aria-pressed={traceSource === 'live_ipc'}
+            disabled={traceLoading}
             className={`ws-src-btn ${traceSource === 'live_ipc' ? 'active' : ''}`}
             onClick={() => onSwitchTraceSource('live_ipc')}
             title="C11 resource manager wire payloads only"
@@ -285,12 +309,17 @@ export function FaultInjectorBar({
           </button>
           <button
             type="button"
+            aria-pressed={traceSource === 'raw_kev'}
+            disabled={traceLoading}
             className={`ws-src-btn ${traceSource === 'raw_kev' ? 'active' : ''}`}
             onClick={() => onSwitchTraceSource('raw_kev')}
             title="Load full 50k+ event raw QNX tracelogger .kev binary capture"
           >
             {traceLoading ? '.kev…' : 'Raw .kev'}
           </button>
+          {traceSource === 'uploaded_trace' && (
+            <span className="ws-src-tag t-kev mono" title="External trace loaded">UPLOADED</span>
+          )}
           <span className="ws-pkt-badge mono" title="Loaded trace events/packets">
             {packetCount.toLocaleString()} pkts
           </span>

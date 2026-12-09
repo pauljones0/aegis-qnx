@@ -222,6 +222,7 @@ export function CryptographicProofView({
   const [user, setUser] = useState<string>('root');
   const [busyMsg, setBusyMsg] = useState<string>('');
   const [errMsg, setErrMsg] = useState<string>('');
+  const [isBusy, setIsBusy] = useState<boolean>(false);
   const [dropHover, setDropHover] = useState<boolean>(false);
   const prevModeRef = useRef<TargetConnectionMode>(targetStatus.mode || 'offline');
 
@@ -248,24 +249,48 @@ export function CryptographicProofView({
   };
 
   const handleAttach = async () => {
+    if (isBusy) return;
     setErrMsg('');
+    const defaultPort = attachMode === 'qconn' ? 8000 : attachMode === 'ssh_tracelogger' ? 2222 : 9101;
+    let parsedPort = defaultPort;
+    if (attachMode !== 'offline') {
+      const trimmed = port.trim();
+      if (trimmed.length > 0) {
+        if (!/^\d+$/.test(trimmed)) {
+          setBusyMsg('');
+          setErrMsg('Invalid port: enter an integer from 1 to 65535.');
+          return;
+        }
+        parsedPort = Number(trimmed);
+        if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+          setBusyMsg('');
+          setErrMsg('Invalid port: enter an integer from 1 to 65535.');
+          return;
+        }
+      }
+    }
+    setIsBusy(true);
     setBusyMsg(`Attaching (${attachMode})…`);
     try {
       const res = await onConnectTarget({
         mode: attachMode,
-        host,
-        port: Number(port) || 9101,
-        user,
+        host: host.trim() || '127.0.0.1',
+        port: parsedPort,
+        user: user.trim() || 'root',
       });
       setBusyMsg(`Attached cleanly: ${res.transport}`);
     } catch (e) {
       setBusyMsg('');
       setErrMsg(e instanceof Error ? e.message : 'Attach failed');
+    } finally {
+      setIsBusy(false);
     }
   };
 
   const handlePull = async () => {
+    if (isBusy) return;
     setErrMsg('');
+    setIsBusy(true);
     setBusyMsg('Recording 2s live tracelogger .kev from QNX target…');
     try {
       const count = await onPullLiveKev(2);
@@ -273,13 +298,16 @@ export function CryptographicProofView({
     } catch (e) {
       setBusyMsg('');
       setErrMsg(e instanceof Error ? e.message : 'Live .kev pull failed');
+    } finally {
+      setIsBusy(false);
     }
   };
 
   const handleFiles = async (files: FileList | null) => {
     const file = files?.[0];
-    if (!file) return;
+    if (!file || isBusy) return;
     setErrMsg('');
+    setIsBusy(true);
     setBusyMsg(`Parsing ${file.name}…`);
     try {
       const msg = await onImportTraceFile(file);
@@ -287,6 +315,8 @@ export function CryptographicProofView({
     } catch (e) {
       setBusyMsg('');
       setErrMsg(e instanceof Error ? e.message : 'Trace file parse error');
+    } finally {
+      setIsBusy(false);
     }
   };
 
@@ -315,7 +345,8 @@ export function CryptographicProofView({
                 <button
                   key={m}
                   type="button"
-                  disabled={disabledLive}
+                  disabled={disabledLive || isBusy}
+                  aria-pressed={attachMode === m}
                   className={`pill-btn subtle ${attachMode === m ? 'active-pill' : ''}`}
                   title={disabledLive ? 'Requires local npm run live bridge (disabled on static bundle)' : label}
                   onClick={() => handleModePick(m)}
@@ -335,24 +366,24 @@ export function CryptographicProofView({
             <div className="target-form-row">
               <label className="target-input-lbl mono">
                 Host
-                <input type="text" value={host} onChange={(e) => setHost(e.target.value)} />
+                <input type="text" value={host} autoComplete="off" onChange={(e) => setHost(e.target.value)} />
               </label>
               <label className="target-input-lbl mono">
                 Port
-                <input type="number" value={port} onChange={(e) => setPort(e.target.value)} style={{ width: 82 }} />
+                <input type="number" min={1} max={65535} value={port} autoComplete="off" onChange={(e) => setPort(e.target.value)} style={{ width: 82 }} />
               </label>
               {attachMode === 'ssh_tracelogger' && (
                 <label className="target-input-lbl mono">
                   User
-                  <input type="text" value={user} onChange={(e) => setUser(e.target.value)} style={{ width: 82 }} />
+                  <input type="text" value={user} autoComplete="off" onChange={(e) => setUser(e.target.value)} style={{ width: 82 }} />
                 </label>
               )}
-              <button type="button" className="ws-inject-btn" onClick={() => void handleAttach()}>
+              <button type="button" className="ws-inject-btn" disabled={isBusy} onClick={() => void handleAttach()}>
                 <PlugZap size={12} />
-                <span>Attach Target</span>
+                <span>{isBusy ? 'Working…' : 'Attach Target'}</span>
               </button>
               {attachMode !== 'qconn' && (
-                <button type="button" className="pill-btn subtle" onClick={() => void handlePull()}>
+                <button type="button" className="pill-btn subtle" disabled={isBusy} onClick={() => void handlePull()}>
                   <RefreshCw size={12} />
                   <span>Pull 2s .kev</span>
                 </button>
@@ -362,7 +393,7 @@ export function CryptographicProofView({
 
           {attachMode === 'offline' && (
             <div className="target-form-row">
-              <button type="button" className="pill-btn subtle" onClick={() => void handleAttach()}>
+              <button type="button" className="pill-btn subtle" disabled={isBusy} onClick={() => void handleAttach()}>
                 Interactive Sandbox (Calibrated)
               </button>
             </div>
@@ -370,18 +401,31 @@ export function CryptographicProofView({
 
           {/* Browser Offline .kev / .pcapng Dropzone */}
           <div
+            role="button"
+            tabIndex={0}
+            aria-label="Drop or select a QNX .kev or .pcapng trace file"
             className={`kev-dropzone ${dropHover ? 'hover' : ''}`}
             onDragOver={(e) => {
               e.preventDefault();
               setDropHover(true);
             }}
-            onDragLeave={() => setDropHover(false)}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setDropHover(false);
+              }
+            }}
             onDrop={(e) => {
               e.preventDefault();
               setDropHover(false);
               void handleFiles(e.dataTransfer.files);
             }}
             onClick={() => fileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
           >
             <Upload size={14} />
             <span>
@@ -420,7 +464,7 @@ export function CryptographicProofView({
           </div>
 
           {(busyMsg || errMsg) && (
-            <div className={`mono target-feedback ${errMsg ? 'err-text' : 'ok-text'}`}>
+            <div role={errMsg ? 'alert' : 'status'} aria-live="polite" className={`mono target-feedback ${errMsg ? 'err-text' : 'ok-text'}`}>
               {errMsg || busyMsg}
             </div>
           )}
@@ -439,6 +483,11 @@ export function CryptographicProofView({
 
         <div className="evidence-card">
           <div className="card-kicker">SHA-256 Verified QNX 8.0 Captures ({evidence?.checksums.length ?? 0} files)</div>
+          {!evidence ? (
+            <div className="muted-caption">Loading SHA-256 capture checksums…</div>
+          ) : evidence.checksums.length === 0 ? (
+            <div className="muted-caption">No checksum entries reported by active target.</div>
+          ) : null}
           {(evidence?.checksums ?? []).map((item) => {
             const isOk = item.verified !== false;
             return (
@@ -539,14 +588,14 @@ export function CryptographicProofView({
                         title={bwNote ?? undefined}
                       >
                         {row.brakeWrite}
-                        {bwNote && <Info size={12} className="ability-info-icon" />}
+                        {bwNote && <Info size={12} className="ability-info-icon" aria-hidden="true" />}
                       </td>
                       <td
                         className={`mono ${row.motorWrite.includes('N') ? 'ok-text' : 'err-text'} ${mwNote ? 'ability-annotated' : ''}`}
                         title={mwNote ?? undefined}
                       >
                         {row.motorWrite}
-                        {mwNote && <Info size={12} className="ability-info-icon" />}
+                        {mwNote && <Info size={12} className="ability-info-icon" aria-hidden="true" />}
                         {row.name === 'aegis-brake' && mwNote && <span className="ability-interlock-tag mono">TORQUE_CUT</span>}
                       </td>
                       <td className={`mono ${row.lidarRead.includes('N') ? 'ok-text' : 'muted-caption'}`}>
@@ -559,7 +608,7 @@ export function CryptographicProofView({
             </table>
             <div className="ability-legend">
               <div className="ability-note ok">
-                <Info size={11} />
+                <Info size={11} aria-hidden="true" />
                 <span>
                   <b className="mono">aegis-brake · motor_write RNLI</b> is intentional least privilege: the AEB actuator
                   must assert <code>DCMD_AEGIS_TORQUE_CUT</code> on the motor ECU (brake → motor interlock) — granted only in
@@ -567,7 +616,7 @@ export function CryptographicProofView({
                 </span>
               </div>
               <div className="ability-note crit">
-                <Info size={11} />
+                <Info size={11} aria-hidden="true" />
                 <span>
                   <b className="mono">aegis-infotainment (UID 200) · --LI</b> on every actuator write = <b>DENY</b>: no root
                   or non-root grant, locked &amp; inherited, so all UID-200 devctl spoofs return <code>EPERM</code>.

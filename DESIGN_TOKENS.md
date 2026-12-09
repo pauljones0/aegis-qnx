@@ -1,23 +1,40 @@
-# Design Tokens — AegisQNX (FSD-Style Vector Safety Cockpit)
+# Design Tokens — AegisQNX (Safety-Critical Dual-Lane ADAS Cockpit)
 
-## Aesthetic Statement
-Industrial safety-critical dark telemetry meets production ADAS vector perception: razor-sharp dark slate canvases with glowing cyan-teal drive corridors, glowing 480-point 3D LiDAR point clouds, high-contrast amber recovery states, and unmistakable crimson fault alerts. Signature visual detail: synchronized split-screen 3D vector roadbeds paired with live IPC packet flow strips and QNX kernel process telemetry (`PID · UID · Prio · State`) docked cleanly below.
+## Aesthetic Direction
+High-precision automotive systems workbench combining dual-lane 3D WebGL highway perception with a real-time QNX Neutrino 8.0 microkernel trace debugger, C11 struct dissector, `SCHED_SPORADIC` CPU timeline, and `.secpol` isolation sandbox.
 
-## Color System
-- Background (`--bg-canvas`): `#070B10`
-- Primary Surface (`--bg-panel`): `#0F1620`
-- Elevated Card (`--bg-elevated`): `#141F2D`
-- Hairline Border (`--border-subtle`): `#1E2C3D`
-- Primary Ink (`--text-primary`): `#F1F5F9`
-- Muted Ink (`--text-muted`): `#8CA3BA`
-- Nominal Corridor / Safe AEB (`--accent-nominal`): `#00E5C8`
-- Microkernel IPC / LiDAR (`--accent-ipc`): `#38BDF8`
-- Guardian Respawn / Warning (`--accent-warn`): `#F59E0B`
-- Fault / Collision (`--accent-fault`): `#EF4444`
+## Color Tokens (`:root` / `[data-theme='dark']` and `[data-theme='light']`)
 
-## Typography & Layout
-- Display & Body Font: `'Space Grotesk', 'Liberation Sans', system-ui, sans-serif`
-- Telemetry & PID Monospace Font: `'JetBrains Mono', 'Liberation Mono', ui-monospace, monospace`
-- Corner Radius: `10px` panels, `6px` badges, `999px` status pills
-- Base Spacing Unit: `8px`
-- Motion Language: 60fps smooth vehicle longitudinal/lateral interpolation + crisp `180ms` fault/respawn state flashes; zero decorative particle clutter.
+### Dark Theme (Studio Slate)
+- Canvas (`--bg-canvas`): `#0d1015`
+- Panels (`--panel-solid` / `--panel-card`): `#11151c` / `#161b24`
+- Glass overlays (`--glass-bg` / `--glass-strong`): `rgba(16, 20, 26, 0.78)` / `rgba(20, 25, 33, 0.94)`
+- Borders (`--border-hair` / `--border-strong`): `rgba(255, 255, 255, 0.10)` / `rgba(255, 255, 255, 0.18)`
+- Ink (`--ink-primary` / `--ink-secondary` / `--ink-muted`): `#eef2f7` / `#b4c0cf` / `#94a3b8`
+- Accents: Teal `#2dd4bf` (`--accent-teal`), Amber `#fbbf24` (`--accent-amber`), Coral `#f87171` (`--accent-coral`)
+- Focus ring (`--focus-ring`): `#38bdf8`
+- Scheduler / EV curves (`--sched-*`): `#38bdf8` ready, `#14b8a6` recv, `#22c55e` reply, `#64748b` sleep, `#f59e0b` mutex/hazard, `#f87171` fault/mono, `#2dd4bf` QNX AEB
+
+### Light Theme (Daylight Lab)
+- Canvas (`--bg-canvas`): `#dce2ea`
+- Panels (`--panel-solid` / `--panel-card`): `#f1f5f9` / `#ffffff`
+- Borders (`--border-hair` / `--border-strong`): `rgba(15, 23, 42, 0.12)` / `rgba(15, 23, 42, 0.22)`
+- Ink (`--ink-primary` / `--ink-secondary` / `--ink-muted`): `#0f172a` / `#334155` / `#475569`
+- Accents (WCAG AA on light): Teal `#0f766e`, Amber `#9a3412`, Coral `#b91c1c`
+- Focus ring (`--focus-ring`): `#0369a1`
+- Scheduler / EV curves (`--sched-*`): darkened `#0284c7`, `#0f766e`, `#15803d`, `#64748b`, `#b45309`, `#b91c1c`
+
+## Z-Index Layers
+- `2`: Sticky table headers
+- `5`: Sticky IPC swimlane column headers
+- `8–16`: Command deck (`8`), split divider (`15`), pane corner tags (`16`)
+- `20–25`: X-Ray overlay (`20`), narrative strip (`21`), bottom telemetry rails (`22`), canvas drag targets (`25`)
+- `30–45`: Top header & bottom scrubber (`30`), CLI toast (`35`), camera/CLI hints menus (`40`), fault overflow menu (`45`)
+- `60–100`: Filter autocomplete (`60`), Judge Tour spotlight (`70`), Diff/Stream modals (`90`), Packet context menu (`100`)
+- `200`: Keyboard skip links
+
+## Accessibility, Motion & Responsive Breakpoints
+- Keyboard focus: global `:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }` (zero bare `outline: none` suppression).
+- Reduced motion: `@media (prefers-reduced-motion: reduce)` collapses transitions and animations.
+- Scrollbars: thin themed scrollbars in both Dark and Light (`scrollbar-width: thin` + `::-webkit-scrollbar*`).
+- Breakpoints: `<= 1640px` compact fault labels, `<= 1480px` command deck overflow menu, `<= 1320px` icon utilities & tighter dissector columns, `<= 1180px` wrapped header transport row (preventing timeline vs utility collisions at `1024px`), `<= 900px` single-column Proof/Copilot/Sandbox/X-Ray, `<= 768px` & `<= 480px` stacked 3-pane debugger + compact telemetry rails with zero viewport clipping at `390px`.

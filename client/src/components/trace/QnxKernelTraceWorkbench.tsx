@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Binary,
@@ -14,7 +14,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { QnxTracePacket } from '../../data/qnxDissector';
-import type { PolicyEvaluation } from '../../../../shared/policySandbox';
+import { defaultPolicyState, type PolicyEvaluation, type PolicyRuleId } from '../../../../shared/policySandbox';
 import type {
   EvidenceData,
   FaultChipId,
@@ -24,14 +24,25 @@ import type {
   TargetConnectionStatus,
   TelemetryFrame,
 } from '../../types';
-import { AiForensicsView } from './AiForensicsView';
-import { CryptographicProofView } from './CryptographicProofView';
 import { DebuggerCliBar } from './DebuggerCliBar';
 import { FaultInjectorBar } from './FaultInjectorBar';
-import { IpcFlowGraphView } from './IpcFlowGraphView';
 import { PacketDissectorView } from './PacketDissectorView';
-import { PolicySandboxView } from './PolicySandboxView';
-import { SchedulerTimelineView } from './SchedulerTimelineView';
+
+const IpcFlowGraphView = lazy(async () => ({ default: (await import('./IpcFlowGraphView')).IpcFlowGraphView }));
+const SchedulerTimelineView = lazy(async () => ({ default: (await import('./SchedulerTimelineView')).SchedulerTimelineView }));
+const AiForensicsView = lazy(async () => ({ default: (await import('./AiForensicsView')).AiForensicsView }));
+const PolicySandboxView = lazy(async () => ({ default: (await import('./PolicySandboxView')).PolicySandboxView }));
+const CryptographicProofView = lazy(async () => ({ default: (await import('./CryptographicProofView')).CryptographicProofView }));
+
+const VIEW_ORDER: TraceViewId[] = ['packets', 'flow', 'sched', 'copilot', 'policy', 'proof'];
+const VIEW_TABS = [
+  { id: 'packets' as const, label: 'Packet Dissector', icon: Binary },
+  { id: 'flow' as const, label: 'IPC Flow Graph', icon: GitBranch },
+  { id: 'sched' as const, label: 'Scheduler & EV Curves', icon: Activity },
+  { id: 'copilot' as const, label: 'AI Forensics', icon: Sparkles },
+  { id: 'policy' as const, label: 'Policy Sandbox', icon: FlaskConical, title: 'Interactive .secpol / C11 What-If Policy Sandbox' },
+  { id: 'proof' as const, label: 'Target & Proof', icon: ShieldCheck },
+];
 
 export type TraceViewId = 'packets' | 'flow' | 'sched' | 'copilot' | 'policy' | 'proof';
 export type TraceLayoutMode = 'split' | 'full';
@@ -57,6 +68,8 @@ interface QnxKernelTraceWorkbenchProps {
   traceLoading: boolean;
   traceEpoch?: number;
   brushedRange?: [number, number] | null;
+  stagePct?: number;
+  onSetStagePct?: (pct: number) => void;
   onStartSplitterDrag?: (clientY: number) => void;
   onBrushTickRange?: (range: [number, number] | null) => void;
   onLayoutChange: (layout: TraceLayoutMode) => void;
@@ -82,11 +95,13 @@ interface QnxKernelTraceWorkbenchProps {
   onImportTraceFile: (file: File) => Promise<string>;
   onExportTrace: (kind: 'pcapng' | 'csv' | 'lua' | 'audit' | 'kev') => void;
   onRunPolicyExperiment: (evaluation: PolicyEvaluation) => Promise<string>;
+  onResetPolicyExperiment?: () => Promise<string>;
+  onReturnVerifiedCapture?: () => void;
   policyExperimentLabel: string | null;
   sessionMode: 'live_qnx' | 'verified_replay' | 'interactive_sandbox';
 }
 
-export function QnxKernelTraceWorkbench({
+export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
   open,
   layout,
   view,
@@ -107,6 +122,8 @@ export function QnxKernelTraceWorkbench({
   traceLoading,
   traceEpoch = 0,
   brushedRange,
+  stagePct = 42,
+  onSetStagePct,
   onStartSplitterDrag,
   onBrushTickRange,
   onLayoutChange,
@@ -127,6 +144,8 @@ export function QnxKernelTraceWorkbench({
   onImportTraceFile,
   onExportTrace,
   onRunPolicyExperiment,
+  onResetPolicyExperiment,
+  onReturnVerifiedCapture,
   policyExperimentLabel,
   sessionMode,
 }: QnxKernelTraceWorkbenchProps) {
@@ -134,6 +153,28 @@ export function QnxKernelTraceWorkbench({
     () => packets.filter((p) => p.severity === 'crit' || p.severity === 'warn').length,
     [packets],
   );
+  const [policyState, setPolicyState] = useState<Record<PolicyRuleId, boolean>>(() => defaultPolicyState());
+  const [activatedViews, setActivatedViews] = useState<TraceViewId[]>(() =>
+    Array.from(new Set<TraceViewId>(['packets', view])),
+  );
+  useEffect(() => {
+    setActivatedViews((current) => current.includes(view) ? current : [...current, view]);
+  }, [view]);
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const current = VIEW_ORDER.indexOf(view);
+    const next = event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? VIEW_ORDER.length - 1
+        : (current + (event.key === 'ArrowRight' ? 1 : -1) + VIEW_ORDER.length) % VIEW_ORDER.length;
+    const nextView = VIEW_ORDER[next];
+    onViewChange(nextView);
+    requestAnimationFrame(() => document.getElementById(`wb-tab-${nextView}`)?.focus());
+  };
 
   if (!open) return null;
 
@@ -163,14 +204,34 @@ export function QnxKernelTraceWorkbench({
       {layout === 'split' && (
         <div
           className="wb-splitter-handle"
+          tabIndex={0}
           onPointerDown={(e) => {
             e.preventDefault();
             onStartSplitterDrag?.(e.clientY);
           }}
+          onKeyDown={(e) => {
+            if (!onSetStagePct) return;
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              onSetStagePct(Math.max(28, stagePct - 4));
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              onSetStagePct(Math.min(72, stagePct + 4));
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              onSetStagePct(28);
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              onSetStagePct(72);
+            }
+          }}
           role="separator"
           aria-orientation="horizontal"
+          aria-valuenow={stagePct}
+          aria-valuemin={28}
+          aria-valuemax={72}
           aria-label="Resize 3D viewport and Packet Inspector pane"
-          title="Drag vertically to resize 3D Viewport / Kernel Debugger"
+          title="Drag vertically or press ArrowUp/ArrowDown to resize 3D Viewport / Kernel Debugger"
         >
           <span className="wb-splitter-grip" />
         </div>
@@ -191,74 +252,36 @@ export function QnxKernelTraceWorkbench({
           )}
         </div>
 
-        <nav className="trace-wb-tabs" role="tablist" aria-label="Debugger views">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'packets'}
-            className={`wb-tab ${view === 'packets' ? 'active' : ''}`}
-            onClick={() => onViewChange('packets')}
-          >
-            <Binary size={12} />
-            <span>Packet Dissector</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'flow'}
-            className={`wb-tab ${view === 'flow' ? 'active' : ''}`}
-            onClick={() => onViewChange('flow')}
-          >
-            <GitBranch size={12} />
-            <span>IPC Flow Graph</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'sched'}
-            className={`wb-tab ${view === 'sched' ? 'active' : ''}`}
-            onClick={() => onViewChange('sched')}
-          >
-            <Activity size={12} />
-            <span>Scheduler &amp; EV Curves</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'copilot'}
-            className={`wb-tab ${view === 'copilot' ? 'active' : ''}`}
-            onClick={() => onViewChange('copilot')}
-          >
-            <Sparkles size={12} />
-            <span>AI Forensics</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'policy'}
-            className={`wb-tab ${view === 'policy' ? 'active' : ''}`}
-            onClick={() => onViewChange('policy')}
-            title="Interactive .secpol / C11 What-If Policy Sandbox"
-          >
-            <FlaskConical size={12} />
-            <span>Policy Sandbox</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'proof'}
-            className={`wb-tab ${view === 'proof' ? 'active' : ''}`}
-            onClick={() => onViewChange('proof')}
-          >
-            <ShieldCheck size={12} />
-            <span>Target &amp; Proof</span>
-          </button>
-        </nav>
+        <div className="trace-wb-tabs" role="tablist" aria-label="Debugger views" onKeyDown={handleTabKeyDown}>
+          {VIEW_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const selected = view === tab.id;
+            return (
+              <button
+                key={tab.id}
+                id={`wb-tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls={`wb-panel-${tab.id}`}
+                tabIndex={selected ? 0 : -1}
+                className={`wb-tab ${selected ? 'active' : ''}`}
+                onClick={() => onViewChange(tab.id)}
+                title={'title' in tab ? tab.title : tab.label}
+              >
+                <Icon size={12} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
 
         <div className="trace-wb-actions">
           <button
             type="button"
             className="pill-btn subtle"
+            aria-label="Export PCAPNG"
+            disabled={packets.length === 0}
             onClick={() => onExportTrace('pcapng')}
             title="Export standard LINKTYPE_USER0 .pcapng capture (compatible with Wireshark®)"
           >
@@ -269,6 +292,7 @@ export function QnxKernelTraceWorkbench({
           <button
             type="button"
             className="pill-btn subtle"
+            aria-label="Download Wireshark Lua dissector"
             onClick={() => onExportTrace('lua')}
             title="Download PCAPNG Lua dissector plugin (tools/wireshark/qnx_ipc.lua)"
           >
@@ -279,6 +303,8 @@ export function QnxKernelTraceWorkbench({
           <button
             type="button"
             className="pill-btn subtle"
+            aria-label="Export CSV"
+            disabled={packets.length === 0}
             onClick={() => onExportTrace('csv')}
             title="Export dissected packets to CSV"
           >
@@ -289,6 +315,7 @@ export function QnxKernelTraceWorkbench({
           <button
             type="button"
             className="pill-btn subtle"
+            aria-label={layout === 'split' ? 'Expand debugger to full screen' : 'Restore split 3D and debugger view'}
             onClick={() => onLayoutChange(layout === 'split' ? 'full' : 'split')}
             title={layout === 'split' ? 'Expand debugger to 100vh' : 'Restore split 3D + Debugger cockpit'}
           >
@@ -335,113 +362,144 @@ export function QnxKernelTraceWorkbench({
       />
       </div>
 
-      {/* Active Debugger View Body */}
-      <div className="trace-wb-body">
-        {view === 'packets' ? (
-          <PacketDissectorView
-            packets={packets}
-            selectedPacketNo={selectedPacketNo}
-            followPlayhead={followPlayhead}
-            filterExpr={filterExpr}
-            traceSource={traceSource}
-            traceEpoch={traceEpoch}
-            draggingFault={draggingFault}
-            onSelectPacket={(pkt) => {
-              onSelectPacket(pkt);
-              onSeek(pkt.frameIndex);
-            }}
-            onFollowPlayheadChange={onFollowPlayheadChange}
-            onFilterChange={onFilterChange}
-            onInjectCommand={onInjectCommand}
-            onDropFaultOnDebugger={(fault) => {
-              void onTriggerFaults([fault], `Dropped ${fault} onto Packet Stream`);
-            }}
-          />
-        ) : view === 'flow' ? (
-          <IpcFlowGraphView
-            packets={packets}
-            selectedPacketNo={selectedPacketNo}
-            currentTick={frame?.tick ?? 22}
-            draggingFault={draggingFault}
-            onSelectPacket={(pkt) => {
-              onSelectPacket(pkt);
-              onSeek(pkt.frameIndex);
-            }}
-            onOpenInDissector={(pkt) => {
-              onSelectPacket(pkt);
-              onSeek(pkt.frameIndex);
-              if (filterExpr) onFilterChange('');
-              if (brushedRange) onBrushTickRange?.(null);
-              onViewChange('packets');
-            }}
-            onTriggerNodeFault={(nodeId, dropped) => {
-              if (!dropped && nodeId === 'mono') {
-                void onInjectCommand({
-                  action: 'kill',
-                  proc: 'mono',
-                  signal: 9,
-                  summary: 'IPC Flow Kill on aegis-mono',
-                });
-                return;
-              }
-              const f = mapNodeToFault(nodeId, dropped);
-              void onTriggerFaults([f], `IPC Flow Injection on ${nodeId}: ${f}`);
-            }}
-          />
-        ) : view === 'sched' ? (
-          <SchedulerTimelineView
-            frames={frames}
-            frame={frame}
-            currentIndex={currentIndex}
-            brushedRange={brushedRange}
-            onSeek={onSeek}
-            onBrushTickRange={onBrushTickRange}
-          />
-        ) : view === 'policy' ? (
-          <PolicySandboxView
-            sessionMode={sessionMode}
-            activeExperiment={policyExperimentLabel}
-            onRunExperiment={onRunPolicyExperiment}
-            onOpenDissector={(expr) => {
-              onFilterChange(expr);
-              onViewChange('packets');
-            }}
-          />
-        ) : view === 'copilot' ? (
-          <AiForensicsView
-            packets={packets}
-            scenario={scenario}
-            traceSourceLabel={traceSourceLabel}
-            traceEpoch={traceEpoch}
-            onImportTraceFile={onImportTraceFile}
-            onOpenPolicySandbox={() => onViewChange('policy')}
-            onJumpToPacketNo={(packetNo) => {
-              const found = packets.find((p) => p.no === packetNo);
-              if (found) {
-                onSelectPacket(found);
-                onSeek(found.frameIndex);
-                if (filterExpr) onFilterChange('');
-                if (brushedRange) onBrushTickRange?.(null);
-              }
-              onViewChange('packets');
-            }}
-            onApplyFilter={(expr) => {
-              onFilterChange(expr);
-              onViewChange('packets');
-            }}
-          />
-        ) : (
-          <CryptographicProofView
-            evidence={evidence}
-            targetStatus={targetStatus}
-            traceSourceLabel={traceSourceLabel}
-            onConnectTarget={onConnectTarget}
-            onPullLiveKev={onPullLiveKev}
-            onImportTraceFile={onImportTraceFile}
-            onExportTrace={onExportTrace}
-          />
+      <div className="trace-wb-body" aria-busy={traceLoading}>
+        {traceLoading && (
+          <div className="ws-loading-bar" role="status" aria-label="Parsing kernel trace">
+            <span />
+          </div>
+        )}
+        {activatedViews.includes('packets') && (
+          <div id="wb-panel-packets" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-packets" hidden={view !== 'packets'}>
+            <PacketDissectorView
+              packets={packets}
+              selectedPacketNo={selectedPacketNo}
+              followPlayhead={followPlayhead}
+              filterExpr={filterExpr}
+              traceSource={traceSource}
+              traceEpoch={traceEpoch}
+              isActiveView={view === 'packets'}
+              draggingFault={draggingFault}
+              onSelectPacket={(pkt) => {
+                onSelectPacket(pkt);
+                onSeek(pkt.frameIndex);
+              }}
+              onFollowPlayheadChange={onFollowPlayheadChange}
+              onFilterChange={onFilterChange}
+              onInjectCommand={onInjectCommand}
+              onDropFaultOnDebugger={(fault) => {
+                void onTriggerFaults([fault], `Dropped ${fault} onto Packet Stream`);
+              }}
+            />
+          </div>
+        )}
+        {activatedViews.includes('flow') && (
+          <div id="wb-panel-flow" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-flow" hidden={view !== 'flow'}>
+            <Suspense fallback={<div className="ws-view-loading" role="status">Loading IPC Flow Graph…</div>}>
+              <IpcFlowGraphView
+                packets={packets}
+                selectedPacketNo={selectedPacketNo}
+                currentTick={frame?.tick ?? 22}
+                draggingFault={draggingFault}
+                onSelectPacket={(pkt) => {
+                  onSelectPacket(pkt);
+                  onSeek(pkt.frameIndex);
+                }}
+                onOpenInDissector={(pkt) => {
+                  onSelectPacket(pkt);
+                  onSeek(pkt.frameIndex);
+                  if (filterExpr) onFilterChange('');
+                  if (brushedRange) onBrushTickRange?.(null);
+                  onViewChange('packets');
+                }}
+                onTriggerNodeFault={(nodeId, dropped) => {
+                  if (!dropped && nodeId === 'mono') {
+                    void onInjectCommand({ action: 'kill', proc: 'mono', signal: 9, summary: 'IPC Flow Kill on aegis-mono' });
+                    return;
+                  }
+                  const f = mapNodeToFault(nodeId, dropped);
+                  void onTriggerFaults([f], `IPC Flow Injection on ${nodeId}: ${f}`);
+                }}
+              />
+            </Suspense>
+          </div>
+        )}
+        {activatedViews.includes('sched') && (
+          <div id="wb-panel-sched" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-sched" hidden={view !== 'sched'}>
+            <Suspense fallback={<div className="ws-view-loading" role="status">Loading Scheduler &amp; EV Curves…</div>}>
+              <SchedulerTimelineView
+                frames={frames}
+                frame={frame}
+                currentIndex={currentIndex}
+                brushedRange={brushedRange}
+                onSeek={onSeek}
+                onBrushTickRange={onBrushTickRange}
+              />
+            </Suspense>
+          </div>
+        )}
+        {activatedViews.includes('policy') && (
+          <div id="wb-panel-policy" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-policy" hidden={view !== 'policy'}>
+            <Suspense fallback={<div className="ws-view-loading" role="status">Loading Policy Sandbox…</div>}>
+              <PolicySandboxView
+                sessionMode={sessionMode}
+                activeExperiment={policyExperimentLabel}
+                policyState={policyState}
+                onPolicyStateChange={setPolicyState}
+                onRunExperiment={onRunPolicyExperiment}
+                onResetExperiment={onResetPolicyExperiment}
+                onOpenDissector={(expr) => {
+                  onFilterChange(expr);
+                  onViewChange('packets');
+                }}
+              />
+            </Suspense>
+          </div>
+        )}
+        {activatedViews.includes('copilot') && (
+          <div id="wb-panel-copilot" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-copilot" hidden={view !== 'copilot'}>
+            <Suspense fallback={<div className="ws-view-loading" role="status">Loading AI Forensics…</div>}>
+              <AiForensicsView
+                packets={packets}
+                scenario={scenario}
+                traceSourceLabel={traceSourceLabel}
+                traceEpoch={traceEpoch}
+                onImportTraceFile={onImportTraceFile}
+                onOpenPolicySandbox={() => onViewChange('policy')}
+                onReturnVerifiedCapture={onReturnVerifiedCapture}
+                onJumpToPacketNo={(packetNo) => {
+                  const found = packets.find((p) => p.no === packetNo);
+                  if (found) {
+                    onSelectPacket(found);
+                    onSeek(found.frameIndex);
+                    if (filterExpr) onFilterChange('');
+                    if (brushedRange) onBrushTickRange?.(null);
+                  }
+                  onViewChange('packets');
+                }}
+                onApplyFilter={(expr) => {
+                  onFilterChange(expr);
+                  onViewChange('packets');
+                }}
+              />
+            </Suspense>
+          </div>
+        )}
+        {activatedViews.includes('proof') && (
+          <div id="wb-panel-proof" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-proof" hidden={view !== 'proof'}>
+            <Suspense fallback={<div className="ws-view-loading" role="status">Loading Target &amp; Proof…</div>}>
+              <CryptographicProofView
+                evidence={evidence}
+                targetStatus={targetStatus}
+                traceSourceLabel={traceSourceLabel}
+                onConnectTarget={onConnectTarget}
+                onPullLiveKev={onPullLiveKev}
+                onImportTraceFile={onImportTraceFile}
+                onExportTrace={onExportTrace}
+              />
+            </Suspense>
+          </div>
         )}
       </div>
     </section>
   );
-}
+});

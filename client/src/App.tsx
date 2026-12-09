@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -18,8 +18,8 @@ import {
   Sun,
   Terminal,
 } from 'lucide-react';
-import { JudgeTour, JUDGE_TOUR_STEPS } from './components/JudgeTour';
-import { KernelXrayOverlay } from './components/KernelXrayOverlay';
+import { JUDGE_TOUR_STEPS } from './components/judgeTourSteps';
+import { PaneErrorBoundary } from './components/PaneErrorBoundary';
 import { SplitFsdCanvas } from './components/SplitFsdCanvas';
 import { ViewportHudOverlay } from './components/ViewportHudOverlay';
 import {
@@ -39,6 +39,9 @@ import type {
   ScenarioId,
   TelemetryEvent,
 } from './types';
+
+const JudgeTour = lazy(async () => ({ default: (await import('./components/JudgeTour')).JudgeTour }));
+const KernelXrayOverlay = lazy(async () => ({ default: (await import('./components/KernelXrayOverlay')).KernelXrayOverlay }));
 
 const VALID_SCENARIOS: ScenarioId[] = [
   'baseline_cruise',
@@ -160,6 +163,7 @@ export function App() {
   } = session;
 
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initial.camera);
+  const [cameraResetNonce, setCameraResetNonce] = useState(0);
   const [cameraMenuOpen, setCameraMenuOpen] = useState(false);
   const [xrayOpen, setXrayOpen] = useState(initial.xray);
   const [lidarCloudVisible, setLidarCloudVisible] = useState(true);
@@ -168,7 +172,7 @@ export function App() {
   const [brushedRange, setBrushedRange] = useState<[number, number] | null>(null);
   const [theme, setTheme] = useState<StudioTheme>(initial.theme);
 
-  // Docked Wireshark Workbench state
+  // Docked Kernel Trace Workbench state
   const [traceOpen, setTraceOpen] = useState<boolean>(initial.traceOpen);
   const [traceView, setTraceView] = useState<TraceViewId>(initial.traceView);
   const [traceLayout, setTraceLayout] = useState<TraceLayoutMode>(initial.traceLayout);
@@ -185,9 +189,9 @@ export function App() {
   const [tourStep, setTourStep] = useState<number | null>(null);
   const [tourSeek, setTourSeek] = useState<{ tick: number | 'end'; selectFault?: boolean } | null>(null);
 
-  const manualPacketSeekFrameRef = useRef<number | null>(null);
   const cameraMenuRef = useRef<HTMLDivElement | null>(null);
-  const cockpitRef = useRef<HTMLDivElement | null>(null);
+  const cameraBtnRef = useRef<HTMLButtonElement | null>(null);
+  const cockpitRef = useRef<HTMLElement | null>(null);
   const pressedKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -195,30 +199,45 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
+    setSelectedPacketNo(null);
+  }, [traceEpoch]);
+
+  useEffect(() => {
+    if (!cameraMenuOpen) return;
     const onDocClick = (ev: MouseEvent) => {
       if (cameraMenuRef.current && !cameraMenuRef.current.contains(ev.target as Node)) {
         setCameraMenuOpen(false);
       }
     };
+    const onEscMenu = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setCameraMenuOpen(false);
+        cameraBtnRef.current?.focus();
+      }
+    };
+    const activeItem =
+      cameraMenuRef.current?.querySelector<HTMLButtonElement>('.camera-menu-item.active') ??
+      cameraMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]');
+    window.requestAnimationFrame(() => activeItem?.focus());
     window.addEventListener('mousedown', onDocClick);
-    return () => window.removeEventListener('mousedown', onDocClick);
-  }, []);
+    window.addEventListener('keydown', onEscMenu, true);
+    return () => {
+      window.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onEscMenu, true);
+    };
+  }, [cameraMenuOpen]);
 
   // Synchronize packet dissector selection when 3D playhead advances
   const currentTick = currentFrame?.tick ?? 1;
-  useEffect(() => {
-    if (!followPlayhead || tracePackets.length === 0) return;
-    if (manualPacketSeekFrameRef.current === cursor) {
-      manualPacketSeekFrameRef.current = null;
-      return;
-    }
-    const best = findBestPacketForTick(tracePackets, currentTick);
-    if (best) {
-      setSelectedPacketNo(best.no);
-    }
-  }, [followPlayhead, currentTick, cursor, tracePackets]);
+  const playheadPacketNo = useMemo(
+    () => (followPlayhead ? findBestPacketForTick(tracePackets, currentTick)?.no ?? null : null),
+    [followPlayhead, tracePackets, currentTick],
+  );
+  const renderedSelectedPacketNo = followPlayhead ? playheadPacketNo : selectedPacketNo;
 
-  // Draggable horizontal splitter between 3D Stage & Wireshark Workbench
+  // Draggable horizontal splitter between 3D Stage & Kernel Trace Workbench
   const splitterCleanupRef = useRef<(() => void) | null>(null);
   const handleStartSplitterDrag = useCallback(() => {
     splitterCleanupRef.current?.();
@@ -270,7 +289,9 @@ export function App() {
   }, [executeCommand]);
 
   const playbackRef = useRef({ playing, cursor, frameCount: frames.length });
-  playbackRef.current = { playing, cursor, frameCount: frames.length };
+  useLayoutEffect(() => {
+    playbackRef.current = { playing, cursor, frameCount: frames.length };
+  });
 
   const togglePlay = useCallback(() => {
     const { playing: curPlaying, cursor: curCursor, frameCount } = playbackRef.current;
@@ -296,7 +317,7 @@ export function App() {
         active: anyActive,
         throttle: w ? 1 : 0,
         brake: s ? 1 : 0,
-        steer: a ? -1 : d ? 1 : 0,
+        steer: a ? 1 : d ? -1 : 0,
       });
     };
 
@@ -311,11 +332,21 @@ export function App() {
         Boolean(targetEl?.isContentEditable);
       if (isTextControl) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const isInteractiveWidget = Boolean(
+        targetEl?.closest(
+          'button, a, summary, input:not(.scrubber-range), select, textarea, [role="button"], [role="switch"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="checkbox"], [role="slider"]',
+        ),
+      );
+      const inOverlayWidget = Boolean(
+        targetEl?.closest('[role="dialog"], [role="menu"], [role="listbox"], [role="tablist"], .ws-packet-list-wrap'),
+      );
       const kl = e.key.toLowerCase();
 
       if (kl === 'w' || kl === 'a' || kl === 's' || kl === 'd') {
+        if (isInteractiveWidget || inOverlayWidget || e.repeat) return;
         if (sessionMode === 'verified_replay') {
-          void injectCustomCommand({ action: 'reset', summary: 'WASD manual drive resumed in Interactive Sandbox' });
+          void executeCommand({ action: 'reset', summary: 'WASD manual drive resumed in Interactive Sandbox' });
         }
         if (!manualDriveEnabled) setManualDriveEnabled(true);
         pressedKeysRef.current.add(kl);
@@ -326,23 +357,49 @@ export function App() {
       if (
         manualDriveEnabled &&
         sessionMode !== 'verified_replay' &&
+        !inOverlayWidget &&
         (kl === 'arrowup' || kl === 'arrowdown' || kl === 'arrowleft' || kl === 'arrowright')
       ) {
         e.preventDefault();
-        pressedKeysRef.current.add(kl);
-        syncDriveFromKeys();
+        if (!e.repeat) {
+          pressedKeysRef.current.add(kl);
+          syncDriveFromKeys();
+        }
         return;
       }
 
       if (e.key === ' ') {
+        if (isInteractiveWidget || inOverlayWidget || e.repeat) return;
         e.preventDefault();
         togglePlay();
       } else if (e.key === 'ArrowLeft') {
+        if (
+          inOverlayWidget ||
+          targetEl?.closest('input[type="range"], [role="slider"], [role="tablist"], [role="menu"]')
+        ) {
+          return;
+        }
         setPlaying(false);
         setCursor((c) => Math.max(0, c - 1));
       } else if (e.key === 'ArrowRight') {
+        if (
+          inOverlayWidget ||
+          targetEl?.closest('input[type="range"], [role="slider"], [role="tablist"], [role="menu"]')
+        ) {
+          return;
+        }
         setPlaying(false);
         setCursor((c) => Math.min(Math.max(0, playbackRef.current.frameCount - 1), c + 1));
+      } else if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        if (cameraMenuOpen || dropHazardMode) {
+          setCameraMenuOpen(false);
+          setDropHazardMode(false);
+          return;
+        }
+        if (traceLayout === 'full') setTraceLayout('split');
+      } else if (isInteractiveWidget || inOverlayWidget || e.repeat) {
+        return;
       } else if (kl === 'c') {
         cycleCamera();
       } else if (kl === 'r') {
@@ -355,14 +412,6 @@ export function App() {
         setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
       } else if (kl === 'e') {
         setTraceOpen((v) => !v);
-      } else if (e.key === 'Escape') {
-        if (e.defaultPrevented) return;
-        if (cameraMenuOpen || dropHazardMode) {
-          setCameraMenuOpen(false);
-          setDropHazardMode(false);
-          return;
-        }
-        if (traceLayout === 'full') setTraceLayout('split');
       }
     };
 
@@ -425,6 +474,7 @@ export function App() {
             : ecu === 'planner'
               ? 'src contains planner || dst contains planner'
               : 'uid == 200 || src contains infotainment';
+    setBrushedRange(null);
     setFilterExpr(expr);
     setTraceOpen(true);
     setTraceView('packets');
@@ -492,7 +542,6 @@ export function App() {
     if (tourSeek.selectFault) {
       const hit = tracePackets.find((p) => p.errCode === 'EPERM' || p.errCode === 'ESRCH');
       if (hit) {
-        manualPacketSeekFrameRef.current = hit.frameIndex;
         setSelectedPacketNo(hit.no);
       }
     }
@@ -540,12 +589,21 @@ export function App() {
 
   return (
     <div className="app-shell">
-      {/* Slim Docked Foxglove x Wireshark Cockpit Header */}
+      <div className="skip-links">
+        <a className="skip-link" href="#main-content">
+          Skip to 3D cockpit
+        </a>
+        <a className="skip-link" href="#trace-workbench-panel">
+          Skip to kernel debugger
+        </a>
+      </div>
+
+      {/* Slim Docked AegisQNX Cockpit Header */}
       <header className="top-header">
         <div className="brand-cluster">
           <div className="brand-mark">
-            <Shield size={15} className="accent-teal-icon" />
-            <span>AegisQNX</span>
+            <Shield size={15} className="accent-teal-icon" aria-hidden="true" />
+            <h1 className="brand-title">AegisQNX</h1>
           </div>
 
           <button
@@ -579,14 +637,18 @@ export function App() {
             }}
             title="Switch between continuous Interactive Sandbox and exact SHA-256 Verified QEMU Captures"
           >
-            <option value="">Interactive Sandbox</option>
-            <option value="baseline_cruise">Baseline Cruise</option>
-            <option value="kill_lidar">Kill LiDAR</option>
-            <option value="segv_planner">SEGV Planner</option>
-            <option value="cpu_flood">CPU Flood</option>
-            <option value="rogue_brake">Rogue Brake</option>
-            <option value="rogue_motor">Rogue Motor</option>
-            <option value="chaos_storm">Chaos Storm</option>
+            <optgroup label="Live Simulation">
+              <option value="">Interactive Sandbox</option>
+            </optgroup>
+            <optgroup label="SHA-256 Verified QNX 8.0 Captures">
+              <option value="baseline_cruise">Baseline Cruise</option>
+              <option value="kill_lidar">Kill LiDAR</option>
+              <option value="segv_planner">SEGV Planner</option>
+              <option value="cpu_flood">CPU Flood</option>
+              <option value="rogue_brake">Rogue Brake</option>
+              <option value="rogue_motor">Rogue Motor</option>
+              <option value="chaos_storm">Chaos Storm</option>
+            </optgroup>
           </select>
 
           <span className={`phase-pill phase-${phase} mono`} title={statusBanner}>
@@ -623,6 +685,7 @@ export function App() {
                 setCursor(Number(e.target.value));
               }}
               aria-label="Simulation timeline tick"
+              aria-valuetext={`Tick ${currentTick} of ${frames[maxIdx]?.tick ?? currentTick}`}
             />
             {frames.length > 1 && spec.chapters.length > 0 && (
               <div className="chapter-pins" aria-label="Scenario milestones">
@@ -681,9 +744,10 @@ export function App() {
             className={`pill-btn ${lidarCloudVisible ? 'active-pill' : ''}`}
             onClick={() => setLidarCloudVisible((v) => !v)}
             aria-pressed={lidarCloudVisible}
+            aria-label="Toggle 3D LiDAR point cloud"
             title="Toggle 180-ray zero-copy SHM 3D LiDAR point cloud (L)"
           >
-            <Radar size={12} />
+            <Radar size={12} aria-hidden="true" />
             <span className="util-lbl">LiDAR</span>
           </button>
 
@@ -692,9 +756,10 @@ export function App() {
             className={`pill-btn ${evasiveEnabled ? 'active-pill' : ''}`}
             onClick={() => setEvasiveEnabled(!evasiveEnabled)}
             aria-pressed={evasiveEnabled}
+            aria-label="Toggle autonomous swerve"
             title="Autonomous 2D evasive lane change when adjacent lane is clear"
           >
-            <Route size={12} />
+            <Route size={12} aria-hidden="true" />
             <span className="util-lbl">Swerve</span>
           </button>
 
@@ -704,15 +769,16 @@ export function App() {
             onClick={() => {
               const next = !manualDriveEnabled;
               if (next && sessionMode === 'verified_replay') {
-                void injectCustomCommand({ action: 'reset' });
+                void executeCommand({ action: 'reset' });
               }
               setManualDriveEnabled(next);
               setManualDrive({ active: next, throttle: 0, brake: 0, steer: 0 });
             }}
             aria-pressed={manualDriveEnabled || manualDrive.active}
+            aria-label="Toggle manual WASD driving"
             title="Drive QNX EV manually using WASD or Arrow keys (with QNX AEB override safety envelope)"
           >
-            <Gamepad2 size={12} />
+            <Gamepad2 size={12} aria-hidden="true" />
             <span className="util-lbl">WASD</span>
           </button>
 
@@ -721,27 +787,57 @@ export function App() {
             className={`pill-btn ${dropHazardMode ? 'active-pill' : ''}`}
             onClick={() => setDropHazardMode((v) => !v)}
             aria-pressed={dropHazardMode}
+            aria-label="Place road hazard cone"
             title="Click highway asphalt (or Shift+Click anytime) to place a road hazard cone"
           >
-            <Cone size={12} />
+            <Cone size={12} aria-hidden="true" />
             <span className="util-lbl">Hazard</span>
           </button>
 
           <div className="camera-picker" ref={cameraMenuRef}>
             <button
+              ref={cameraBtnRef}
               type="button"
               className="pill-btn"
               onClick={() => setCameraMenuOpen((v) => !v)}
               aria-expanded={cameraMenuOpen}
+              aria-haspopup="menu"
+              aria-controls="camera-preset-menu"
               aria-label="Camera preset"
             >
-              <Camera size={12} />
+              <Camera size={12} aria-hidden="true" />
               <span>{CAMERA_PRESETS[cameraPreset].label}</span>
-              <ChevronDown size={11} />
+              <ChevronDown size={11} aria-hidden="true" />
             </button>
 
             {cameraMenuOpen && (
-              <div className="camera-menu" role="menu">
+              <div
+                id="camera-preset-menu"
+                className="camera-menu"
+                role="menu"
+                aria-label="Camera presets"
+                onKeyDown={(e) => {
+                  const items = Array.from(
+                    e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+                  );
+                  const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    items[(curIdx + 1 + items.length) % items.length]?.focus();
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    items[(curIdx - 1 + items.length) % items.length]?.focus();
+                  } else if (e.key === 'Home') {
+                    e.preventDefault();
+                    items[0]?.focus();
+                  } else if (e.key === 'End') {
+                    e.preventDefault();
+                    items[items.length - 1]?.focus();
+                  } else if (e.key === 'Tab') {
+                    setCameraMenuOpen(false);
+                  }
+                }}
+              >
                 {CAMERA_ORDER.map((camId) => (
                   <button
                     key={camId}
@@ -751,11 +847,13 @@ export function App() {
                     className={`camera-menu-item ${cameraPreset === camId ? 'active' : ''}`}
                     onClick={() => {
                       setCameraPreset(camId);
+                      setCameraResetNonce((nonce) => nonce + 1);
                       setCameraMenuOpen(false);
+                      cameraBtnRef.current?.focus();
                     }}
                   >
                     <span>{CAMERA_PRESETS[camId].label}</span>
-                    {cameraPreset === camId && <Check size={12} />}
+                    {cameraPreset === camId && <Check size={12} aria-hidden="true" />}
                   </button>
                 ))}
                 <div className="camera-menu-hint">Drag 3D to orbit · Dbl-click reset</div>
@@ -798,84 +896,99 @@ export function App() {
       </header>
 
       {tourStep !== null && (
-        <JudgeTour
-          step={tourStep}
-          onPrev={() => applyTourStep(Math.max(0, tourStep - 1))}
-          onNext={() => applyTourStep(Math.min(JUDGE_TOUR_STEPS.length - 1, tourStep + 1))}
-          onJump={applyTourStep}
-          onExit={exitTour}
-        />
+        <Suspense fallback={null}>
+          <JudgeTour
+            step={tourStep}
+            onPrev={() => applyTourStep(Math.max(0, tourStep - 1))}
+            onNext={() => applyTourStep(Math.min(JUDGE_TOUR_STEPS.length - 1, tourStep + 1))}
+            onJump={applyTourStep}
+            onExit={exitTour}
+          />
+        </Suspense>
       )}
 
-      <div className="cockpit-body" ref={cockpitRef}>
-        <main className="split-stage" style={stageStyle}>
-          <SplitFsdCanvas
-            frame={currentFrame}
-            cameraPreset={cameraPreset}
-            theme={theme}
-            xrayOpen={xrayOpen}
-            lidarCloudVisible={lidarCloudVisible}
-            dropHazardMode={dropHazardMode}
-            draggingFault={draggingFault}
-            onPickEcu={handlePickEcu}
-            onPlaceRoadHazard={(laneX, distM) => {
-              addRoadHazard(laneX, distM, 'cone');
-              setDropHazardMode(false);
-            }}
-            onDropFaultOnSubsystem={(fault, target) => {
-              setDraggingFault(null);
-              if (target === 'highway') {
-                void triggerFaults(['cutin_hazard'], 'Dropped Highway Cut-In Hazard');
-              } else if (target === 'mono') {
-                void triggerFaults([fault], `Dropped ${fault} onto Monolithic EV`);
-              } else {
-                const ecuFault = mapSandboxToFault(target);
-                const pair = ecuFault === fault || fault === 'cutin_hazard' ? [ecuFault] : [fault, ecuFault];
-                void triggerFaults(pair, `Injected ${pair.join(' + ')} on 3D ${target}`);
-              }
-            }}
-          />
+      <main id="main-content" className="cockpit-body" ref={cockpitRef} tabIndex={-1}>
+        <section className="split-stage" aria-label="3D ADAS comparison stage" style={stageStyle}>
+          <PaneErrorBoundary paneName="3D Viewport">
+            <SplitFsdCanvas
+              frame={currentFrame}
+              cameraPreset={cameraPreset}
+              cameraResetNonce={cameraResetNonce}
+              theme={theme}
+              suspended={stageHidden}
+              paused={!playing}
+              xrayOpen={xrayOpen}
+              lidarCloudVisible={lidarCloudVisible}
+              dropHazardMode={dropHazardMode}
+              draggingFault={draggingFault}
+              onPickEcu={handlePickEcu}
+              onPlaceRoadHazard={(laneX, distM) => {
+                addRoadHazard(laneX, distM, 'cone');
+                setDropHazardMode(false);
+              }}
+              onDropFaultOnSubsystem={(fault, target) => {
+                setDraggingFault(null);
+                if (target === 'highway') {
+                  void triggerFaults(['cutin_hazard'], 'Dropped Highway Cut-In Hazard');
+                } else if (target === 'mono') {
+                  void triggerFaults([fault], `Dropped ${fault} onto Monolithic EV`);
+                } else {
+                  const ecuFault = mapSandboxToFault(target);
+                  const pair = ecuFault === fault || fault === 'cutin_hazard' ? [ecuFault] : [fault, ecuFault];
+                  void triggerFaults(pair, `Injected ${pair.join(' + ')} on 3D ${target}`);
+                }
+              }}
+            />
 
-          <ViewportHudOverlay
-            frame={currentFrame}
-            scenario={scenario}
-            phase={phase}
-            statusBanner={statusBanner}
-            draggingFault={draggingFault}
-            onTriggerSubsystemFault={(sub, dropped) => {
-              const f = dropped ?? mapSandboxToFault(sub);
-              setDraggingFault(null);
-              void triggerFaults([f], `ECU Trigger (${sub}): ${f}`);
-            }}
-          />
+            <ViewportHudOverlay
+              frame={currentFrame}
+              scenario={scenario}
+              phase={phase}
+              statusBanner={statusBanner}
+              policyExperimentLabel={policyExperimentLabel}
+              draggingFault={draggingFault}
+              onTriggerSubsystemFault={(sub, dropped) => {
+                const f = dropped ?? mapSandboxToFault(sub);
+                setDraggingFault(null);
+                void triggerFaults([f], `ECU Trigger (${sub}): ${f}`);
+              }}
+            />
 
-          <KernelXrayOverlay
-            open={xrayOpen}
-            frame={currentFrame}
-            scenario={scenario}
-            eventsUpToTick={eventsUpToTick}
-            draggingFault={draggingFault}
-            onTriggerScenario={(sc) => {
-              const fault: FaultChipId =
-                sc === 'segv_planner'
-                  ? 'segv_planner'
-                  : sc === 'rogue_motor'
-                    ? 'rogue_motor'
-                    : sc === 'rogue_brake'
-                      ? 'rogue_brake'
-                      : sc === 'cpu_flood'
-                        ? 'cpu_flood'
-                        : 'kill_lidar';
-              void triggerFaults([fault]);
-            }}
-            onDropFaultOnSandbox={(fault, sub) => {
-              setDraggingFault(null);
-              void triggerFaults([fault], `X-Ray Sandbox (${sub}): ${fault}`);
-            }}
-          />
-        </main>
+            {xrayOpen && (
+              <Suspense fallback={null}>
+                <KernelXrayOverlay
+                  open={xrayOpen}
+                  frame={currentFrame}
+                  scenario={scenario}
+                  eventsUpToTick={eventsUpToTick}
+                  draggingFault={draggingFault}
+                  onTriggerScenario={(sc) => {
+                    const fault: FaultChipId =
+                      sc === 'segv_planner'
+                        ? 'segv_planner'
+                        : sc === 'rogue_motor'
+                          ? 'rogue_motor'
+                          : sc === 'rogue_brake'
+                            ? 'rogue_brake'
+                            : sc === 'cpu_flood'
+                              ? 'cpu_flood'
+                              : 'kill_lidar';
+                    void triggerFaults([fault]);
+                  }}
+                  onDropFaultOnSandbox={(fault, sub) => {
+                    setDraggingFault(null);
+                    const ecuFault = mapSandboxToFault(sub);
+                    const pair = ecuFault === fault || fault === 'cutin_hazard' ? [ecuFault] : [fault, ecuFault];
+                    void triggerFaults(pair, `X-Ray Sandbox (${sub}): ${pair.join(' + ')}`);
+                  }}
+                />
+              </Suspense>
+            )}
+          </PaneErrorBoundary>
+        </section>
 
-        <QnxKernelTraceWorkbench
+        <PaneErrorBoundary paneName="Kernel Trace Workbench">
+          <QnxKernelTraceWorkbench
           open={traceOpen}
           layout={traceLayout}
           view={traceView}
@@ -885,7 +998,7 @@ export function App() {
           frame={currentFrame}
           currentIndex={cursor}
           packets={tracePackets}
-          selectedPacketNo={selectedPacketNo}
+          selectedPacketNo={renderedSelectedPacketNo}
           followPlayhead={followPlayhead}
           filterExpr={filterExpr}
           stagedFaults={stagedFaults}
@@ -896,12 +1009,14 @@ export function App() {
           traceLoading={traceLoading}
           traceEpoch={traceEpoch}
           brushedRange={brushedRange}
+          stagePct={stagePct}
+          onSetStagePct={(pct) => setStagePct(Math.round(Math.max(28, Math.min(72, pct))))}
           onStartSplitterDrag={() => handleStartSplitterDrag()}
           onBrushTickRange={handleBrushTickRange}
           onLayoutChange={setTraceLayout}
           onViewChange={setTraceView}
           onSelectPacket={(pkt) => {
-            manualPacketSeekFrameRef.current = pkt.frameIndex;
+            setFollowPlayhead(false);
             setSelectedPacketNo(pkt.no);
           }}
           onFollowPlayheadChange={setFollowPlayhead}
@@ -945,8 +1060,22 @@ export function App() {
             setXrayOpen(true);
             return msg;
           }}
-        />
-      </div>
+          onResetPolicyExperiment={() =>
+            executeCommand({ action: 'reset', summary: 'Restored shipped immutable secpol policy' })
+          }
+          onReturnVerifiedCapture={() => {
+            pressedKeysRef.current.clear();
+            setManualDriveEnabled(false);
+            setManualDrive({ active: false, throttle: 0, brake: 0, steer: 0 });
+            setDropHazardMode(false);
+            setStagedFaults([]);
+            setBrushedRange(null);
+            setFilterExpr('');
+            void loadVerifiedCapturePreset('chaos_storm');
+          }}
+          />
+        </PaneErrorBoundary>
+      </main>
     </div>
   );
 }

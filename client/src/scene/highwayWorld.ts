@@ -56,6 +56,13 @@ export class HighwayWorld {
   private readonly edgeLineMat: THREE.MeshBasicMaterial;
   private readonly dashMat: THREE.MeshBasicMaterial;
   private readonly skyMat: THREE.ShaderMaterial;
+  private readonly skyMesh: THREE.Mesh;
+  private readonly roadMesh: THREE.Mesh;
+  private readonly groundMesh: THREE.Mesh;
+  private readonly shoulders: THREE.Mesh[] = [];
+  private readonly edgeLines: THREE.Mesh[] = [];
+  private readonly tickMeshes: THREE.Mesh[] = [];
+  private readonly gridLines: THREE.LineSegments;
   private readonly structureMat = new THREE.MeshBasicMaterial();
   private readonly reflectorMat = new THREE.MeshBasicMaterial();
   private readonly gridMat = new THREE.LineBasicMaterial({ transparent: true, depthWrite: false });
@@ -66,6 +73,7 @@ export class HighwayWorld {
   private readonly tickMats: THREE.MeshBasicMaterial[] = [];
   private readonly dashesLeft: THREE.Mesh[] = [];
   private readonly dashesRight: THREE.Mesh[] = [];
+  private lastPosM = Number.NaN;
 
   constructor(scene: THREE.Scene, maxAnisotropy = 4) {
     this.scene = scene;
@@ -104,7 +112,8 @@ export class HighwayWorld {
       side: THREE.BackSide,
       depthWrite: false,
     });
-    this.scene.add(new THREE.Mesh(skyGeo, this.skyMat));
+    this.skyMesh = new THREE.Mesh(skyGeo, this.skyMat);
+    this.scene.add(this.skyMesh);
 
     // Fine asphalt texture over a broad, softly reflective road surface.
     this.asphalt = createAsphaltTextures(maxAnisotropy);
@@ -119,9 +128,10 @@ export class HighwayWorld {
       metalness: 0.08,
       envMapIntensity: 0.55,
     });
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(11.7, ROAD_LENGTH), this.roadMat);
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(11.4, ROAD_LENGTH), this.roadMat);
     road.rotation.x = -Math.PI / 2;
     road.position.set(0, 0, ROAD_CENTER_Z);
+    this.roadMesh = road;
     this.scene.add(road);
 
     // Paved shoulders transition from the road edge to the architectural apron.
@@ -130,7 +140,8 @@ export class HighwayWorld {
     for (const side of [-1, 1]) {
       const shoulder = new THREE.Mesh(shoulderGeo, this.shoulderMat);
       shoulder.rotation.x = -Math.PI / 2;
-      shoulder.position.set(side * 6.55, -0.005, ROAD_CENTER_Z);
+      shoulder.position.set(side * 6.4, -0.005, ROAD_CENTER_Z);
+      this.shoulders.push(shoulder);
       this.scene.add(shoulder);
     }
 
@@ -143,6 +154,7 @@ export class HighwayWorld {
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(720, 720), this.apronMat);
     ground.rotation.x = -Math.PI / 2;
     ground.position.set(0, -0.02, ROAD_CENTER_Z);
+    this.groundMesh = ground;
     this.scene.add(ground);
 
     // Crisp restrained outer boundary lines
@@ -151,10 +163,11 @@ export class HighwayWorld {
       transparent: true,
       opacity: 0.82,
     });
-    for (const lx of [-5.85, 5.85]) {
+    for (const lx of [-5.7, 5.7]) {
       const line = new THREE.Mesh(new THREE.PlaneGeometry(0.13, ROAD_LENGTH), this.edgeLineMat);
       line.rotation.x = -Math.PI / 2;
       line.position.set(lx, 0.008, ROAD_CENTER_Z);
+      this.edgeLines.push(line);
       this.scene.add(line);
     }
 
@@ -168,13 +181,13 @@ export class HighwayWorld {
     for (let i = 0; i < DASH_COUNT; i += 1) {
       const dl = new THREE.Mesh(dashGeo, this.dashMat);
       dl.rotation.x = -Math.PI / 2;
-      dl.position.set(-1.95, 0.01, i * DASH_SPACING - 10);
+      dl.position.set(-1.9, 0.01, i * DASH_SPACING - 10);
       this.scene.add(dl);
       this.dashesLeft.push(dl);
 
       const dr = new THREE.Mesh(dashGeo, this.dashMat);
       dr.rotation.x = -Math.PI / 2;
-      dr.position.set(1.95, 0.01, i * DASH_SPACING - 10);
+      dr.position.set(1.9, 0.01, i * DASH_SPACING - 10);
       this.scene.add(dr);
       this.dashesRight.push(dr);
     }
@@ -182,9 +195,10 @@ export class HighwayWorld {
     // Subtle distance marks along right lane boundary
     for (const d of [10, 20, 30]) {
       const { mesh, mat } = createDistanceTickMesh(`${d}m`);
-      mesh.position.set(-2.35, 0.011, 2.45 + d * 0.72);
+      mesh.position.set(-2.3, 0.011, 2.45 + d * 0.72);
       this.scene.add(mesh);
       this.tickMats.push(mat);
+      this.tickMeshes.push(mesh);
     }
     const unitBox = new THREE.BoxGeometry(1, 1, 1);
     this.gantries = new THREE.InstancedMesh(unitBox, this.structureMat, GANTRY_COUNT * 3);
@@ -206,7 +220,8 @@ export class HighwayWorld {
     }
     const grid = new THREE.BufferGeometry();
     grid.setAttribute('position', new THREE.Float32BufferAttribute(gridVertices, 3));
-    scene.add(new THREE.LineSegments(grid, this.gridMat));
+    this.gridLines = new THREE.LineSegments(grid, this.gridMat);
+    scene.add(this.gridLines);
     this.setTheme('dark');
     this.update(0);
   }
@@ -233,7 +248,10 @@ export class HighwayWorld {
     this.reflectorMat.color.setHex(light ? 0x24566a : 0x9ac6ca);
     this.gridMat.color.setHex(light ? 0x627e97 : 0x6384a8);
     this.gridMat.opacity = light ? 0.25 : 0.28;
-    for (const tm of this.tickMats) tm.opacity = light ? 0.96 : 0.58;
+    for (const tm of this.tickMats) {
+      tm.color.setHex(light ? 0x1e293b : 0xffffff);
+      tm.opacity = light ? 0.96 : 0.58;
+    }
   }
 
   private setInstance(mesh: THREE.InstancedMesh, index: number, x: number, y: number, z: number,
@@ -243,9 +261,12 @@ export class HighwayWorld {
   }
 
   update(posM: number): void {
-    this.asphalt.map.offset.y = -posM / 5.0;
-    this.asphalt.lightMap.offset.y = this.asphalt.map.offset.y;
-    this.asphalt.roughnessMap.offset.y = -posM / 5.0;
+    if (posM === this.lastPosM) return;
+    this.lastPosM = posM;
+    const asphaltOffset = -(posM / (ROAD_LENGTH / 67)) % 1;
+    this.asphalt.map.offset.y = asphaltOffset;
+    this.asphalt.lightMap.offset.y = asphaltOffset;
+    this.asphalt.roughnessMap.offset.y = asphaltOffset;
 
     const dashOff = posM % DASH_SPACING;
     for (let i = 0; i < DASH_COUNT; i += 1) {
@@ -277,5 +298,30 @@ export class HighwayWorld {
 
   dispose(): void {
     this.asphalt.dispose();
+    this.gantries.geometry.dispose();
+    this.gantries.dispose();
+    this.postBases.dispose();
+    this.postReflectors.dispose();
+    this.skyMesh.geometry.dispose();
+    this.skyMat.dispose();
+    this.roadMesh.geometry.dispose();
+    this.roadMat.dispose();
+    this.groundMesh.geometry.dispose();
+    this.apronMat.dispose();
+    this.shoulderMat.dispose();
+    for (const s of this.shoulders) s.geometry.dispose();
+    for (const l of this.edgeLines) l.geometry.dispose();
+    this.edgeLineMat.dispose();
+    this.dashesLeft[0]?.geometry.dispose();
+    this.dashMat.dispose();
+    for (const tm of this.tickMeshes) tm.geometry.dispose();
+    for (const mat of this.tickMats) {
+      mat.map?.dispose();
+      mat.dispose();
+    }
+    this.structureMat.dispose();
+    this.reflectorMat.dispose();
+    this.gridLines.geometry.dispose();
+    this.gridMat.dispose();
   }
 }

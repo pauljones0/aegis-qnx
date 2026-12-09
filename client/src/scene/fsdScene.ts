@@ -37,6 +37,7 @@ export interface LaneVisualState {
   traffic?: TrafficSnapshotItem[];
   roadHazards?: RoadHazardSnapshotItem[];
   staticScrub?: boolean;
+  xrayOpen?: boolean;
   leadSpeedMps?: number;
   faultInjected?: boolean;
   inspectTarget?: 'ego' | 'suv' | null;
@@ -54,6 +55,35 @@ export const CAMERA_PRESETS: Record<
   wheel: { pos: [4.43, 1.26, 3.33], target: [0.59, 0.62, 1.53], fov: 31, label: 'Wheel & Brake Detail' },
 };
 
+function disposeObjectTree(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  root.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh) obj.dispose();
+    if (
+      obj instanceof THREE.Mesh ||
+      obj instanceof THREE.LineSegments ||
+      obj instanceof THREE.Line ||
+      obj instanceof THREE.Points ||
+      obj instanceof THREE.Sprite
+    ) {
+      if ('geometry' in obj && obj.geometry && !obj.geometry.userData.__sharedModelAsset) geometries.add(obj.geometry);
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!mat || materials.has(mat)) continue;
+        materials.add(mat);
+        for (const value of Object.values(mat)) {
+          if (value instanceof THREE.Texture && !value.userData.__sharedModelAsset) textures.add(value);
+        }
+      }
+    }
+  });
+  for (const geometry of geometries) geometry.dispose();
+  for (const texture of textures) texture.dispose();
+  for (const material of materials) material.dispose();
+}
+
 export class FsdLaneWorld {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(42, 1, 0.2, 430);
@@ -63,6 +93,7 @@ export class FsdLaneWorld {
   private readonly sharedContactTex: THREE.CanvasTexture;
   private readonly highway: HighwayWorld;
   private readonly overlays: FsdOverlays;
+  private readonly lidarObs: LidarObstacleBox[] = [];
 
   private ego: EgoVehicleRig | null = null;
   private hazardSuv: HazardVehicleRig | null = null;
@@ -85,6 +116,7 @@ export class FsdLaneWorld {
   private theme: StudioTheme = 'dark';
   private disposed = false;
   private readonly rimLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
 
   constructor(isQnx: boolean, studioEnvMap: THREE.Texture, maxAnisotropy = 4) {
     this.isQnx = isQnx;
@@ -92,7 +124,7 @@ export class FsdLaneWorld {
 
     // Broad soft automotive studio lighting rig (eliminates harsh circular hotspot on glass)
     const ambient = new THREE.AmbientLight(0xffffff, 0.42);
-    const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, 0.6);
+    this.hemiLight = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, 0.6);
     const keyLight = new THREE.DirectionalLight(0xfff8ee, 0.64);
     keyLight.position.set(10, 18, -6);
     const fillLight = new THREE.DirectionalLight(0xd4e7ff, 0.47);
@@ -100,7 +132,7 @@ export class FsdLaneWorld {
     // Cool rear rim light separates silhouettes from the asphalt (lighting depth)
     this.rimLight = new THREE.DirectionalLight(isQnx ? 0xa5f3fc : 0xbfdbfe, 0.38);
     this.rimLight.position.set(0, 7, -16);
-    this.scene.add(ambient, hemi, keyLight, fillLight, this.rimLight);
+    this.scene.add(ambient, this.hemiLight, keyLight, fillLight, this.rimLight);
 
     this.sharedContactTex = createContactShadowTexture();
     this.highway = new HighwayWorld(this.scene, maxAnisotropy);
@@ -111,14 +143,14 @@ export class FsdLaneWorld {
 
   private async initModels(): Promise<void> {
     const trafficSpecs: Array<{ kind: 'traffic' | 'suv'; laneX: number; baseZ: number; relSpeed: number }> = [
-      { kind: 'suv', laneX: -3.6, baseZ: 34, relSpeed: 0.42 },
+      { kind: 'suv', laneX: -3.8, baseZ: 34, relSpeed: 0.42 },
       { kind: 'traffic', laneX: 0.0, baseZ: 68, relSpeed: 0.48 },
-      { kind: 'suv', laneX: 3.6, baseZ: 48, relSpeed: 0.52 },
-      { kind: 'traffic', laneX: 3.6, baseZ: 88, relSpeed: 0.40 },
-      { kind: 'traffic', laneX: -3.6, baseZ: 96, relSpeed: 0.46 },
+      { kind: 'suv', laneX: 3.8, baseZ: 48, relSpeed: 0.52 },
+      { kind: 'traffic', laneX: 3.8, baseZ: 88, relSpeed: 0.40 },
+      { kind: 'traffic', laneX: -3.8, baseZ: 96, relSpeed: 0.46 },
       { kind: 'traffic', laneX: 0.0, baseZ: 124, relSpeed: 0.44 },
-      { kind: 'suv', laneX: 3.6, baseZ: 138, relSpeed: 0.50 },
-      { kind: 'traffic', laneX: -3.6, baseZ: 152, relSpeed: 0.41 },
+      { kind: 'suv', laneX: 3.8, baseZ: 138, relSpeed: 0.50 },
+      { kind: 'traffic', laneX: -3.8, baseZ: 152, relSpeed: 0.41 },
     ];
 
     const [egoRig, suvRig, ...trafficRigs] = await Promise.all([
@@ -129,15 +161,7 @@ export class FsdLaneWorld {
 
     if (this.disposed) {
       for (const root of [egoRig.group, suvRig.group, ...trafficRigs.map((r) => r.group)]) {
-        root.traverse((obj) => {
-          if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Line || obj instanceof THREE.Points) {
-            if (!obj.geometry?.userData?.__sharedModelAsset) obj.geometry?.dispose();
-            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-            for (const m of mats) {
-              m?.dispose?.();
-            }
-          }
-        });
+        disposeObjectTree(root);
       }
       return;
     }
@@ -197,6 +221,7 @@ export class FsdLaneWorld {
   setTheme(theme: StudioTheme): void {
     this.theme = theme;
     this.rimLight.intensity = theme === 'light' ? 0.24 : 0.48;
+    this.hemiLight.groundColor.setHex(theme === 'light' ? 0x94a3b8 : 0x1e293b);
     this.highway.setTheme(theme);
     this.overlays.setTheme(theme);
     this.applyThemeToVehicles();
@@ -204,12 +229,39 @@ export class FsdLaneWorld {
 
   private applyThemeToVehicles(): void {
     const isLight = this.theme === 'light';
-    const clayColor = isLight ? 0x7a889e : 0x737d8c;
+    const clayColor = isLight ? 0x526075 : 0x737d8c;
+    const softenShadow = (root: THREE.Group, lightOpacity: number, darkOpacity: number) => {
+      root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || Array.isArray(obj.material)) return;
+        if (obj.material.map === this.sharedContactTex) {
+          obj.material.opacity = isLight ? lightOpacity : darkOpacity;
+        }
+      });
+    };
+    const blend = isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
     for (const ac of this.ambientTraffic) {
       ac.rig.ceramicMat.color.setHex(clayColor);
+      softenShadow(ac.rig.group, 0.52, 0.78);
     }
-    if (this.ego && !Array.isArray(this.ego.shadowMesh.material)) {
-      this.ego.shadowMesh.material.opacity = isLight ? 0.58 : 0.94;
+    if (this.hazardSuv) {
+      softenShadow(this.hazardSuv.group, 0.54, 0.94);
+      for (const m of [this.hazardSuv.perceptionReticleMat, this.hazardSuv.perceptionSkirtMat]) {
+        if (m.blending !== blend) {
+          m.blending = blend;
+          m.needsUpdate = true;
+        }
+      }
+    }
+    if (this.ego) {
+      if (!Array.isArray(this.ego.shadowMesh.material)) {
+        this.ego.shadowMesh.material.opacity = isLight ? 0.58 : 0.94;
+      }
+      for (const m of [this.ego.brakePoolMat, this.ego.motorGlowMat, this.ego.caliperGlowMat]) {
+        if (m.blending !== blend) {
+          m.blending = blend;
+          m.needsUpdate = true;
+        }
+      }
     }
   }
 
@@ -301,7 +353,7 @@ export class FsdLaneWorld {
       // 100% AEB: emergency strobe (4 Hz) on the emissive lightbar + flare sprites
       const strobe = fullAeb && !state.staticScrub ? 0.72 + 0.28 * (Math.sin(nowSec * Math.PI * 8) > 0 ? 1 : 0) : 1;
       this.ego.taillightMat.emissiveIntensity = (braking ? 1.8 + brakeFrac * 2.4 : 0.65) * strobe;
-      const calipersActive = state.aebActive && braking;
+      const calipersActive = braking && (state.aebActive || state.brakePct > 35);
       this.ego.caliperMat.emissiveIntensity = calipersActive ? 0.28 + brakeFrac * 2.45 : 0.06;
       this.ego.caliperGlowMat.opacity = calipersActive ? 0.62 * brakeFrac : 0;
       this.ego.chmslMat.emissiveIntensity = (braking ? 1.4 + brakeFrac * 2.4 : 0.25) * strobe;
@@ -398,10 +450,11 @@ export class FsdLaneWorld {
       this.hazardSuv.blinkLeftMat.emissiveIntensity = blinkActive ? 2.8 : 0.2;
       this.hazardSuv.blinkRightMat.emissiveIntensity = blinkActive ? 2.8 : 0.2;
 
-      let reticleHex = 0x60a5fa;
-      if (state.collided) reticleHex = 0xef4444;
-      else if (!state.collided && state.speedMps < 0.2 && state.hazard) reticleHex = 0x14b8a6;
-      else if (state.hazard) reticleHex = 0xf59e0b;
+      const isLight = this.theme === 'light';
+      let reticleHex = isLight ? 0x1d4ed8 : 0x60a5fa;
+      if (state.collided) reticleHex = isLight ? 0xb91c1c : 0xef4444;
+      else if (!state.collided && state.speedMps < 0.2 && state.hazard) reticleHex = isLight ? 0x0f766e : 0x14b8a6;
+      else if (state.hazard) reticleHex = isLight ? 0xb45309 : 0xf59e0b;
 
       this.hazardSuv.perceptionReticleMat.uniforms.uColor.value.setHex(reticleHex);
       this.hazardSuv.perceptionReticleMat.uniforms.uPulse.value = nowSec;
@@ -410,19 +463,22 @@ export class FsdLaneWorld {
       this.hazardSuv.perceptionSkirtMat.uniforms.uOpacity.value = state.collided ? 0.50 : state.hazard ? 0.34 : 0.18;
     }
 
-    const lidarObs: LidarObstacleBox[] = [];
-    if (this.hazardSuv && this.hazardSuv.group.visible) {
-      lidarObs.push({ x: hazardX, z: hazardZ, hw: 1.08, hl: 2.35, h: 1.85 });
-    }
-    for (const ac of this.ambientTraffic) {
-      if (ac.rig.group.visible) {
-        lidarObs.push({
-          x: ac.rig.group.position.x,
-          z: ac.rig.group.position.z,
-          hw: 1.0,
-          hl: 2.3,
-          h: 1.65,
-        });
+    const lidarObs = this.lidarObs;
+    lidarObs.length = 0;
+    if (this.isQnx) {
+      if (this.hazardSuv && this.hazardSuv.group.visible) {
+        lidarObs.push({ x: hazardX, z: hazardZ, hw: 1.08, hl: 2.35, h: 1.85 });
+      }
+      for (const ac of this.ambientTraffic) {
+        if (ac.rig.group.visible) {
+          lidarObs.push({
+            x: ac.rig.group.position.x,
+            z: ac.rig.group.position.z,
+            hw: 1.0,
+            hl: 2.3,
+            h: 1.65,
+          });
+        }
       }
     }
     const hazardsList = state.roadHazards ?? [];
@@ -434,10 +490,10 @@ export class FsdLaneWorld {
         continue;
       }
       const relZVal = this.isQnx ? hz.relZ : (hz.monoRelZ ?? hz.relZ);
-      const hzZ = 4.94 + relZVal * 0.72;
+      const hzZ = 2.78 + relZVal * 0.72;
       grp.visible = true;
       grp.position.set(hz.laneX, 0, hzZ);
-      lidarObs.push({ x: hz.laneX, z: hzZ, hw: 0.62, hl: 0.62, h: 1.1 });
+      if (this.isQnx) lidarObs.push({ x: hz.laneX, z: hzZ, hw: 0.62, hl: 0.62, h: 1.1 });
     }
 
     this.overlays.updateCorridor(
@@ -451,9 +507,9 @@ export class FsdLaneWorld {
       state.hazard,
       egoX,
     );
-    this.overlays.updateCutInRibbon(state.tick, hazardZ, nowSec);
-    this.overlays.updateCrashRipple(state.collided, nowSec);
-    this.overlays.updatePerceptionRipples(state.lidarAlive, hazardX, hazardZ, nowSec, this.respawnFlash);
+    this.overlays.updateCutInRibbon(state.hazard, cutInProgress, hazardZ, nowSec);
+    this.overlays.updateCrashRipple(state.collided, nowSec, egoX);
+    this.overlays.updatePerceptionRipples(state.lidarAlive, hazardX, hazardZ, nowSec, this.respawnFlash, egoX);
     this.overlays.updateLidarPointCloud(
       this.isQnx && state.lidarCloudVisible !== false && !inspect,
       state.lidarAlive,
@@ -495,12 +551,13 @@ export class FsdLaneWorld {
       else if (!state.alive || !state.lidarAlive) target.mode = 'lost';
       else if (state.speedMps < 0.2) target.mode = 'stopped';
     }
-    this.overlays.updatePerceptionTarget({ ...target, visible: target.visible && !inspect });
+    target.visible = target.visible && !inspect;
+    this.overlays.updatePerceptionTarget(target, !inspect, Boolean(state.xrayOpen));
 
     const corridorLen = Math.max(0.45, Math.min(24.5, state.obstacleDistM * 0.72 - 0.16));
     const contained = this.isQnx && state.hazard && !state.collided && (state.watchdogTripped || state.brakePct >= 80);
     this.overlays.updateContainment(contained, egoX, corridorLen, nowSec, state.watchdogTripped);
-    this.overlays.updateShockwave(state.collided, !state.alive, nowSec);
+    this.overlays.updateShockwave(state.collided, !state.alive, nowSec, egoX);
 
     let halo: GroundHaloMode = 'off';
     if (this.isQnx) {
@@ -514,7 +571,7 @@ export class FsdLaneWorld {
     this.overlays.updateGroundHalo(halo, egoX, nowSec);
   }
 
-  private updateInspectEgo(view: 'rear-left' | 'front-right', nowSec: number): void {
+  private updateInspectEgo(view: 'rear-left' | 'front-right', _nowSec: number): void {
     if (this.ego) {
       this.ego.group.visible = true;
       this.ego.group.position.set(0, 0, 0);
@@ -536,11 +593,9 @@ export class FsdLaneWorld {
     }
     if (this.hazardSuv) this.hazardSuv.group.visible = false;
     for (const ac of this.ambientTraffic) ac.rig.group.visible = false;
+    for (const hz of this.roadHazardPool) hz.visible = false;
 
-    this.overlays.updateCorridor(0, 80, false, true, 0, false, 0, false);
-    this.overlays.updateCutInRibbon(0, 40, nowSec);
-    this.overlays.updateCrashRipple(false, nowSec);
-    this.overlays.updatePerceptionRipples(false, 0, 30, nowSec, 0);
+    this.overlays.hideAll();
 
     this.camera.fov = 38;
     if (view === 'rear-left') {
@@ -552,7 +607,7 @@ export class FsdLaneWorld {
     }
   }
 
-  private updateInspectSuv(view: 'rear-left' | 'front-right', nowSec: number): void {
+  private updateInspectSuv(view: 'rear-left' | 'front-right', _nowSec: number): void {
     if (this.ego) this.ego.group.visible = false;
     if (this.hazardSuv) {
       this.hazardSuv.group.visible = true;
@@ -566,11 +621,9 @@ export class FsdLaneWorld {
       this.hazardSuv.perceptionSkirtMat.uniforms.uOpacity.value = 0.35;
     }
     for (const ac of this.ambientTraffic) ac.rig.group.visible = false;
+    for (const hz of this.roadHazardPool) hz.visible = false;
 
-    this.overlays.updateCorridor(0, 80, false, true, 0, false, 0, false);
-    this.overlays.updateCutInRibbon(0, 40, nowSec);
-    this.overlays.updateCrashRipple(false, nowSec);
-    this.overlays.updatePerceptionRipples(false, 0, 30, nowSec, 0);
+    this.overlays.hideAll();
 
     this.camera.fov = 38;
     if (view === 'rear-left') {
@@ -588,31 +641,6 @@ export class FsdLaneWorld {
     this.overlays.dispose();
     this.sharedContactTex.dispose();
 
-    const maybeDisposeTex = (tex: THREE.Texture | null | undefined) => {
-      if (tex && !tex.userData.__sharedModelAsset) {
-        tex.dispose();
-      }
-    };
-
-    this.scene.traverse((obj) => {
-      if (
-        obj instanceof THREE.Mesh ||
-        obj instanceof THREE.LineSegments ||
-        obj instanceof THREE.Line ||
-        obj instanceof THREE.Points
-      ) {
-        if (!obj.geometry?.userData?.__sharedModelAsset) {
-          obj.geometry.dispose();
-        }
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          maybeDisposeTex(m.map);
-          if ('normalMap' in m) maybeDisposeTex(m.normalMap);
-          if ('roughnessMap' in m) maybeDisposeTex(m.roughnessMap);
-          if ('metalnessMap' in m) maybeDisposeTex(m.metalnessMap);
-          m.dispose();
-        }
-      }
-    });
+    disposeObjectTree(this.scene);
   }
 }

@@ -9,7 +9,18 @@ export default defineConfig({
   build: {
     outDir: '../dist',
     emptyOutDir: true,
-    chunkSizeWarningLimit: 1000,
+    chunkSizeWarningLimit: 750,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/node_modules/three/')) return 'vendor-three';
+          if (id.includes('/node_modules/lucide-react/')) return 'vendor-icons';
+          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'vendor-react';
+          if (/\/shared\/(kevParser|pcapngCodec)\./.test(id)) return 'trace-codecs';
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     host: '127.0.0.1',

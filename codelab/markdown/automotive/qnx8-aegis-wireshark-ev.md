@@ -51,7 +51,7 @@ Inside a live QEMU guest or verification log, verify the active immutable securi
 
 ```text
 secpol -Q
-# Expected: policy id:e98c034c (immutable)
+# Expected: policy id:<hex> (immutable), e.g. e98c034c in checked-in captures
 
 pidin -f antw_ | grep aegis
 # Shows distinct confined types: aegis_brake_t .. aegis_ivi_t

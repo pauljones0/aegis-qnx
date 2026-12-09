@@ -103,6 +103,7 @@ function loadAssetOnce(key: ModelAssetKey): Promise<NormalizedAsset> {
             return;
           }
           console.warn(`[AegisQNX] Fallback mesh for ${key}:`, err);
+          assetPromises.delete(key);
           resolve({ template: buildFallbackBox(spec.targetLengthM, key === 'suv') });
         },
       );

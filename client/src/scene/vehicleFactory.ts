@@ -24,7 +24,7 @@ export interface EgoVehicleRig {
   headlightGlowMat: THREE.SpriteMaterial;
 }
 
-const EGO_WHEEL_RADIUS_M = 0.355;
+const EGO_WHEEL_RADIUS_M = 0.34;
 const EGO_WHEEL_CENTERS: Array<[number, number]> = [
   [-1, -1.42],
   [1, -1.42],
@@ -123,7 +123,7 @@ function buildDrilledRotor(): THREE.ExtrudeGeometry {
       rotor.holes.push(hole);
     }
   }
-  return new THREE.ExtrudeGeometry(rotor, { depth: 0.012, bevelEnabled: false, curveSegments: 24 });
+  return new THREE.ExtrudeGeometry(rotor, { depth: 0.012, bevelEnabled: false, curveSegments: 10 });
 }
 
 function buildFender(profile: Array<[radius: number, axle: number]>): THREE.BufferGeometry {
@@ -216,6 +216,8 @@ function buildWheelSpinners(group: THREE.Group, isQnx: boolean, caliperMat: THRE
     caliper.position.y = EGO_WHEEL_RADIUS_M + 0.092;
     caliper.position.z = z - 0.173;
     caliper.rotateZ(side * 0.44);
+    caliper.userData.ignorePick = false;
+    caliper.userData.pickEcu = 'brake';
     for (const [geometry, material] of [[archGeo, fenderMat], [lipGeo, lipMat]] as const) {
       const fender = new THREE.Mesh(geometry, material);
       fender.position.set(0, EGO_WHEEL_RADIUS_M, z);
@@ -261,11 +263,13 @@ export interface HazardVehicleRig {
   blinkRightMat: THREE.MeshStandardMaterial;
   perceptionReticleMat: THREE.ShaderMaterial;
   perceptionSkirtMat: THREE.ShaderMaterial;
+  shadowMesh: THREE.Mesh;
 }
 
 export interface AmbientVehicleRig {
   group: THREE.Group;
   ceramicMat: THREE.MeshPhysicalMaterial;
+  shadowMesh: THREE.Mesh;
 }
 
 function createContouredLightBar(
@@ -692,6 +696,7 @@ export async function buildHazardSuvGlbRig(shadowTex: THREE.Texture): Promise<Ha
     blinkRightMat,
     perceptionReticleMat: reticleMat,
     perceptionSkirtMat: skirtMat,
+    shadowMesh: shadow,
   };
 }
 
@@ -729,5 +734,5 @@ export async function buildAmbientTrafficGlbRig(
   shadow.position.set(0, 0.006, 0);
   group.add(shadow);
 
-  return { group, ceramicMat };
+  return { group, ceramicMat, shadowMesh: shadow };
 }

@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Radar } from 'lucide-react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CAMERA_PRESETS, FsdLaneWorld, type CameraPreset } from '../scene/fsdScene';
 import {
+  acquireStudioEnvironment,
   configureStudioRenderer,
-  createStudioEnvironment,
+  disposeStudioEnvironments,
   SplitBloomComposer,
   type StudioEnvironmentHandle,
   type StudioTheme,
@@ -22,6 +24,9 @@ interface SplitFsdCanvasProps {
   cameraPreset: CameraPreset;
   theme: StudioTheme;
   xrayOpen?: boolean;
+  suspended?: boolean;
+  paused?: boolean;
+  cameraResetNonce?: number;
   lidarCloudVisible?: boolean;
   dropHazardMode?: boolean;
   onUserOrbit?: () => void;
@@ -41,11 +46,14 @@ const DROP_TARGETS: Array<{ id: QnxSandboxId | 'highway' | 'mono'; label: string
   { id: 'infotainment', label: 'QNX Infotainment IVI', hint: 'Rogue devctl Sandbox' },
 ];
 
-export function SplitFsdCanvas({
+export const SplitFsdCanvas = memo(function SplitFsdCanvas({
   frame,
   cameraPreset,
   theme,
   xrayOpen,
+  suspended = false,
+  paused = false,
+  cameraResetNonce = 0,
   lidarCloudVisible = true,
   dropHazardMode = false,
   onUserOrbit,
@@ -60,6 +68,7 @@ export function SplitFsdCanvas({
   const targetFrameRef = useRef<TelemetryFrame | null>(frame);
   const presetRef = useRef<CameraPreset>(cameraPreset);
   const themeRef = useRef<StudioTheme>(theme);
+  const xrayOpenRef = useRef(Boolean(xrayOpen));
   const lidarVisibleRef = useRef<boolean>(lidarCloudVisible);
   const dropHazardRef = useRef<boolean>(dropHazardMode);
   const onUserOrbitRef = useRef(onUserOrbit);
@@ -69,28 +78,42 @@ export function SplitFsdCanvas({
   const applyPresetFnRef = useRef<((preset: CameraPreset, immediate?: boolean) => void) | null>(null);
   const applyThemeFnRef = useRef<((t: StudioTheme) => void) | null>(null);
   const triggerStaticRenderRef = useRef<(() => void) | null>(null);
+  const resumeRenderingRef = useRef<(() => void) | null>(null);
+  const restoreContextRef = useRef<(() => void) | null>(null);
+  const suspendedRef = useRef(suspended);
+  const pausedRef = useRef(paused);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [rendererEpoch, setRendererEpoch] = useState(0);
 
-  targetFrameRef.current = frame;
-  presetRef.current = cameraPreset;
-  themeRef.current = theme;
-  lidarVisibleRef.current = lidarCloudVisible;
-  dropHazardRef.current = dropHazardMode;
-  onUserOrbitRef.current = onUserOrbit;
-  onPickEcuRef.current = onPickEcu;
-  onPlaceRoadHazardRef.current = onPlaceRoadHazard;
+  useLayoutEffect(() => {
+    targetFrameRef.current = frame;
+    presetRef.current = cameraPreset;
+    themeRef.current = theme;
+    xrayOpenRef.current = Boolean(xrayOpen);
+    lidarVisibleRef.current = lidarCloudVisible;
+    dropHazardRef.current = dropHazardMode;
+    onUserOrbitRef.current = onUserOrbit;
+    onPickEcuRef.current = onPickEcu;
+    onPlaceRoadHazardRef.current = onPlaceRoadHazard;
+    suspendedRef.current = suspended;
+    pausedRef.current = paused;
+  });
 
   useEffect(() => {
     triggerStaticRenderRef.current?.();
-  }, [frame]);
+  }, [frame, xrayOpen, lidarCloudVisible]);
 
   useEffect(() => {
     applyPresetFnRef.current?.(cameraPreset, false);
-  }, [cameraPreset]);
+  }, [cameraPreset, cameraResetNonce]);
 
   useEffect(() => {
     applyThemeFnRef.current?.(theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (!suspended) resumeRenderingRef.current?.();
+  }, [suspended, paused, rendererEpoch]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -103,38 +126,42 @@ export function SplitFsdCanvas({
     const inspectParam = searchParams.get('inspect');
     const inspectTarget =
       inspectParam === 'ego' || inspectParam === 'suv' ? inspectParam : null;
-    const isStaticPaused = searchParams.get('paused') === '1';
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let contextLost = false;
+    let unloading = false;
 
     let renderer: THREE.WebGLRenderer;
+    let studioEnv: StudioEnvironmentHandle;
+    let monoWorld: FsdLaneWorld;
+    let qnxWorld: FsdLaneWorld;
+    let composer: SplitBloomComposer;
     try {
       renderer = new THREE.WebGLRenderer({
         canvas,
         antialias: true,
         powerPreference: 'high-performance',
         alpha: false,
+        preserveDrawingBuffer: true,
       });
+      configureStudioRenderer(renderer);
+      const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      studioEnv = acquireStudioEnvironment(renderer, themeRef.current);
+      monoWorld = new FsdLaneWorld(false, studioEnv.texture, maxAnisotropy);
+      qnxWorld = new FsdLaneWorld(true, studioEnv.texture, maxAnisotropy);
+      monoWorld.setTheme(themeRef.current);
+      qnxWorld.setTheme(themeRef.current);
+      composer = new SplitBloomComposer(
+        renderer,
+        monoWorld.scene,
+        monoWorld.camera,
+        qnxWorld.scene,
+        qnxWorld.camera,
+      );
+      composer.setTheme(themeRef.current);
     } catch (err) {
       setWebglError(err instanceof Error ? err.message : 'WebGL initialization failed');
       return;
     }
-
-    configureStudioRenderer(renderer);
-    const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    let studioEnv: StudioEnvironmentHandle = createStudioEnvironment(renderer, themeRef.current);
-
-    const monoWorld = new FsdLaneWorld(false, studioEnv.texture, maxAnisotropy);
-    const qnxWorld = new FsdLaneWorld(true, studioEnv.texture, maxAnisotropy);
-    monoWorld.setTheme(themeRef.current);
-    qnxWorld.setTheme(themeRef.current);
-
-    const composer = new SplitBloomComposer(
-      renderer,
-      monoWorld.scene,
-      monoWorld.camera,
-      qnxWorld.scene,
-      qnxWorld.camera,
-    );
-    composer.setTheme(themeRef.current);
 
     // Master OrbitCamera shared in lockstep across both split viewports
     const masterCamera = new THREE.PerspectiveCamera(42, 1, 0.2, 220);
@@ -174,7 +201,7 @@ export function SplitFsdCanvas({
     const setCameraPreset = (preset: CameraPreset, immediate = false) => {
       if (inspectTarget !== null) return;
       const spec = CAMERA_PRESETS[preset];
-      if (immediate || isStaticPaused) {
+      if (immediate || pausedRef.current || reduceMotion) {
         goalPos = null;
         goalTarget = null;
         goalFov = null;
@@ -231,7 +258,7 @@ export function SplitFsdCanvas({
               snappedX = lx;
             }
           }
-          const distM = Math.max(15, Math.min(85, (groundHitVec.z - 4.94) / 0.72));
+          const distM = Math.max(15, Math.min(85, (groundHitVec.z - 2.78) / 0.72));
           onPlaceRoadHazardRef.current?.(snappedX, distM);
         }
         return;
@@ -242,6 +269,11 @@ export function SplitFsdCanvas({
         if (egoGrp) {
           const hits = raycaster.intersectObject(egoGrp, true).filter((h) => !h.object.userData?.ignorePick);
           if (hits.length > 0) {
+            const explicitPick = hits[0].object.userData?.pickEcu as QnxSandboxId | undefined;
+            if (explicitPick) {
+              onPickEcuRef.current(explicitPick);
+              return;
+            }
             const localPt = egoGrp.worldToLocal(hits[0].point.clone());
             let picked: QnxSandboxId = 'infotainment';
             if (localPt.y > 1.25) picked = 'lidar';
@@ -262,7 +294,7 @@ export function SplitFsdCanvas({
       if (nextTheme === activeTheme) return;
       activeTheme = nextTheme;
       const oldEnv = studioEnv;
-      studioEnv = createStudioEnvironment(renderer, nextTheme);
+      studioEnv = acquireStudioEnvironment(renderer, nextTheme);
       monoWorld.setEnvironmentMap(studioEnv.texture);
       qnxWorld.setEnvironmentMap(studioEnv.texture);
       monoWorld.setTheme(nextTheme);
@@ -292,15 +324,21 @@ export function SplitFsdCanvas({
     let modelsReady = false;
     let lastSig = '';
     let lastTs = performance.now();
+    let previousTick = -1;
+    let previousScenario = '';
+    let snapFrame = true;
 
     const lerpVal = (cur: number, next: number, alpha: number) =>
-      isStaticPaused || Math.abs(next - cur) > 15 ? next : cur + (next - cur) * alpha;
+      pausedRef.current || reduceMotion || snapFrame || Math.abs(next - cur) > 15 ? next : cur + (next - cur) * alpha;
 
     const drawFrame = (ts: number) => {
       const dtSec = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
       lastTs = ts;
       const nowSec = ts / 1000;
       const f = targetFrameRef.current;
+      snapFrame = !f || f.tick < previousTick || (previousScenario !== '' && f.scenario !== previousScenario);
+      previousTick = f?.tick ?? -1;
+      previousScenario = f?.scenario ?? '';
 
       if (f) {
         const alpha = Math.min(1, dtSec * 18);
@@ -331,7 +369,7 @@ export function SplitFsdCanvas({
           aebActive: Boolean(f?.mono.aeb_active),
           collided: Boolean(f?.mono_world.collided),
           alive: f ? f.mono.alive : true,
-          lidarAlive: false,
+          lidarAlive: f ? f.mono.alive : true,
           lidarCloudVisible: false,
           watchdogTripped: false,
           respawnCount: 0,
@@ -343,7 +381,8 @@ export function SplitFsdCanvas({
           faultInjected: Boolean(f?.fault_injected),
           traffic: f?.traffic,
           roadHazards: f?.road_hazards,
-          staticScrub: isStaticPaused,
+          staticScrub: pausedRef.current,
+          xrayOpen: xrayOpenRef.current,
           inspectTarget,
           inspectView: 'rear-left',
         },
@@ -375,7 +414,8 @@ export function SplitFsdCanvas({
           faultInjected: Boolean(f?.fault_injected),
           traffic: f?.traffic,
           roadHazards: f?.road_hazards,
-          staticScrub: isStaticPaused,
+          staticScrub: pausedRef.current,
+          xrayOpen: xrayOpenRef.current,
           inspectTarget,
           inspectView: 'front-right',
         },
@@ -415,15 +455,22 @@ export function SplitFsdCanvas({
       }
 
       composer.render();
-      if (modelsReady && f !== null && !window.__aegisModelsLoaded) {
+      if (modelsReady && f !== null && !window.__aegisModelsLoaded && (!pausedRef.current || dirtyFrames <= 0)) {
         window.__aegisModelsLoaded = true;
       }
     };
 
     const flushStaticRender = () => {
-      if (!cancelled && modelsReady && (isStaticPaused || !window.__aegisModelsLoaded)) {
-        drawFrame(performance.now());
-        if (isStaticPaused) dirtyFrames = 0;
+      if (
+        !cancelled &&
+        !contextLost &&
+        !document.hidden &&
+        !suspendedRef.current &&
+        modelsReady &&
+        (pausedRef.current || !window.__aegisModelsLoaded)
+      ) {
+        dirtyFrames = Math.max(dirtyFrames, 2);
+        resumeRenderingRef.current?.();
       }
     };
     triggerStaticRenderRef.current = flushStaticRender;
@@ -432,62 +479,124 @@ export function SplitFsdCanvas({
       if (cancelled) return;
       modelsReady = true;
       dirtyFrames = 2;
-      flushStaticRender();
+      resumeRenderingRef.current?.();
     });
 
     const resize = () => {
-      const w = container.clientWidth || 1280;
-      const h = container.clientHeight || 520;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w <= 0 || h <= 0 || contextLost) return;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(w, h, false);
       composer.setSize(w, h);
       dirtyFrames = 2;
-      flushStaticRender();
+      if (!suspendedRef.current && modelsReady && targetFrameRef.current !== null) {
+        drawFrame(performance.now());
+      }
+      resumeRenderingRef.current?.();
     };
     resize();
 
     const ro = new ResizeObserver(resize);
     ro.observe(container);
 
-    const onPageHide = (e: PageTransitionEvent) => {
-      if (e.persisted) return;
-      try {
-        renderer.forceContextLoss();
-      } catch {
-        // Ignore if context already lost
-      }
+    let dprMediaQuery: MediaQueryList | null = null;
+    const onDprChange = () => {
+      resize();
+      watchDpr();
     };
-    window.addEventListener('pagehide', onPageHide);
+    const watchDpr = () => {
+      dprMediaQuery?.removeEventListener('change', onDprChange);
+      if (typeof window.matchMedia !== 'function') return;
+      dprMediaQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      dprMediaQuery.addEventListener('change', onDprChange, { once: true });
+    };
+    watchDpr();
 
     let rafId = 0;
+    const shouldSuspend = () =>
+      cancelled || unloading || contextLost || document.hidden || suspendedRef.current;
     const renderLoop = (ts: number) => {
+      rafId = 0;
+      if (shouldSuspend()) return;
+      const targetDpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (renderer.getPixelRatio() !== targetDpr) resize();
       const f = targetFrameRef.current;
-
       const sig = `${f?.scenario ?? 'none'}:${f?.tick ?? 0}:${f?.mono_world.pos_m ?? 0}:${f?.qnx_world.pos_m ?? 0}:${f?.qnx_world.lane_x ?? 0}:${f?.road_hazards?.length ?? 0}:${lidarVisibleRef.current ? 1 : 0}:${f?.mono.motor_torque_nm ?? 0}:${f?.qnx.motor?.torque_nm ?? 0}:${f?.hazard ?? false}:${f?.qnx.procs.lidar.alive ?? true}:${f?.qnx.watchdog_tripped ?? false}:${f?.qnx.respawn_count ?? 0}:${presetRef.current}:${themeRef.current}:${modelsReady ? 1 : 0}`;
       if (sig !== lastSig) {
         lastSig = sig;
-        dirtyFrames = 1;
+        dirtyFrames = Math.max(dirtyFrames, 2);
       }
 
-      if (isStaticPaused && (!modelsReady || dirtyFrames <= 0)) {
-        rafId = requestAnimationFrame(renderLoop);
-        return;
+      if (!pausedRef.current || (modelsReady && dirtyFrames > 0)) {
+        if (pausedRef.current && modelsReady) dirtyFrames -= 1;
+        drawFrame(ts);
       }
-      if (isStaticPaused && modelsReady) {
-        dirtyFrames -= 1;
-      }
-
-      drawFrame(ts);
       rafId = requestAnimationFrame(renderLoop);
     };
+    const resumeRendering = () => {
+      if (shouldSuspend() || rafId !== 0) return;
+      lastTs = performance.now();
+      dirtyFrames = Math.max(dirtyFrames, 2);
+      rafId = requestAnimationFrame(renderLoop);
+    };
+    resumeRenderingRef.current = resumeRendering;
+    restoreContextRef.current = () => {
+      if (contextLost) renderer.forceContextRestore();
+      else setRendererEpoch((epoch) => epoch + 1);
+    };
 
-    rafId = requestAnimationFrame(renderLoop);
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      } else {
+        resumeRendering();
+      }
+    };
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      if (cancelled || unloading) return;
+      contextLost = true;
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+      setWebglError('Graphics context paused. Waiting for the browser to restore WebGL.');
+    };
+    const onContextRestored = () => {
+      if (cancelled || unloading) return;
+      contextLost = false;
+      setWebglError(null);
+      setRendererEpoch((epoch) => epoch + 1);
+    };
+    const onPageHide = (e: PageTransitionEvent) => {
+      if (e.persisted) return;
+      unloading = true;
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+      try {
+        renderer.forceContextLoss();
+      } catch {
+        // The browser may already have released the context.
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    canvas.addEventListener('webglcontextlost', onContextLost);
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
+    window.addEventListener('pagehide', onPageHide);
+    resumeRendering();
 
     return () => {
       cancelled = true;
       triggerStaticRenderRef.current = null;
+      resumeRenderingRef.current = null;
+      restoreContextRef.current = null;
       window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      dprMediaQuery?.removeEventListener('change', onDprChange);
       controls.removeEventListener('start', onControlStart);
       controls.removeEventListener('change', onControlChange);
       canvas.removeEventListener('dblclick', handleDblClick);
@@ -498,31 +607,39 @@ export function SplitFsdCanvas({
       monoWorld.dispose();
       qnxWorld.dispose();
       studioEnv.dispose();
+      disposeStudioEnvironments(renderer);
       renderer.dispose();
     };
-  }, []);
-
-  if (webglError) {
-    return (
-      <div
-        ref={containerRef}
-        style={{
-          width: '100%',
-          height: '100%',
-          display: 'grid',
-          placeItems: 'center',
-          color: '#fca5a5',
-          fontSize: 13,
-        }}
-      >
-        3D WebGL viewport unavailable: {webglError}
-      </div>
-    );
-  }
+  }, [rendererEpoch]);
 
   return (
-    <div ref={containerRef} style={{ width: '100%', height: '100%', position: 'relative' }}>
-      <canvas ref={canvasRef} className={`split-canvas ${dropHazardMode ? 'drop-hazard-cursor' : ''}`} />
+    <div ref={containerRef} className="split-canvas-container">
+      <canvas
+        ref={canvasRef}
+        className={`split-canvas ${dropHazardMode ? 'drop-hazard-cursor' : ''}`}
+        tabIndex={0}
+        aria-label="Interactive split 3D highway. Drag to orbit; double-click to reset the camera."
+      />
+      {webglError && (
+        <div className="webgl-recovery" role="alert">
+          <Radar size={22} aria-hidden="true" />
+          <strong>3D viewport needs graphics recovery</strong>
+          <p>{webglError}</p>
+          <button
+            type="button"
+            className="pill-btn active-pill"
+            onClick={() => {
+              if (restoreContextRef.current) restoreContextRef.current();
+              else {
+                setWebglError(null);
+                setRendererEpoch((epoch) => epoch + 1);
+              }
+            }}
+          >
+            Retry 3D renderer
+          </button>
+        </div>
+      )}
       {draggingFault && !xrayOpen && (
         <div className="split-drop-zones" role="region" aria-label="3D Subsystem Fault Drop Targets">
           <div className="split-drop-banner mono">
@@ -539,8 +656,10 @@ export function SplitFsdCanvas({
                   e.dataTransfer.dropEffect = 'copy';
                   if (dropHover !== dt.id) setDropHover(dt.id);
                 }}
-                onDragLeave={() => {
-                  if (dropHover === dt.id) setDropHover(null);
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node) && dropHover === dt.id) {
+                    setDropHover(null);
+                  }
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
@@ -561,4 +680,4 @@ export function SplitFsdCanvas({
       )}
     </div>
   );
-}
+});

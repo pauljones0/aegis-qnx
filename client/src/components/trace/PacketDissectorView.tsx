@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp,
   ChevronDown,
@@ -36,6 +36,7 @@ interface PacketDissectorViewProps {
   filterExpr: string;
   traceSource?: string;
   traceEpoch?: number;
+  isActiveView?: boolean;
   draggingFault?: FaultChipId | null;
   onSelectPacket: (pkt: QnxTracePacket) => void;
   onFollowPlayheadChange: (follow: boolean) => void;
@@ -66,6 +67,34 @@ function cmpStr(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function SortableTh({
+  column,
+  label,
+  className,
+  sortCol,
+  sortAsc,
+  onSort,
+}: {
+  column: SortColumn;
+  label: string;
+  className: string;
+  sortCol: SortColumn | null;
+  sortAsc: boolean;
+  onSort: (column: SortColumn) => void;
+}) {
+  return (
+    <th
+      className={`${className} sortable`}
+      aria-sort={sortCol === column ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+      onClick={() => onSort(column)}
+    >
+      <button type="button" className="ws-th-sort">
+        {label}{sortCol === column ? (sortAsc ? ' ▲' : ' ▼') : ''}
+      </button>
+    </th>
+  );
+}
+
 function isAuthorizedUidForTarget(target: 'motor' | 'brake', uid: number): boolean {
   if (uid === 0 || uid === 102) return true;
   if (target === 'motor' && uid === 103) return true;
@@ -79,6 +108,7 @@ export function PacketDissectorView({
   filterExpr,
   traceSource,
   traceEpoch = 0,
+  isActiveView = true,
   draggingFault,
   onSelectPacket,
   onFollowPlayheadChange,
@@ -89,6 +119,12 @@ export function PacketDissectorView({
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const listWrapRef = useRef<HTMLDivElement | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement | null>(null);
+  const protoScrollRef = useRef<HTMLDivElement | null>(null);
+  const hexScrollRef = useRef<HTMLDivElement | null>(null);
+  const hexCopyTimerRef = useRef<number | null>(null);
+  const scrollRafRef = useRef(0);
+  const pendingScrollTopRef = useRef(0);
+  const deferredPackets = useDeferredValue(packets);
 
   const [sortCol, setSortCol] = useState<SortColumn | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
@@ -99,6 +135,7 @@ export function PacketDissectorView({
 
   const [expandedLayers, setExpandedLayers] = useState<Record<string, boolean>>({});
   const [activeSlice, setActiveSlice] = useState<{ offset: number; length: number; name: string } | null>(null);
+  const [hoveredSlice, setHoveredSlice] = useState<{ offset: number; length: number; name: string } | null>(null);
 
   // Right-click context menu state + dynamic measured viewport clamp
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; pkt: QnxTracePacket } | null>(null);
@@ -112,8 +149,10 @@ export function PacketDissectorView({
   // Wireshark Packet Diff & Follow IPC Stream modals
   const [diffBasePkt, setDiffBasePkt] = useState<QnxTracePacket | null>(null);
   const [diffTargetPkt, setDiffTargetPkt] = useState<QnxTracePacket | null>(null);
+  const [diffChangedOnly, setDiffChangedOnly] = useState(false);
   const [streamCenterPkt, setStreamCenterPkt] = useState<QnxTracePacket | null>(null);
   const [streamCopied, setStreamCopied] = useState(false);
+  const [hexCopied, setHexCopied] = useState(false);
 
   // Inline Packet Crafter state (full 40B struct fidelity)
   const [crafterOpen, setCrafterOpen] = useState(false);
@@ -127,16 +166,22 @@ export function PacketDissectorView({
   const [craftHex, setCraftHex] = useState<string>('');
   const [craftStatus, setCraftStatus] = useState<string>('');
   const [craftError, setCraftError] = useState<string>('');
+  const [craftInFlight, setCraftInFlight] = useState(false);
 
   const compiled = useMemo(() => compileDisplayFilter(filterExpr), [filterExpr]);
   const completions = useMemo(
-    () => (acOpen ? getFilterCompletions(filterExpr, packets, 8) : []),
-    [acOpen, filterExpr, packets],
+    () => (acOpen ? getFilterCompletions(filterExpr, deferredPackets, 8) : []),
+    [acOpen, filterExpr, deferredPackets],
   );
   useEffect(() => {
     setAcIdx(0);
     setAcUserNavigated(false);
   }, [filterExpr]);
+
+  useEffect(() => {
+    if (!acOpen || completions.length === 0) return;
+    document.getElementById(`ws-filter-option-${acIdx}`)?.scrollIntoView({ block: 'nearest' });
+  }, [acIdx, acOpen, completions.length]);
 
   const applyCompletion = (item: FilterCompletionItem) => {
     const next = filterExpr.slice(0, item.replaceStart) + item.insertText + filterExpr.slice(item.replaceEnd);
@@ -176,8 +221,8 @@ export function PacketDissectorView({
     });
   }, [diffBasePkt, diffTargetPkt]);
   const filteredPackets = useMemo(
-    () => (compiled.valid ? packets.filter(compiled.predicate) : packets),
-    [packets, compiled],
+    () => (compiled.valid ? deferredPackets.filter(compiled.predicate) : deferredPackets),
+    [deferredPackets, compiled],
   );
 
   const sortedPackets = useMemo(() => {
@@ -203,24 +248,26 @@ export function PacketDissectorView({
     return copy;
   }, [filteredPackets, sortCol, sortAsc]);
 
+  const packetByNo = useMemo(() => new Map(packets.map((packet) => [packet.no, packet])), [packets]);
+
   const selectedIndex = useMemo(() => {
     if (sortedPackets.length === 0) return -1;
     if (selectedPacketNo !== null) {
       const idx = sortedPackets.findIndex((p) => p.no === selectedPacketNo);
       if (idx >= 0) return idx;
-      if (packets.some((p) => p.no === selectedPacketNo)) return -1;
+      if (packetByNo.has(selectedPacketNo)) return -1;
     }
     return 0;
-  }, [sortedPackets, selectedPacketNo, packets]);
+  }, [sortedPackets, selectedPacketNo, packetByNo]);
 
   const selectedPacket = useMemo(() => {
     if (selectedIndex >= 0 && sortedPackets[selectedIndex]) return sortedPackets[selectedIndex];
     if (selectedPacketNo !== null) {
-      const exact = packets.find((p) => p.no === selectedPacketNo);
+      const exact = packetByNo.get(selectedPacketNo);
       if (exact) return exact;
     }
     return sortedPackets[0] ?? null;
-  }, [sortedPackets, selectedIndex, packets, selectedPacketNo]);
+  }, [sortedPackets, selectedIndex, packetByNo, selectedPacketNo]);
 
   // Measure virtual scroll viewport container height
   useEffect(() => {
@@ -235,6 +282,8 @@ export function PacketDissectorView({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  useEffect(() => () => cancelAnimationFrame(scrollRafRef.current), []);
 
   // Reset scroll offset when filter/sort changes so filtered rows are never blank below fold
   useEffect(() => {
@@ -269,7 +318,7 @@ export function PacketDissectorView({
       el.scrollTop = target;
       setScrollTop(el.scrollTop);
     }
-  }, [selectedIndex, filterExpr, sortCol, sortAsc, packets.length, viewportHeight]);
+  }, [selectedIndex, selectedPacketNo, filterExpr, sortCol, sortAsc]);
 
   // Live tail: scroll to bottom cleanly and keep virtualizer synced with DOM offset
   useEffect(() => {
@@ -295,15 +344,38 @@ export function PacketDissectorView({
     }
     setExpandedLayers(initLayers);
     setActiveSlice(pkt.defaultSlice ?? null);
+    setHoveredSlice(null);
   }, [selectedPacket?.no]);
 
-  // Clear stale Diff & Stream ONLY when trace epoch changes (scenario/source/reset/upload, NOT sandbox tick append)
+  // Clear stale Diff, Stream & Crafter ONLY when trace epoch/source changes (not sandbox tick append)
   useEffect(() => {
     setDiffBasePkt(null);
     setDiffTargetPkt(null);
     setStreamCenterPkt(null);
+    setCrafterOpen(false);
+    setCtxMenu(null);
     setActiveSlice(selectedPktRef.current?.defaultSlice ?? null);
   }, [traceEpoch, traceSource]);
+
+  // Reset transient Crafter subpane & context menu when switching away from Packet Dissector
+  useEffect(() => {
+    if (!isActiveView) {
+      setCrafterOpen(false);
+      setCtxMenu(null);
+    }
+  }, [isActiveView]);
+
+  useEffect(() => {
+    setHexCopied(false);
+  }, [selectedPacket?.no]);
+
+  useEffect(() => {
+    return () => {
+      if (hexCopyTimerRef.current !== null) {
+        window.clearTimeout(hexCopyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Global Ctrl+F / Cmd+F focuses display filter even when 3D canvas had focus
   useEffect(() => {
@@ -333,6 +405,37 @@ export function PacketDissectorView({
     return () => window.removeEventListener('keydown', onEsc, true);
   }, [diffTargetPkt, streamCenterPkt]);
 
+  useEffect(() => {
+    if (!diffTargetPkt && !streamCenterPkt) return;
+    const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const modal = document.querySelector<HTMLElement>('.ws-modal');
+    const focusable = () => Array.from(modal?.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ?? []).filter((el) => !el.hasAttribute('disabled'));
+    const focusRaf = requestAnimationFrame(() => (focusable()[0] ?? modal)?.focus());
+    const trapTab = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      const items = focusable();
+      if (items.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', trapTab, true);
+    return () => {
+      cancelAnimationFrame(focusRaf);
+      window.removeEventListener('keydown', trapTab, true);
+      returnFocus?.focus();
+    };
+  }, [diffTargetPkt, streamCenterPkt]);
+
   // Sync Crafter 40B hex from struct parameters
   const rebuildCraftHex = (
     target: 'motor' | 'brake',
@@ -341,6 +444,7 @@ export function PacketDissectorView({
     brakePct: number,
     torqueNm: number,
     aebActive: number,
+    preserveTail = false,
   ) => {
     const bytes =
       target === 'motor'
@@ -360,6 +464,12 @@ export function PacketDissectorView({
             motorTorqueNm: 0,
             steerRad: 0,
           }).bytes;
+    if (preserveTail) {
+      const existing = hexStringToBytes(craftHex);
+      if (existing && existing.length >= 40) {
+        bytes.set(existing.slice(24, 40), 24);
+      }
+    }
     setCraftHex(bytesToHexString(bytes));
     setCraftError('');
   };
@@ -416,6 +526,12 @@ export function PacketDissectorView({
 
   useEffect(() => {
     if (!ctxMenu) return;
+    const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusItem = (index: number) => {
+      const items = Array.from(ctxMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+      if (items.length > 0) items[(index + items.length) % items.length]?.focus();
+    };
+    const focusRaf = requestAnimationFrame(() => focusItem(0));
     const onOutsideMouseDown = (e: MouseEvent) => {
       if (ctxMenuRef.current && ctxMenuRef.current.contains(e.target as Node)) return;
       setCtxMenu(null);
@@ -425,13 +541,22 @@ export function PacketDissectorView({
         e.preventDefault();
         e.stopImmediatePropagation();
         setCtxMenu(null);
+        return;
       }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const items = Array.from(ctxMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+      const current = items.indexOf(document.activeElement as HTMLButtonElement);
+      focusItem(e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : current + (e.key === 'ArrowDown' ? 1 : -1));
     };
     window.addEventListener('mousedown', onOutsideMouseDown);
     window.addEventListener('keydown', onKey, true);
     return () => {
+      cancelAnimationFrame(focusRaf);
       window.removeEventListener('mousedown', onOutsideMouseDown);
       window.removeEventListener('keydown', onKey, true);
+      returnFocus?.focus();
     };
   }, [ctxMenu]);
 
@@ -478,16 +603,29 @@ export function PacketDissectorView({
   const handleTableKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (sortedPackets.length === 0) return;
     const curIdx = selectedIndex >= 0 ? selectedIndex : 0;
-    if (e.key === 'ArrowDown') {
+    const page = Math.max(1, Math.floor(viewportHeight / ROW_HEIGHT) - 1);
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowDown') nextIdx = Math.min(sortedPackets.length - 1, curIdx + 1);
+    else if (e.key === 'ArrowUp') nextIdx = Math.max(0, curIdx - 1);
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = sortedPackets.length - 1;
+    else if (e.key === 'PageDown') nextIdx = Math.min(sortedPackets.length - 1, curIdx + page);
+    else if (e.key === 'PageUp') nextIdx = Math.max(0, curIdx - page);
+    if (nextIdx !== null) {
       e.preventDefault();
       e.stopPropagation();
-      const next = sortedPackets[Math.min(sortedPackets.length - 1, curIdx + 1)];
+      const next = sortedPackets[nextIdx];
       if (next) onSelectPacket(next);
-    } else if (e.key === 'ArrowUp') {
+    } else if (e.shiftKey && e.key === 'F10' && selectedPacket) {
       e.preventDefault();
       e.stopPropagation();
-      const prev = sortedPackets[Math.max(0, curIdx - 1)];
-      if (prev) onSelectPacket(prev);
+      const row = listWrapRef.current?.querySelector(`[data-packet-no="${selectedPacket.no}"]`);
+      const rect = row?.getBoundingClientRect();
+      setCtxMenu({
+        x: rect ? Math.min(window.innerWidth - 224, rect.right - 24) : window.innerWidth / 2,
+        y: rect ? rect.top + rect.height / 2 : window.innerHeight / 2,
+        pkt: selectedPacket,
+      });
     }
   };
 
@@ -498,6 +636,10 @@ export function PacketDissectorView({
   const handleSelectField = (field: StructFieldSlice) => {
     if (field.length > 0) {
       setActiveSlice({ offset: field.offset, length: field.length, name: field.name });
+      setHoveredSlice(null);
+      requestAnimationFrame(() => {
+        hexScrollRef.current?.querySelector(`[data-byte-offset="${field.offset}"]`)?.scrollIntoView({ block: 'nearest' });
+      });
     }
   };
 
@@ -525,20 +667,29 @@ export function PacketDissectorView({
         name: `byte[0x${absIdx.toString(16).padStart(2, '0')}]`,
       });
     }
+    setHoveredSlice(null);
+    requestAnimationFrame(() => {
+      const fields = Array.from(protoScrollRef.current?.querySelectorAll<HTMLElement>('[data-field-offset]') ?? []);
+      fields.find((field) => {
+        const offset = Number(field.dataset.fieldOffset);
+        const length = Number(field.dataset.fieldLength);
+        return absIdx >= offset && absIdx < offset + length;
+      })?.scrollIntoView({ block: 'nearest' });
+    });
   };
 
   const handleHexDraftChange = (nextHex: string) => {
     setCraftHex(nextHex);
-    if (nextHex.trim() && /[^0-9a-fA-F\s:,-]/.test(nextHex)) {
-      setCraftError('Invalid hex characters — use hexadecimal digits 0-9, a-f only');
+    if (nextHex.length > 280 || !/^[0-9A-Fa-f :,-]*$/.test(nextHex)) {
+      setCraftError('Use hexadecimal digits with optional spaces, colons, commas, or hyphens; no newlines or tabs (280 characters max)');
       return;
     }
-    const clean = nextHex.replace(/[^0-9a-fA-F]/g, '');
+    const clean = nextHex.replace(/[ :,-]/g, '');
     if (clean.length !== 80) {
       setCraftError(`Hex payload must be exactly 40 bytes (80 hex chars; got ${clean.length} chars / ${Math.floor(clean.length / 2)}B)`);
       return;
     }
-    const bytes = hexStringToBytes(nextHex);
+    const bytes = hexStringToBytes(clean);
     if (bytes.length !== 40) {
       setCraftError(`Hex payload must be exactly 40 bytes (80 hex chars; got ${bytes.length}B)`);
       return;
@@ -556,11 +707,16 @@ export function PacketDissectorView({
   };
 
   const handleInjectCrafted = async () => {
-    if (!onInjectCommand) return;
-    if (craftError) return;
-    const cleanHex = craftHex.replace(/[^0-9a-fA-F]/g, '');
-    const parsedBytes = craftHex ? hexStringToBytes(craftHex) : new Uint8Array(0);
-    if (craftHex && (cleanHex.length !== 80 || parsedBytes.length !== 40)) {
+    if (!onInjectCommand || craftError || craftInFlight) return;
+    const cleanHex = craftHex.replace(/[ :,-]/g, '');
+    const parsedBytes = cleanHex ? hexStringToBytes(cleanHex) : new Uint8Array(0);
+    const value = craftTarget === 'motor' ? craftTorqueNm : craftBrakePct;
+    const validValue = Number.isFinite(value) && (craftTarget === 'motor' ? value >= -250 && value <= 400 : value >= 0 && value <= 100);
+    if (!Number.isInteger(craftUid) || craftUid < 0 || craftUid > 2147483647 || !validValue) {
+      setCraftError('UID must be an integer in 0..2147483647; motor torque must be -250..400 N·m and brake 0..100%');
+      return;
+    }
+    if (craftHex && (!/^[0-9A-Fa-f :,-]*$/.test(craftHex) || craftHex.length > 280 || cleanHex.length !== 80 || parsedBytes.length !== 40)) {
       setCraftError(`Cannot inject: need exact 40B struct payload (currently ${cleanHex.length} hex chars / ${parsedBytes.length}B)`);
       return;
     }
@@ -586,19 +742,25 @@ export function PacketDissectorView({
               steerRad: 0,
             }).bytes,
           );
-    const hex = craftHex || defaultHex;
-    const reply = await onInjectCommand({
-      action: 'devctl',
-      target: craftTarget,
-      uid: craftUid,
-      brake_pct: craftBrakePct,
-      torque_nm: craftTorqueNm,
-      aeb_active: craftAebActive,
-      hex,
-      summary: `Packet Crafter -> /dev/aegis/${craftTarget} (${craftTarget === 'motor' ? `${craftTorqueNm} N·m` : `${craftBrakePct}%`}, uid=${craftUid})`,
-    });
-    setCraftError('');
-    setCraftStatus(reply);
+    setCraftInFlight(true);
+    setCraftStatus('');
+    try {
+      const reply = await onInjectCommand({
+        action: 'devctl',
+        target: craftTarget,
+        uid: craftUid,
+        ...(craftTarget === 'motor' ? { torque_nm: craftTorqueNm } : { brake_pct: craftBrakePct }),
+        aeb_active: craftAebActive,
+        hex: cleanHex || defaultHex,
+        summary: `Packet Crafter -> /dev/aegis/${craftTarget} (${craftTarget === 'motor' ? `${craftTorqueNm} N·m` : `${craftBrakePct}%`}, uid=${craftUid})`,
+      });
+      setCraftError('');
+      setCraftStatus(reply);
+    } catch (error) {
+      setCraftError(error instanceof Error ? error.message : 'Injection failed');
+    } finally {
+      setCraftInFlight(false);
+    }
   };
 
   // Build 16-byte rows for Hex + ASCII inspector
@@ -616,11 +778,18 @@ export function PacketDissectorView({
   }, [selectedPacket]);
 
   const isHighlightedByte = (idx: number): boolean => {
-    if (!activeSlice || activeSlice.length <= 0) return false;
-    return idx >= activeSlice.offset && idx < activeSlice.offset + activeSlice.length;
+    const slice = hoveredSlice ?? activeSlice;
+    if (!slice || slice.length <= 0) return false;
+    return idx >= slice.offset && idx < slice.offset + slice.length;
   };
 
   const authorized = isAuthorizedUidForTarget(craftTarget, craftUid);
+  const craftValue = craftTarget === 'motor' ? craftTorqueNm : craftBrakePct;
+  const craftReady = !craftError &&
+    Number.isInteger(craftUid) && craftUid >= 0 && craftUid <= 2147483647 &&
+    Number.isFinite(craftValue) && (craftTarget === 'motor' ? craftValue >= -250 && craftValue <= 400 : craftValue >= 0 && craftValue <= 100) &&
+    craftHex.length <= 280 && /^[0-9A-Fa-f :,-]*$/.test(craftHex) &&
+    (!craftHex || craftHex.replace(/[ :,-]/g, '').length === 80);
 
   return (
     <div className="ws-dissector-shell" onKeyDown={handleShellKeyDown}>
@@ -680,13 +849,19 @@ export function PacketDissectorView({
             }}
             placeholder="Display filter (Ctrl+F)… err == EPERM || proto == PULSE || (uid == 200 && tick >= 20)"
             aria-label="QNX display filter"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={acOpen && completions.length > 0}
+            aria-controls="ws-filter-completions"
+            aria-activedescendant={acOpen && completions[acIdx] ? `ws-filter-option-${acIdx}` : undefined}
             spellCheck={false}
           />
           {acOpen && completions.length > 0 && (
-            <div className="ws-ac-dropdown" role="listbox" aria-label="Display filter completions">
+            <div id="ws-filter-completions" className="ws-ac-dropdown" role="listbox" aria-label="Display filter completions">
               {completions.map((item, idx) => (
                 <button
                   key={`${item.kind}-${item.label}`}
+                  id={`ws-filter-option-${idx}`}
                   type="button"
                   role="option"
                   aria-selected={idx === acIdx}
@@ -817,7 +992,13 @@ export function PacketDissectorView({
           onKeyDown={handleTableKeyDown}
           onScroll={(e) => {
             const el = e.currentTarget;
-            setScrollTop(el.scrollTop);
+            pendingScrollTopRef.current = el.scrollTop;
+            if (scrollRafRef.current === 0) {
+              scrollRafRef.current = requestAnimationFrame(() => {
+                scrollRafRef.current = 0;
+                setScrollTop(pendingScrollTopRef.current);
+              });
+            }
             if (liveTail && el.scrollHeight - el.scrollTop - el.clientHeight > ROW_HEIGHT * 3) {
               setLiveTail(false);
             }
@@ -829,7 +1010,11 @@ export function PacketDissectorView({
               if (!listDropHover) setListDropHover(true);
             }
           }}
-          onDragLeave={() => setListDropHover(false)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setListDropHover(false);
+            }
+          }}
           onDrop={(e) => {
             e.preventDefault();
             setListDropHover(false);
@@ -841,27 +1026,15 @@ export function PacketDissectorView({
           <table className="ws-packet-table">
             <thead>
               <tr>
-                <th className="col-no sortable" onClick={() => toggleSort('no')}>
-                  No.{sortCol === 'no' ? (sortAsc ? ' ▲' : ' ▼') : ''}
-                </th>
+                <SortableTh column="no" label="No." className="col-no" sortCol={sortCol} sortAsc={sortAsc} onSort={toggleSort} />
                 <th className="col-tick">Tick</th>
-                <th className="col-delta sortable" onClick={() => toggleSort('delta')}>
-                  Δt{sortCol === 'delta' ? (sortAsc ? ' ▲' : ' ▼') : ''}
-                </th>
-                <th className="col-time sortable" onClick={() => toggleSort('time')}>
-                  Time{sortCol === 'time' ? (sortAsc ? ' ▲' : ' ▼') : ''}
-                </th>
-                <th className="col-src sortable" onClick={() => toggleSort('src')}>
-                  Source{sortCol === 'src' ? (sortAsc ? ' ▲' : ' ▼') : ''}
-                </th>
+                <SortableTh column="delta" label="Δt" className="col-delta" sortCol={sortCol} sortAsc={sortAsc} onSort={toggleSort} />
+                <SortableTh column="time" label="Time" className="col-time" sortCol={sortCol} sortAsc={sortAsc} onSort={toggleSort} />
+                <SortableTh column="src" label="Source" className="col-src" sortCol={sortCol} sortAsc={sortAsc} onSort={toggleSort} />
                 <th className="col-dst">Destination</th>
-                <th className="col-proto sortable" onClick={() => toggleSort('proto')}>
-                  Proto{sortCol === 'proto' ? (sortAsc ? ' ▲' : ' ▼') : ''}
-                </th>
+                <SortableTh column="proto" label="Proto" className="col-proto" sortCol={sortCol} sortAsc={sortAsc} onSort={toggleSort} />
                 <th className="col-op">Op / Devctl</th>
-                <th className="col-err sortable" onClick={() => toggleSort('err')}>
-                  Status{sortCol === 'err' ? (sortAsc ? ' ▲' : ' ▼') : ''}
-                </th>
+                <SortableTh column="err" label="Status" className="col-err" sortCol={sortCol} sortAsc={sortAsc} onSort={toggleSort} />
                 <th className="col-len">Len</th>
                 <th className="col-info">Info</th>
               </tr>
@@ -870,7 +1043,14 @@ export function PacketDissectorView({
               {sortedPackets.length === 0 ? (
                 <tr>
                   <td colSpan={11} className="ws-empty-row">
-                    No packets match filter <code>{filterExpr}</code>. Click <strong>All Frames</strong> to reset.
+                    {packets.length === 0 ? (
+                      'No packets loaded yet.'
+                    ) : (
+                      <>
+                        No packets match filter <code>{filterExpr}</code>. Click <strong>All Frames</strong> to reset.
+                        <button type="button" className="pill-btn subtle ws-empty-clear" onClick={() => onFilterChange('')}>Clear Filter</button>
+                      </>
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -885,6 +1065,8 @@ export function PacketDissectorView({
                     return (
                       <tr
                         key={pkt.no}
+                        data-packet-no={pkt.no}
+                        aria-selected={isSel}
                         style={{ height: ROW_HEIGHT }}
                         className={`ws-pkt-row sev-${pkt.severity} ${isSel ? 'selected' : ''}`}
                         onClick={() => {
@@ -938,9 +1120,11 @@ export function PacketDissectorView({
         <div className="ws-bottom-split">
           <div className="ws-proto-tree" aria-label="Protocol dissection tree">
             <div className="ws-subpane-head">
-              <div className="ws-subpane-tabs">
+              <div className="ws-subpane-tabs" role="tablist" aria-label="Dissector inspection mode">
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={!crafterOpen}
                   className={`ws-subpane-tab ${!crafterOpen ? 'active' : ''}`}
                   onClick={() => setCrafterOpen(false)}
                 >
@@ -948,6 +1132,8 @@ export function PacketDissectorView({
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={crafterOpen}
                   className={`ws-subpane-tab ${crafterOpen ? 'active' : ''}`}
                   onClick={() => openCrafterFromPacket(selectedPacket)}
                 >
@@ -980,34 +1166,61 @@ export function PacketDissectorView({
                     </select>
                   </label>
 
-                  <label className="ws-craft-field">
-                    <span className="mono">Caller UID</span>
+                  <div className="ws-craft-field">
+                    <label htmlFor="ws-craft-uid-input" className="mono">Caller UID</label>
                     <input
+                      id="ws-craft-uid-input"
                       type="number"
+                      min={0}
+                      max={2147483647}
                       className="mono"
                       value={craftUid}
                       onChange={(e) => {
-                        const uid = Math.max(0, Number(e.target.value) || 0);
+                        const uid = Math.max(0, Math.min(2147483647, Math.trunc(Number(e.target.value) || 0)));
                         const nextPid = uid === 200 ? 1036311 : 1036310;
                         setCraftUid(uid);
                         setCraftSrcPid(nextPid);
-                        rebuildCraftHex(craftTarget, craftTick, nextPid, craftBrakePct, craftTorqueNm, craftAebActive);
+                        rebuildCraftHex(craftTarget, craftTick, nextPid, craftBrakePct, craftTorqueNm, craftAebActive, true);
                       }}
                     />
-                  </label>
+                    <div className="ws-uid-chips" role="group" aria-label="UID presets">
+                      {[
+                        [102, 'u102 planner'],
+                        [200, 'u200 ivi'],
+                        [0, 'u0 root'],
+                      ].map(([presetUid, presetLbl]) => (
+                        <button
+                          key={presetUid}
+                          type="button"
+                          className={`pill-btn subtle ws-uid-chip ${craftUid === presetUid ? 'active-pill' : ''}`}
+                          onClick={() => {
+                            const nextUid = Number(presetUid);
+                            const nextPid = nextUid === 200 ? 1036311 : 1036310;
+                            setCraftUid(nextUid);
+                            setCraftSrcPid(nextPid);
+                            rebuildCraftHex(craftTarget, craftTick, nextPid, craftBrakePct, craftTorqueNm, craftAebActive, true);
+                          }}
+                        >
+                          {presetLbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
                   {craftTarget === 'motor' ? (
                     <label className="ws-craft-field">
                       <span className="mono">torque_nm (float64)</span>
                       <input
                         type="number"
+                        min={-250}
+                        max={400}
                         step="10"
                         className="mono"
                         value={craftTorqueNm}
                         onChange={(e) => {
-                          const v = Number(e.target.value) || 0;
+                          const v = Math.max(-250, Math.min(400, Number(e.target.value) || 0));
                           setCraftTorqueNm(v);
-                          rebuildCraftHex(craftTarget, craftTick, craftSrcPid, craftBrakePct, v, craftAebActive);
+                          rebuildCraftHex(craftTarget, craftTick, craftSrcPid, craftBrakePct, v, craftAebActive, true);
                         }}
                       />
                     </label>
@@ -1022,9 +1235,9 @@ export function PacketDissectorView({
                         className="mono"
                         value={craftBrakePct}
                         onChange={(e) => {
-                          const v = Number(e.target.value) || 0;
+                          const v = Math.max(0, Math.min(100, Number(e.target.value) || 0));
                           setCraftBrakePct(v);
-                          rebuildCraftHex(craftTarget, craftTick, craftSrcPid, v, craftTorqueNm, craftAebActive);
+                          rebuildCraftHex(craftTarget, craftTick, craftSrcPid, v, craftTorqueNm, craftAebActive, true);
                         }}
                       />
                     </label>
@@ -1037,7 +1250,7 @@ export function PacketDissectorView({
                       onChange={(e) => {
                         const a = Number(e.target.value);
                         setCraftAebActive(a);
-                        rebuildCraftHex(craftTarget, craftTick, craftSrcPid, craftBrakePct, craftTorqueNm, a);
+                        rebuildCraftHex(craftTarget, craftTick, craftSrcPid, craftBrakePct, craftTorqueNm, a, true);
                       }}
                     >
                       <option value={0}>0 (Override / Drive)</option>
@@ -1067,9 +1280,15 @@ export function PacketDissectorView({
                 </label>
 
                 <div className="ws-crafter-footer">
-                  <button type="button" className="ws-inject-btn" onClick={() => void handleInjectCrafted()}>
+                  <button
+                    type="button"
+                    className="ws-inject-btn"
+                    onClick={() => void handleInjectCrafted()}
+                    disabled={!craftReady || craftInFlight}
+                    aria-busy={craftInFlight}
+                  >
                     <Send size={12} />
-                    <span>Inject into Kernel</span>
+                    <span>{craftInFlight ? 'Injecting…' : 'Inject into Kernel'}</span>
                   </button>
                   {craftError && <span className="mono err-text ws-craft-reply">{craftError}</span>}
                   {!craftError && craftStatus && (
@@ -1080,7 +1299,7 @@ export function PacketDissectorView({
                 </div>
               </div>
             ) : (
-              <div className="ws-proto-scroll">
+              <div ref={protoScrollRef} className="ws-proto-scroll" onMouseLeave={() => setHoveredSlice(null)}>
                 {!selectedPacket ? (
                   <div className="ws-empty-subpane">Select a packet above to inspect QNX credentials and C11 fields.</div>
                 ) : (
@@ -1111,10 +1330,20 @@ export function PacketDissectorView({
                               return (
                                 <div
                                   key={`${field.name}-${idx}`}
+                                  role={hasBytes ? 'button' : undefined}
+                                  tabIndex={hasBytes ? 0 : undefined}
                                   className={`ws-field-row ${hasBytes ? 'clickable' : ''} ${isActive ? 'active' : ''}`}
+                                  data-field-offset={hasBytes ? field.offset : undefined}
+                                  data-field-length={hasBytes ? field.length : undefined}
                                   onClick={() => handleSelectField(field)}
+                                  onKeyDown={(e) => {
+                                    if (hasBytes && (e.key === 'Enter' || e.key === ' ')) {
+                                      e.preventDefault();
+                                      handleSelectField(field);
+                                    }
+                                  }}
                                   onMouseEnter={() => {
-                                    if (hasBytes) handleSelectField(field);
+                                    if (hasBytes) setHoveredSlice({ offset: field.offset, length: field.length, name: field.name });
                                   }}
                                 >
                                   <span className="ws-field-name mono">{field.name}</span>
@@ -1142,14 +1371,33 @@ export function PacketDissectorView({
           <div className="ws-hex-pane" aria-label="Hexadecimal byte inspector">
             <div className="ws-subpane-head">
               <span>{selectedPacket?.abiLabel ?? 'Packet Bytes'}</span>
-              {activeSlice && activeSlice.length > 0 && (
+              {(hoveredSlice ?? activeSlice) && (hoveredSlice ?? activeSlice)!.length > 0 && (
                 <span className="ws-slice-badge mono">
-                  {activeSlice.name} [0x{activeSlice.offset.toString(16).padStart(2, '0')}..0x{(activeSlice.offset + activeSlice.length - 1).toString(16).padStart(2, '0')}]
+                  {(hoveredSlice ?? activeSlice)!.name} [0x{(hoveredSlice ?? activeSlice)!.offset.toString(16).padStart(2, '0')}..0x{((hoveredSlice ?? activeSlice)!.offset + (hoveredSlice ?? activeSlice)!.length - 1).toString(16).padStart(2, '0')}]
                 </span>
+              )}
+              {selectedPacket && (
+                <button
+                  type="button"
+                  className="pill-btn subtle ws-copy-hex"
+                  onClick={() => {
+                    void copyTextSafe(bytesToHexString(selectedPacket.rawBytes)).then((ok) => {
+                      if (!ok) return;
+                      setHexCopied(true);
+                      if (hexCopyTimerRef.current !== null) window.clearTimeout(hexCopyTimerRef.current);
+                      hexCopyTimerRef.current = window.setTimeout(() => {
+                        hexCopyTimerRef.current = null;
+                        setHexCopied(false);
+                      }, 1600);
+                    });
+                  }}
+                >
+                  <Copy size={11} /><span>{hexCopied ? 'Copied!' : 'Copy Hex'}</span>
+                </button>
               )}
             </div>
 
-            <div className="ws-hex-scroll mono">
+            <div ref={hexScrollRef} className="ws-hex-scroll mono" onMouseLeave={() => setHoveredSlice(null)}>
               {!selectedPacket ? (
                 <div className="ws-empty-subpane">No frame selected.</div>
               ) : (
@@ -1161,11 +1409,32 @@ export function PacketDissectorView({
                         const hasByte = col < rowBytes.length;
                         const absIdx = base + col;
                         const active = hasByte && isHighlightedByte(absIdx);
+                        const isFocusableByte = hasByte && (activeSlice ? absIdx === activeSlice.offset : absIdx === 0);
                         return (
                           <span
                             key={col}
+                            role={hasByte ? 'button' : undefined}
+                            tabIndex={hasByte ? (isFocusableByte ? 0 : -1) : undefined}
+                            aria-label={hasByte ? `Byte 0x${absIdx.toString(16).padStart(2, '0')}: 0x${toHexByte(rowBytes[col])}` : undefined}
                             className={`ws-byte ${col === 8 ? 'mid-gap' : ''} ${active ? `hl sev-${selectedPacket.severity}` : ''} ${!hasByte ? 'pad' : ''}`}
+                            data-byte-offset={hasByte ? absIdx : undefined}
                             onClick={() => hasByte && handleSelectByteOffset(absIdx)}
+                            onKeyDown={(e) => {
+                              if (!hasByte) return;
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleSelectByteOffset(absIdx);
+                              } else if (e.key === 'ArrowRight' && absIdx + 1 < selectedPacket.rawBytes.length) {
+                                e.preventDefault();
+                                handleSelectByteOffset(absIdx + 1);
+                                (e.currentTarget.closest('.ws-hex-scroll')?.querySelector(`[data-byte-offset="${absIdx + 1}"]`) as HTMLElement | null)?.focus();
+                              } else if (e.key === 'ArrowLeft' && absIdx - 1 >= 0) {
+                                e.preventDefault();
+                                handleSelectByteOffset(absIdx - 1);
+                                (e.currentTarget.closest('.ws-hex-scroll')?.querySelector(`[data-byte-offset="${absIdx - 1}"]`) as HTMLElement | null)?.focus();
+                              }
+                            }}
+                            onMouseEnter={() => hasByte && setHoveredSlice({ offset: absIdx, length: 1, name: `byte[0x${absIdx.toString(16).padStart(2, '0')}]` })}
                           >
                             {hasByte ? toHexByte(rowBytes[col]) : '  '}
                           </span>
@@ -1181,6 +1450,7 @@ export function PacketDissectorView({
                             key={col}
                             className={`ws-ascii-ch ${active ? `hl sev-${selectedPacket.severity}` : ''}`}
                             onClick={() => handleSelectByteOffset(absIdx)}
+                            onMouseEnter={() => setHoveredSlice({ offset: absIdx, length: 1, name: `byte[0x${absIdx.toString(16).padStart(2, '0')}]` })}
                           >
                             {toAsciiChar(b)}
                           </span>
@@ -1214,6 +1484,7 @@ export function PacketDissectorView({
         >
           <button
             type="button"
+            role="menuitem"
             className="ws-ctx-item"
             onClick={() => {
               onFilterChange(`pid == ${ctxMenu.pkt.srcPid}`);
@@ -1224,6 +1495,7 @@ export function PacketDissectorView({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="ws-ctx-item"
             onClick={() => {
               onFilterChange(`src contains "${chEp}" || dst contains "${chEp}"`);
@@ -1234,6 +1506,7 @@ export function PacketDissectorView({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="ws-ctx-item"
             onClick={() => {
               onFilterChange(`err == "${ctxMenu.pkt.errCode}"`);
@@ -1244,6 +1517,7 @@ export function PacketDissectorView({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="ws-ctx-item"
             onClick={() => {
               onFilterChange(`op == "${ctxMenu.pkt.op}"`);
@@ -1254,6 +1528,7 @@ export function PacketDissectorView({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="ws-ctx-item"
             onClick={() => {
               onSelectPacket(ctxMenu.pkt);
@@ -1264,6 +1539,7 @@ export function PacketDissectorView({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="ws-ctx-item"
             onClick={() => {
               setStreamCenterPkt(ctxMenu.pkt);
@@ -1276,6 +1552,7 @@ export function PacketDissectorView({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="ws-ctx-item"
             onClick={() => {
               setDiffBasePkt(ctxMenu.pkt);
@@ -1285,9 +1562,10 @@ export function PacketDissectorView({
             <GitCompare size={11} style={{ marginRight: 5, verticalAlign: 'middle' }} />
             Mark #{ctxMenu.pkt.no} as Diff Base (A)
           </button>
-          {diffBasePkt && (
+          {diffBasePkt && diffBasePkt.no !== ctxMenu.pkt.no && (
             <button
               type="button"
+              role="menuitem"
               className="ws-ctx-item"
               onClick={() => {
                 setDiffTargetPkt(ctxMenu.pkt);
@@ -1301,6 +1579,7 @@ export function PacketDissectorView({
           <div className="ws-ctx-sep" />
           <button
             type="button"
+            role="menuitem"
             className="ws-ctx-item"
             onClick={() => {
               openCrafterFromPacket(ctxMenu.pkt);
@@ -1311,6 +1590,7 @@ export function PacketDissectorView({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="ws-ctx-item danger"
             onClick={() => {
               const s = `${ctxMenu.pkt.src} ${ctxMenu.pkt.dst}`.toLowerCase();
@@ -1334,6 +1614,7 @@ export function PacketDissectorView({
           </button>
           <button
             type="button"
+            role="menuitem"
             className="ws-ctx-item"
             onClick={() => {
               void copyTextSafe(bytesToHexString(ctxMenu.pkt.rawBytes));
@@ -1346,9 +1627,14 @@ export function PacketDissectorView({
         );
       })()}
       {/* Packet Diff Modal (A vs B C11 Fields & Byte-by-Byte Hex) */}
-      {diffBasePkt && diffTargetPkt && (
+      {diffBasePkt && diffTargetPkt && (() => {
+        const visibleDiffRows = diffChangedOnly ? diffRows.filter((row) => row.changed) : diffRows;
+        const errChanged = diffBasePkt.errCode !== diffTargetPkt.errCode;
+        const credChanged = diffBasePkt.srcUid !== diffTargetPkt.srcUid || diffBasePkt.srcPrio !== diffTargetPkt.srcPrio;
+        const anyDiff = errChanged || credChanged || visibleDiffRows.length > 0;
+        return (
         <div className="ws-modal-backdrop" onClick={() => setDiffTargetPkt(null)}>
-          <div className="ws-modal" role="dialog" aria-label="QNX Packet Comparison" onClick={(e) => e.stopPropagation()}>
+          <div className="ws-modal" tabIndex={-1} role="dialog" aria-modal="true" aria-label="QNX Packet Comparison" onClick={(e) => e.stopPropagation()}>
             <div className="ws-modal-head">
               <div className="ws-modal-title">
                 <GitCompare size={14} className="accent-teal-icon" />
@@ -1356,9 +1642,19 @@ export function PacketDissectorView({
                   Packet Diff: #{diffBasePkt.no} (T{diffBasePkt.tick} {diffBasePkt.op}) vs #{diffTargetPkt.no} (T{diffTargetPkt.tick} {diffTargetPkt.op})
                 </span>
               </div>
-              <button type="button" className="ws-modal-close" onClick={() => setDiffTargetPkt(null)} aria-label="Close diff modal">
-                <X size={14} />
-              </button>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className={`pill-btn subtle ${diffChangedOnly ? 'active-pill' : ''}`}
+                  aria-pressed={diffChangedOnly}
+                  onClick={() => setDiffChangedOnly((v) => !v)}
+                >
+                  Changed fields only
+                </button>
+                <button type="button" className="ws-modal-close" onClick={() => setDiffTargetPkt(null)} aria-label="Close diff modal">
+                  <X size={14} />
+                </button>
+              </div>
             </div>
             <div className="ws-modal-body">
               <div className="ws-diff-section-title">C11 Field &amp; Metadata Diffs</div>
@@ -1371,23 +1667,34 @@ export function PacketDissectorView({
                   </tr>
                 </thead>
                 <tbody>
-                  <tr className={diffBasePkt.errCode !== diffTargetPkt.errCode ? 'diff-changed' : ''}>
-                    <td>errno / status</td>
-                    <td>{diffBasePkt.errCode}</td>
-                    <td>{diffTargetPkt.errCode}</td>
-                  </tr>
-                  <tr className={diffBasePkt.srcUid !== diffTargetPkt.srcUid || diffBasePkt.srcPrio !== diffTargetPkt.srcPrio ? 'diff-changed' : ''}>
-                    <td>caller uid / prio</td>
-                    <td>u{diffBasePkt.srcUid} p{diffBasePkt.srcPrio}</td>
-                    <td>u{diffTargetPkt.srcUid} p{diffTargetPkt.srcPrio}</td>
-                  </tr>
-                  {diffRows.map((row) => (
+                  {(!diffChangedOnly || errChanged) && (
+                    <tr className={errChanged ? 'diff-changed' : ''}>
+                      <td>errno / status</td>
+                      <td>{diffBasePkt.errCode}</td>
+                      <td>{diffTargetPkt.errCode}</td>
+                    </tr>
+                  )}
+                  {(!diffChangedOnly || credChanged) && (
+                    <tr className={credChanged ? 'diff-changed' : ''}>
+                      <td>caller uid / prio</td>
+                      <td>u{diffBasePkt.srcUid} p{diffBasePkt.srcPrio}</td>
+                      <td>u{diffTargetPkt.srcUid} p{diffTargetPkt.srcPrio}</td>
+                    </tr>
+                  )}
+                  {visibleDiffRows.map((row) => (
                     <tr key={row.key} className={row.changed ? 'diff-changed' : ''}>
                       <td>{row.key}</td>
                       <td>{row.a}</td>
                       <td>{row.b}</td>
                     </tr>
                   ))}
+                  {!anyDiff && (
+                    <tr>
+                      <td colSpan={3} className="muted-caption">
+                        No C11 field differences detected between #{diffBasePkt.no} and #{diffTargetPkt.no}.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
 
@@ -1409,12 +1716,26 @@ export function PacketDissectorView({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Follow IPC Stream Modal */}
-      {streamCenterPkt && (
+      {streamCenterPkt && (() => {
+        const epA = streamCenterPkt.src.toLowerCase().replace(/\s*\(.*?\)/g, '').trim();
+        const epB = streamCenterPkt.dst.toLowerCase().replace(/\s*\(.*?\)/g, '').trim();
+        const applyStreamChannelFilter = () => {
+          const escA = epA.replace(/"/g, '\\"');
+          const escB = epB.replace(/"/g, '\\"');
+          if (escA && escB) {
+            onFilterChange(`(src contains "${escA}" && dst contains "${escB}") || (src contains "${escB}" && dst contains "${escA}")`);
+          } else if (escA) {
+            onFilterChange(`src contains "${escA}" || dst contains "${escA}"`);
+          }
+          setStreamCenterPkt(null);
+        };
+        return (
         <div className="ws-modal-backdrop" onClick={() => setStreamCenterPkt(null)}>
-          <div className="ws-modal" role="dialog" aria-label="Follow QNX IPC Stream" onClick={(e) => e.stopPropagation()}>
+          <div className="ws-modal" tabIndex={-1} role="dialog" aria-modal="true" aria-label="Follow QNX IPC Stream" onClick={(e) => e.stopPropagation()}>
             <div className="ws-modal-head">
               <div className="ws-modal-title">
                 <MessageSquare size={14} className="accent-teal-icon" />
@@ -1423,6 +1744,10 @@ export function PacketDissectorView({
                 </span>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button type="button" className="pill-btn subtle" onClick={applyStreamChannelFilter}>
+                  <Search size={12} />
+                  <span>Apply Channel Filter</span>
+                </button>
                 <button
                   type="button"
                   className="pill-btn subtle"
@@ -1445,7 +1770,7 @@ export function PacketDissectorView({
             </div>
             <div className="ws-modal-body ws-stream-list">
               {streamPackets.slice(0, 120).map((p) => {
-                const isOutbound = p.src === streamCenterPkt.src;
+                const isOutbound = p.src.toLowerCase().replace(/\s*\(.*?\)/g, '').trim() === epA;
                 return (
                   <button
                     key={p.no}
@@ -1470,10 +1795,19 @@ export function PacketDissectorView({
                   </button>
                 );
               })}
+              {streamPackets.length > 120 && (
+                <div className="ws-stream-truncation" role="status">
+                  <span>Showing the first 120 of {streamPackets.length.toLocaleString()} matching packets.</span>
+                  <button type="button" className="pill-btn subtle" onClick={applyStreamChannelFilter}>
+                    Apply Channel Filter
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

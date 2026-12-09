@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Cpu, Lock, RotateCw, Shield, Skull, X, Zap } from 'lucide-react';
 import { QNX_SANDBOX_SPECS, SCENARIOS, type SandboxDescriptor } from '../data/scenarios';
 import type { FaultChipId, QnxSandboxId, ScenarioId, TelemetryEvent, TelemetryFrame } from '../types';
@@ -13,7 +13,20 @@ interface KernelXrayOverlayProps {
   onDropFaultOnSandbox?: (fault: FaultChipId, target: QnxSandboxId) => void;
 }
 
-export function KernelXrayOverlay({
+function matchesSandboxEvent(msg: string, sandboxId: QnxSandboxId): boolean {
+  const low = msg.toLowerCase();
+  if (sandboxId === 'lidar') return low.includes('lidar') || low.includes('shm_create') || low.includes('scan');
+  if (sandboxId === 'planner') return low.includes('planner') || low.includes('sigsegv');
+  if (sandboxId === 'motor') {
+    return low.includes('motor') || low.includes('torque') || low.includes('350') || low.includes('esrch') || low.includes('eperm motor');
+  }
+  if (sandboxId === 'brake') {
+    return low.includes('brake') || low.includes('actuator') || low.includes('aeb') || low.includes('watchdog') || low.includes('eperm brake');
+  }
+  return low.includes('infotainment') || low.includes('u200') || low.includes('uid=200') || low.includes('uid 200') || low.includes('sporadic');
+}
+
+export const KernelXrayOverlay = memo(function KernelXrayOverlay({
   open,
   frame,
   scenario,
@@ -23,6 +36,46 @@ export function KernelXrayOverlay({
   onDropFaultOnSandbox,
 }: KernelXrayOverlayProps) {
   const [selected, setSelected] = useState<QnxSandboxId | null>(null);
+  const [hoverSandbox, setHoverSandbox] = useState<QnxSandboxId | null>(null);
+  const qnxWrapRef = useRef<HTMLDivElement | null>(null);
+  const cardBtnRefs = useRef<Partial<Record<QnxSandboxId, HTMLButtonElement | null>>>({});
+  const popoverCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setSelected(null);
+      setHoverSandbox(null);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!selected) return;
+    const closeAndReturnFocus = () => {
+      const targetId = selected;
+      setSelected(null);
+      window.requestAnimationFrame(() => {
+        cardBtnRefs.current[targetId]?.focus();
+      });
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAndReturnFocus();
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (qnxWrapRef.current && !qnxWrapRef.current.contains(e.target as Node)) {
+        setSelected(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('mousedown', onMouseDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('mousedown', onMouseDown);
+    };
+  }, [selected]);
 
   if (!open) return null;
 
@@ -32,28 +85,29 @@ export function KernelXrayOverlay({
   const faulted = Boolean(frame?.fault_injected);
   const watchdog = Boolean(frame?.qnx.watchdog_tripped || frame?.qnx.motor?.watchdog_tripped);
   const rogueBlocks = (frame?.qnx.rogue_blocks ?? 0) + (frame?.qnx.motor?.rogue_blocks ?? 0);
-
   const monoFailed = !monoAlive || monoCollided || faulted;
 
   const selectedSpec: SandboxDescriptor | null =
     selected ? QNX_SANDBOX_SPECS.find((s) => s.id === selected) ?? null : null;
   const selectedProc = selectedSpec && frame ? frame.qnx.procs[selectedSpec.id] : null;
-  const latestRelevantEvent =
-    selectedSpec
-      ? eventsUpToTick
-          .slice()
-          .reverse()
-          .find((ev) => ev.msg.toLowerCase().includes(selectedSpec.id) || ev.msg.includes('EPERM'))
-      : null;
+  let latestRelevantEvent: TelemetryEvent | null = null;
+  if (selectedSpec) {
+    for (let i = eventsUpToTick.length - 1; i >= 0; i -= 1) {
+      if (matchesSandboxEvent(eventsUpToTick[i].msg, selectedSpec.id)) {
+        latestRelevantEvent = eventsUpToTick[i];
+        break;
+      }
+    }
+  }
 
   return (
-    <div className="xray-overlay" aria-label="Kernel architecture X-Ray comparison">
+    <div className="xray-overlay" role="region" aria-label="Kernel architecture X-Ray comparison">
       {/* Left Pane: Single Fused Monolithic Box */}
       <div className="xray-pane left">
         <div className={`xray-monolith-box ${monoFailed ? 'failed' : ''}`}>
           <div className="xray-box-head">
             <span className="xray-box-title">
-              {monoFailed ? <Skull size={13} /> : <Cpu size={13} />}
+              {monoFailed ? <Skull size={13} aria-hidden="true" /> : <Cpu size={13} aria-hidden="true" />}
               Single Address Space · aegis-mono (UID {frame?.mono.uid ?? 104})
             </span>
             <span className="xray-state-note">
@@ -66,13 +120,13 @@ export function KernelXrayOverlay({
           </div>
           <div className="xray-mono-modules">
             <span>LiDAR</span>
-            <span className="fuse-dot">·</span>
+            <span className="fuse-dot" aria-hidden="true">·</span>
             <span>Planner</span>
-            <span className="fuse-dot">·</span>
+            <span className="fuse-dot" aria-hidden="true">·</span>
             <span>Motor</span>
-            <span className="fuse-dot">·</span>
+            <span className="fuse-dot" aria-hidden="true">·</span>
             <span>Brake</span>
-            <span className="fuse-dot">·</span>
+            <span className="fuse-dot" aria-hidden="true">·</span>
             <span>IVI</span>
           </div>
         </div>
@@ -80,10 +134,10 @@ export function KernelXrayOverlay({
 
       {/* Right Pane: 5 Isolated Clickable & Droppable QNX Microkernel Sandboxes */}
       <div className="xray-pane right">
-        <div className="xray-qnx-wrap">
+        <div className="xray-qnx-wrap" ref={qnxWrapRef}>
           <div className="xray-qnx-header">
             <span className="xray-shield-badge">
-              <Shield size={12} />
+              <Shield size={12} aria-hidden="true" />
               5 Isolated Microkernel Sandboxes
             </span>
             {(faulted || watchdog || rogueBlocks > 0) && (
@@ -99,32 +153,48 @@ export function KernelXrayOverlay({
               const isRespawned = (p?.restarts ?? 0) > 0;
               const motorRogue = sb.id === 'motor' && (frame?.qnx.motor?.rogue_blocks ?? 0) > 0;
               const motorCut = sb.id === 'motor' && Boolean(frame?.qnx.motor?.torque_cut);
+              const sporadicDemoted =
+                sb.id === 'infotainment' && ((p?.prio ?? sb.defaultPrio) <= 2 || p?.sched_policy === 'SPORADIC');
               const isTargetFault =
                 !isAlive ||
                 motorRogue ||
                 motorCut ||
                 (sb.id === 'brake' && (watchdog || (frame?.qnx.rogue_blocks ?? 0) > 0)) ||
-                (sb.id === 'infotainment' && faulted && (scenario === 'cpu_flood' || scenario === 'rogue_brake' || scenario === 'rogue_motor' || scenario === 'chaos_storm')) ||
+                (sb.id === 'infotainment' &&
+                  faulted &&
+                  (scenario === 'cpu_flood' || scenario === 'rogue_brake' || scenario === 'rogue_motor' || scenario === 'chaos_storm')) ||
                 (isRespawned && (sb.id === 'lidar' || sb.id === 'planner'));
 
               const isSelected = selected === sb.id;
+              const popoverId = `xray-popover-${sb.id}`;
 
               return (
                 <button
                   key={sb.id}
+                  ref={(el) => {
+                    cardBtnRefs.current[sb.id] = el;
+                  }}
                   type="button"
                   className={`xray-sandbox-card ${isSelected ? 'selected' : ''} ${
                     !isAlive ? 'down' : isTargetFault ? 'active-shield' : ''
-                  }`}
+                  } ${hoverSandbox === sb.id ? 'drop-hover' : ''}`}
                   aria-expanded={isSelected}
+                  aria-controls={isSelected ? popoverId : undefined}
                   onClick={() => setSelected((cur) => (cur === sb.id ? null : sb.id))}
                   onDragOver={(e) => {
                     if (draggingFault || e.dataTransfer.types.includes('text/aegis-fault')) {
                       e.preventDefault();
+                      setHoverSandbox(sb.id);
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setHoverSandbox((cur) => (cur === sb.id ? null : cur));
                     }
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
+                    setHoverSandbox(null);
                     const dropped = (e.dataTransfer.getData('text/aegis-fault') as FaultChipId) || draggingFault;
                     if (dropped) onDropFaultOnSandbox?.(dropped, sb.id);
                   }}
@@ -132,9 +202,9 @@ export function KernelXrayOverlay({
                   <div className="sb-top">
                     <span className="sb-title">{sb.title}</span>
                     {sb.id === 'brake' || sb.id === 'motor' || sb.id === 'infotainment' ? (
-                      <Lock size={10} style={{ flexShrink: 0 }} />
+                      <Lock size={10} style={{ flexShrink: 0 }} aria-hidden="true" />
                     ) : null}
-                    {isRespawned ? <RotateCw size={10} className="respawn-spin" style={{ flexShrink: 0 }} /> : null}
+                    {isRespawned ? <RotateCw size={10} className="respawn-spin" style={{ flexShrink: 0 }} aria-hidden="true" /> : null}
                   </div>
                   <div className="sb-meta mono">
                     <span>p{p?.prio ?? sb.defaultPrio}</span>
@@ -151,11 +221,13 @@ export function KernelXrayOverlay({
                             ? 'Blocked EPERM'
                             : sb.id === 'brake' && watchdog
                               ? '35ms AEB Hold'
-                              : sb.id === 'infotainment' && isTargetFault
+                              : sb.id === 'infotainment' && sporadicDemoted
                                 ? 'SPORADIC p2'
-                                : isRespawned
-                                  ? `Restarted #${p?.restarts}`
-                                  : 'Isolated OK'}
+                                : sb.id === 'infotainment' && isTargetFault
+                                  ? 'Spoof Denied'
+                                  : isRespawned
+                                    ? `Restarted #${p?.restarts}`
+                                    : 'Isolated OK'}
                   </div>
                 </button>
               );
@@ -163,7 +235,12 @@ export function KernelXrayOverlay({
           </div>
 
           {selectedSpec && (
-            <div className="xray-popover" role="region" aria-label={`${selectedSpec.title} kernel details`}>
+            <div
+              id={`xray-popover-${selectedSpec.id}`}
+              className="xray-popover"
+              role="region"
+              aria-label={`${selectedSpec.title} kernel details`}
+            >
               <div className="popover-head">
                 <div>
                   <strong>{selectedSpec.title}</strong>
@@ -172,12 +249,19 @@ export function KernelXrayOverlay({
                   </span>
                 </div>
                 <button
+                  ref={popoverCloseBtnRef}
                   type="button"
                   className="icon-close-btn"
-                  onClick={() => setSelected(null)}
+                  onClick={() => {
+                    const targetId = selectedSpec.id;
+                    setSelected(null);
+                    window.requestAnimationFrame(() => {
+                      cardBtnRefs.current[targetId]?.focus();
+                    });
+                  }}
                   aria-label="Close process proof popover"
                 >
-                  <X size={13} />
+                  <X size={13} aria-hidden="true" />
                 </button>
               </div>
 
@@ -202,7 +286,7 @@ export function KernelXrayOverlay({
                   className="pill-btn trigger"
                   onClick={() => onTriggerScenario(selectedSpec.faultScenario)}
                 >
-                  <Zap size={12} />
+                  <Zap size={12} aria-hidden="true" />
                   {selectedSpec.faultButtonLabel}
                 </button>
               </div>
@@ -212,4 +296,4 @@ export function KernelXrayOverlay({
       </div>
     </div>
   );
-}
+});

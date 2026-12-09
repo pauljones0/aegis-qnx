@@ -11,7 +11,7 @@ const QUICK_CLI_HINTS: Array<{ label: string; cmd: string }> = [
   { label: 'kill -9 lidar', cmd: 'kill -9 lidar' },
   { label: 'segv planner', cmd: 'segv planner' },
   { label: 'motor +350Nm', cmd: 'devctl /dev/aegis/motor +350Nm uid 200' },
-  { label: 'brake 0%', cmd: 'devctl /dev/aegis/brake 0% uid 200' },
+  { label: 'brake 0%', cmd: 'devctl /dev/aegis/actuator 0% uid 200' },
   { label: 'hog 450ms', cmd: 'hog 450ms' },
   { label: 'storm', cmd: 'storm' },
   { label: 'reset', cmd: 'reset' },
@@ -81,10 +81,17 @@ function parseQnxCommand(
     const proc = resolveProc();
     const sigMatch = low.match(/\s-(\d+)/);
     const sig = sigMatch ? Number(sigMatch[1]) : 9;
+    const allowedSignals = new Set([2, 9, 11, 15, 16, 17]);
+    if (!allowedSignals.has(sig)) {
+      return {
+        kind: 'help',
+        msg: `Unsupported signal -${sig}. Allowed QNX signals: -2, -9, -11, -15, -16, -17.`,
+      };
+    }
     return {
       kind: 'inject',
       spec: {
-        action: sig === 11 && proc === 'planner' ? 'segv' : 'kill',
+        action: sig === 11 ? 'segv' : 'kill',
         proc,
         signal: sig,
         summary: `CLI: kill -${sig} aegis-${proc}`,
@@ -103,10 +110,23 @@ function parseQnxCommand(
         ? 'brake'
         : 'motor';
     const uidMatch = low.match(/\buid\s*=?\s*(\d+)\b/);
-    const uid = uidMatch ? Number(uidMatch[1]) : 200;
+    const rawUid = uidMatch ? Number(uidMatch[1]) : 200;
+    const uid = Math.max(0, Math.min(2147483647, Math.trunc(Number.isFinite(rawUid) ? rawUid : 200)));
     const withoutUid = low.replace(/\buid\s*=?\s*\d+\b/g, ' ').replace(/\/dev\/aegis\/\S+/g, ' ');
     const valMatch = withoutUid.match(/([+-]?\d+(?:\.\d+)?)\s*(?:nm|%|pct)?/);
     const numVal = valMatch ? Number(valMatch[1]) : target === 'motor' ? 350 : 0;
+    if (target === 'motor' && (!Number.isFinite(numVal) || numVal < -250 || numVal > 400)) {
+      return {
+        kind: 'help',
+        msg: `Motor torque ${numVal} N·m out of bounds (-250..400 N·m).`,
+      };
+    }
+    if (target === 'brake' && (!Number.isFinite(numVal) || numVal < 0 || numVal > 100)) {
+      return {
+        kind: 'help',
+        msg: `Brake percentage ${numVal}% out of bounds (0..100%).`,
+      };
+    }
     return {
       kind: 'inject',
       spec: {
@@ -136,6 +156,7 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
   const [history, setHistory] = useState<string[]>([]);
   const [histIdx, setHistIdx] = useState(-1);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const hintsBtnRef = useRef<HTMLButtonElement | null>(null);
   const freshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -143,8 +164,20 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
     const onDown = (ev: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(ev.target as Node)) setHintsOpen(false);
     };
+    const onEsc = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setHintsOpen(false);
+        hintsBtnRef.current?.focus();
+      }
+    };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onEsc, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onEsc, true);
+    };
   }, [hintsOpen]);
 
   useEffect(
@@ -232,6 +265,7 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
           Exec
         </button>
         <button
+          ref={hintsBtnRef}
           type="button"
           className={`ws-cli-hints-toggle ${hintsOpen ? 'open' : ''}`}
           onClick={() => setHintsOpen((v) => !v)}
@@ -270,6 +304,20 @@ export function DebuggerCliBar({ onExecuteCommand, onFilterApply }: DebuggerCliB
         aria-live="polite"
       >
         {statusMsg}
+        {statusTone !== 'neutral' && (
+          <button
+            type="button"
+            className="ws-cli-dismiss"
+            aria-label="Dismiss command status"
+            onClick={() => {
+              setStatusTone('neutral');
+              setStatusFresh(false);
+              setStatusMsg('Ready · type help · kill -9 lidar · devctl /dev/aegis/motor +350Nm uid 200 · storm · reset');
+            }}
+          >
+            ×
+          </button>
+        )}
       </span>
     </div>
   );

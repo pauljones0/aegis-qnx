@@ -94,6 +94,10 @@ interface EvidenceIndex {
   slogLines: string[];
 }
 
+const TRACE_TEXT_ENCODER = new TextEncoder();
+const EMPTY_EVIDENCE_INDEX: EvidenceIndex = { guardianPid: 421890, abilities: new Map(), slogLines: [] };
+const evidenceIndexCache = new WeakMap<EvidenceData, EvidenceIndex>();
+
 export function hexStringToBytes(hex: string): Uint8Array {
   const clean = hex.replace(/[^0-9a-fA-F]/g, '');
   const len = Math.floor(clean.length / 2);
@@ -111,6 +115,9 @@ export function bytesToHexString(bytes: Uint8Array): string {
 }
 
 function parseEvidenceMetadata(evidence: EvidenceData | null): EvidenceIndex {
+  if (!evidence) return EMPTY_EVIDENCE_INDEX;
+  const cached = evidenceIndexCache.get(evidence);
+  if (cached) return cached;
   let guardianPid = 421890;
   const abilities = new Map<string, ParsedAbilityEntry>();
 
@@ -158,7 +165,9 @@ function parseEvidenceMetadata(evidence: EvidenceData | null): EvidenceIndex {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  return { guardianPid, abilities, slogLines };
+  const parsed = { guardianPid, abilities, slogLines };
+  evidenceIndexCache.set(evidence, parsed);
+  return parsed;
 }
 
 function findMatchingSlogLines(index: EvidenceIndex, pids: number[], keywords: string[]): string[] {
@@ -185,7 +194,7 @@ export function decodeWireTapPayload(
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const up = op.toUpperCase();
 
-  if (up.includes('SHM_OPEN_HANDLE_DENY') && bytes.length >= 24) {
+  if (up.includes('SHM_OPEN_HANDLE') && bytes.length >= 24) {
     const kind = dv.getUint32(0, true);
     const count = dv.getUint32(4, true);
     const lastErr = dv.getInt32(8, true);
@@ -199,7 +208,13 @@ export function decodeWireTapPayload(
       fields: [
         { name: 'kind', cType: 'uint32_t', value: `${kind} (SHM_HIJACK)`, offset: 0, length: 4 },
         { name: 'hijack_blocks', cType: 'uint32_t', value: String(count), offset: 4, length: 4 },
-        { name: 'last_err', cType: 'int32_t', value: `${lastErr} (${lastErr === 3 ? 'ESRCH' : lastErr === 1 ? 'EPERM' : 'ERR'})`, offset: 8, length: 4 },
+        {
+          name: 'last_err',
+          cType: 'int32_t',
+          value: `${lastErr} (${lastErr === 0 ? 'EOK (GRANTED)' : lastErr === 3 ? 'ESRCH' : lastErr === 1 ? 'EPERM' : 'ERR'})`,
+          offset: 8,
+          length: 4,
+        },
         { name: 'sched_policy', cType: 'uint32_t', value: policy === 4 ? '4 (SCHED_SPORADIC)' : String(policy), offset: 12, length: 4 },
         { name: 'real_prio', cType: 'int32_t', value: String(prio), offset: 16, length: 4 },
         { name: 'reserved', cType: 'uint32_t', value: String(reserved), offset: 20, length: 4 },
@@ -634,7 +649,7 @@ function serializeQnxPulse(code: number, codeLabel: string, sivalInt: number, va
 }
 
 function serializeUtf8Record(text: string): { bytes: Uint8Array; fields: StructFieldSlice[] } {
-  const bytes = new TextEncoder().encode(text);
+  const bytes = TRACE_TEXT_ENCODER.encode(text);
   return {
     bytes,
     fields: [
@@ -1216,7 +1231,13 @@ export function dissectQnxTrace(frames: TelemetryFrame[], evidence: EvidenceData
       });
     }
 
-    if (f.scenario === 'rogue_brake' && f.fault_injected && (!prev || !prev.fault_injected)) {
+    const monoBrakeDropped =
+      f.mono.alive &&
+      f.fault_injected &&
+      f.mono.brake_pct < 1 &&
+      Boolean(prev && (prev.mono.brake_pct >= 50 || !prev.fault_injected)) &&
+      (f.scenario === 'rogue_brake' || f.scenario === 'chaos_storm' || f.events?.some((e) => e.msg.includes('rogue_brake') || e.msg.includes('brake_write')));
+    if (monoBrakeDropped) {
       const cmd = serializeAegisCmd({
         tick: f.tick,
         aebActive: f.mono.aeb_active ? 1 : 0,
@@ -1857,28 +1878,37 @@ const PROTO_PRIORITY: Partial<Record<TraceProtocol, number>> = {
 
 export function findBestPacketForTick(packets: QnxTracePacket[], tick: number): QnxTracePacket | null {
   if (packets.length === 0) return null;
-  let bestAtTick: QnxTracePacket | null = null;
-  let fallback: QnxTracePacket | null = null;
-  for (let i = 0; i < packets.length; i += 1) {
-    const p = packets[i];
-    if (p.tick === tick) {
-      if (!bestAtTick) {
-        bestAtTick = p;
-      } else {
-        const sr = SEVERITY_RANK[p.severity] - SEVERITY_RANK[bestAtTick.severity];
-        if (sr > 0 || (sr === 0 && (PROTO_PRIORITY[p.proto] ?? 0) > (PROTO_PRIORITY[bestAtTick.proto] ?? 0))) {
-          bestAtTick = p;
-        }
-      }
-    } else if (p.tick < tick) {
-      fallback = p;
+  let lo = 0;
+  let hi = packets.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (packets[mid].tick < tick) lo = mid + 1;
+    else hi = mid;
+  }
+  if (packets[lo]?.tick !== tick) return packets[lo - 1] ?? packets[0] ?? null;
+  let best = packets[lo];
+  for (let i = lo + 1; i < packets.length && packets[i].tick === tick; i += 1) {
+    const candidate = packets[i];
+    const severityDelta = SEVERITY_RANK[candidate.severity] - SEVERITY_RANK[best.severity];
+    if (
+      severityDelta > 0 ||
+      (severityDelta === 0 && (PROTO_PRIORITY[candidate.proto] ?? 0) > (PROTO_PRIORITY[best.proto] ?? 0))
+    ) {
+      best = candidate;
     }
   }
-  return bestAtTick ?? fallback ?? packets[0] ?? null;
+  return best;
 }
 
 export function exportPacketsToCsv(packets: QnxTracePacket[]): string {
-  const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+  const esc = (v: string | number) => {
+    const raw = String(v);
+    const safe =
+      typeof v === 'string' && /^[=+\-@\t\r]/.test(raw)
+        ? `'${raw}`
+        : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
   const header = ['No', 'Tick', 'TimeUs', 'DeltaUs', 'Arch', 'Proto', 'Severity', 'Source', 'SrcPID', 'SrcUID', 'SrcPrio', 'Destination', 'Op', 'Status', 'Ability', 'Bytes', 'Info'];
   const lines = [header.join(',')];
   for (const p of packets) {

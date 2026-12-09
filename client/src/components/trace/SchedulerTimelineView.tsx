@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { TelemetryFrame } from '../../types';
 
 interface SchedulerTimelineViewProps {
@@ -28,26 +28,41 @@ function colorForState(state: string): string {
     case 'READY':
     case 'RUNNING':
     case 'ACTIVE':
-      return '#38bdf8';
+      return 'var(--sched-ready)';
     case 'RECEIVE':
     case 'SEND':
-      return '#14b8a6';
+      return 'var(--sched-recv)';
     case 'REPLY':
-      return '#22c55e';
+      return 'var(--sched-reply)';
     case 'SLEEP':
     case 'COND':
     case 'SEM':
-      return '#475569';
+      return 'var(--sched-sleep)';
     case 'MUTEX':
     case 'STALLED':
-      return '#d97706';
+      return 'var(--sched-mutex)';
     case 'DEAD':
     case 'COLLIDED':
-      return '#ef4444';
+      return 'var(--sched-dead)';
     default:
-      return '#64748b';
+      return 'var(--sched-idle)';
   }
 }
+
+const CHART_W = 760;
+const CHART_H = 140;
+const PAD_L = 8;
+const PAD_R = 8;
+const PAD_TOP = 10;
+const PAD_BOT = 10;
+const PLOT_W = CHART_W - PAD_L - PAD_R;
+const PLOT_H = CHART_H - PAD_TOP - PAD_BOT;
+const SCHED_W = 1000;
+const ROW_STEP = 27;
+const BAR_H = 16;
+const SCHED_H = TRACKS.length * ROW_STEP;
+const PLOT_LEFT = 0;
+const SCHED_PLOT_W = SCHED_W;
 
 export function SchedulerTimelineView({
   frames,
@@ -60,83 +75,167 @@ export function SchedulerTimelineView({
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [dragStartIdx, setDragStartIdx] = useState<number | null>(null);
   const [dragCurIdx, setDragCurIdx] = useState<number | null>(null);
+  const [zoom, setZoom] = useState<1 | 2 | 4>(1);
 
-  useEffect(() => {
-    if (dragStartIdx === null) return;
-    const onWinMouseUp = () => {
-      try {
-        if (dragCurIdx !== null && frames.length > 1) {
-          const maxIdx = frames.length - 1;
-          const lo = Math.max(0, Math.min(maxIdx, Math.min(dragStartIdx, dragCurIdx)));
-          const hi = Math.max(0, Math.min(maxIdx, Math.max(dragStartIdx, dragCurIdx)));
-          if (hi - lo >= 1 && onBrushTickRange && frames[lo] && frames[hi]) {
-            onBrushTickRange([frames[lo].tick, frames[hi].tick]);
-          } else {
-            onSeek(lo);
-          }
-        }
-      } finally {
-        setDragStartIdx(null);
-        setDragCurIdx(null);
-      }
-    };
-    window.addEventListener('mouseup', onWinMouseUp);
-    return () => window.removeEventListener('mouseup', onWinMouseUp);
-  }, [dragStartIdx, dragCurIdx, frames, onBrushTickRange, onSeek]);
-
-  // Plot-only SVG (labels are crisp HTML in a fixed gutter) stretched with preserveAspectRatio="none"
-  const schedW = 1000;
-  const rowStep = 27;
-  const barH = 16;
-  const schedH = TRACKS.length * rowStep;
-  const plotLeft = 0;
-  const schedPlotW = schedW;
   const ratioFromEvent = (e: { clientX: number; currentTarget: Element }) => {
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return null;
     return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
   };
 
-  const lastFrame = frames[frames.length - 1] ?? null;
-  const sporadicDemotions = frames.reduce(
-    (acc, fr, i) => acc + (i > 0 && fr.qnx.procs.infotainment.prio < frames[i - 1].qnx.procs.infotainment.prio ? 1 : 0),
-    0,
-  );
-  const respawnTotal = lastFrame ? lastFrame.qnx.respawn_count ?? 0 : 0;
-  const monoCrashFrame = frames.find((fr) => fr.mono_world.collided || !fr.mono.alive) ?? null;
-  const qnxStopFrame = frames.find((fr, i) => i > 0 && fr.qnx_world.speed_mps <= 0.15 && frames[i - 1].qnx_world.speed_mps > 0.15) ?? null;
+  const {
+    lastFrame,
+    sporadicDemotions,
+    respawnTotal,
+    monoCrashFrame,
+    qnxStopFrame,
+    hazardIdx,
+    faultIdx,
+    hasMonoSurge,
+  } = useMemo(() => {
+    const last = frames[frames.length - 1] ?? null;
+    return {
+      lastFrame: last,
+      sporadicDemotions: frames.reduce(
+        (acc, fr, i) => acc + (i > 0 && fr.qnx.procs.infotainment.prio < frames[i - 1].qnx.procs.infotainment.prio ? 1 : 0),
+        0,
+      ),
+      respawnTotal: last ? last.qnx.respawn_count ?? 0 : 0,
+      monoCrashFrame: frames.find((fr) => fr.mono_world.collided || !fr.mono.alive) ?? null,
+      qnxStopFrame: frames.find((fr, i) => i > 0 && fr.qnx_world.speed_mps <= 0.15 && frames[i - 1].qnx_world.speed_mps > 0.15) ?? null,
+      hazardIdx: frames.findIndex((item) => item.hazard),
+      faultIdx: frames.findIndex((item) => item.fault_injected),
+      hasMonoSurge: frames.some((fr) => (fr.mono.motor_torque_nm ?? 0) >= 200),
+    };
+  }, [frames]);
+
+  const runLengthRows = useMemo(() => {
+    const colW = SCHED_PLOT_W / Math.max(1, frames.length);
+    return TRACKS.map((tr, rIdx) => {
+      const y = rIdx * ROW_STEP + (ROW_STEP - BAR_H) / 2;
+      const segs: Array<{ key: string; x: number; w: number; color: string; opacity: number }> = [];
+      let runStart = 0;
+      let runState = '';
+      let runDim = false;
+      for (let i = 0; i <= frames.length; i += 1) {
+        const fr = frames[i];
+        const nextState = fr
+          ? tr.key === 'mono'
+            ? fr.mono_world.collided
+              ? 'COLLIDED'
+              : fr.mono.state
+            : fr.qnx.procs[tr.key]?.state ?? 'RECEIVE'
+          : '';
+        const nextDim = tr.key === 'infotainment' && nextState === 'SLEEP';
+        if (i === 0) {
+          runStart = 0;
+          runState = nextState;
+          runDim = nextDim;
+          continue;
+        }
+        if (i === frames.length || nextState !== runState || nextDim !== runDim) {
+          if (runState) {
+            const span = i - runStart;
+            segs.push({
+              key: `${tr.key}-${runStart}`,
+              x: PLOT_LEFT + runStart * colW,
+              w: Math.max(1.5, span * colW - (i === frames.length ? 0 : 0.6)),
+              color: colorForState(runState),
+              opacity: runDim ? 0.45 : 0.92,
+            });
+          }
+          runStart = i;
+          runState = nextState;
+          runDim = nextDim;
+        }
+      }
+      return { key: tr.key, y, segs };
+    });
+  }, [frames]);
+
+  const respawnMarkers = useMemo(() => {
+    const markers: Array<{ key: string; leftPct: number; top: number; title: string }> = [];
+    for (let rIdx = 0; rIdx < TRACKS.length; rIdx += 1) {
+      const tr = TRACKS[rIdx];
+      if (tr.key === 'mono') continue;
+      const k = tr.key as Exclude<typeof tr.key, 'mono'>;
+      for (let i = 1; i < frames.length; i += 1) {
+        const fr = frames[i];
+        if ((fr.qnx.procs[k]?.restarts ?? 0) > (frames[i - 1].qnx.procs[k]?.restarts ?? 0)) {
+          markers.push({
+            key: `rs-${tr.key}-${i}`,
+            leftPct: ((i + 0.5) / Math.max(1, frames.length)) * 100,
+            top: rIdx * ROW_STEP + ROW_STEP / 2,
+            title: `Guardian respawned ${tr.label} at T${fr.tick}`,
+          });
+        }
+      }
+    }
+    return markers;
+  }, [frames]);
 
   const hovered = hoverIdx !== null ? frames[hoverIdx] ?? null : null;
   const displayFrame = hovered ?? frame;
 
-  // HTML labels retain their size while the SVG stretches to fill the plot.
-  const chartW = 760;
-  const chartH = 140;
-  const padL = 8;
-  const padR = 8;
-  const padTop = 10;
-  const padBot = 10;
-  const plotW = chartW - padL - padR;
-  const plotH = chartH - padTop - padBot;
+  const mapX = (i: number) => (frames.length > 1 ? PAD_L + (i / (frames.length - 1)) * PLOT_W : PAD_L);
+  const mapY = (speed: number) => PAD_TOP + (1 - Math.min(1, Math.max(0, speed / 34))) * PLOT_H;
+  const mapTorqueY = (tq: number) => {
+    const norm = (Math.max(-180, Math.min(380, tq)) + 180) / 560;
+    return PAD_TOP + (1 - norm) * PLOT_H;
+  };
 
-  const mapX = (i: number) => (frames.length > 1 ? padL + (i / (frames.length - 1)) * plotW : padL);
-  const mapY = (speed: number) => padTop + (1 - Math.min(1, Math.max(0, speed / 34))) * plotH;
-  const mapBrakeY = (brakePct: number) => mapY((Math.min(100, Math.max(0, brakePct)) / 100) * 34);
+  const { timeTicks, monoPoints, qnxPoints, qnxBrakeArea, monoTorquePts, qnxTorquePts } = useMemo(() => {
+    const mapXLocal = (i: number) => (frames.length > 1 ? PAD_L + (i / (frames.length - 1)) * PLOT_W : PAD_L);
+    const mapYLocal = (speed: number) => PAD_TOP + (1 - Math.min(1, Math.max(0, speed / 34))) * PLOT_H;
+    const mapBrakeYLocal = (brakePct: number) => mapYLocal((Math.min(100, Math.max(0, brakePct)) / 100) * 34);
+    const mapTorqueYLocal = (tq: number) => {
+      const norm = (Math.max(-180, Math.min(380, tq)) + 180) / 560;
+      return PAD_TOP + (1 - norm) * PLOT_H;
+    };
+    const firstTick = frames[0]?.tick ?? 0;
+    const lastTick = frames.at(-1)?.tick ?? firstTick;
+    const tickSpan = lastTick - firstTick;
+    const tickInterval = 15 * Math.max(1, Math.ceil(tickSpan / 75));
+    const endClearance = tickSpan * 0.08;
+    const ticks = frames.flatMap(({ tick }, index) => {
+      const endpoint = index === 0 || index === frames.length - 1;
+      const onInterval = tick % tickInterval === 0 && tick - firstTick > endClearance && lastTick - tick > endClearance;
+      return endpoint || onInterval ? [{ tick, x: mapXLocal(index) }] : [];
+    });
+    return {
+      timeTicks: ticks,
+      monoPoints: frames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapYLocal(item.mono_world.speed_mps).toFixed(1)}`).join(' '),
+      qnxPoints: frames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapYLocal(item.qnx_world.speed_mps).toFixed(1)}`).join(' '),
+      qnxBrakeArea:
+        frames.length > 1
+          ? `${PAD_L},${mapYLocal(0)} ${frames
+              .map((item, i) => `${mapXLocal(i).toFixed(1)},${mapBrakeYLocal(item.qnx.brake_pct).toFixed(1)}`)
+              .join(' ')} ${mapXLocal(frames.length - 1).toFixed(1)},${mapYLocal(0)}`
+          : '',
+      monoTorquePts: frames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapTorqueYLocal(item.mono.motor_torque_nm ?? 17.5).toFixed(1)}`).join(' '),
+      qnxTorquePts: frames.map((item, i) => `${mapXLocal(i).toFixed(1)},${mapTorqueYLocal(item.qnx.motor?.torque_nm ?? 17.5).toFixed(1)}`).join(' '),
+    };
+  }, [frames]);
 
-  const firstTick = frames[0]?.tick ?? 0;
-  const lastTick = frames.at(-1)?.tick ?? firstTick;
-  const tickSpan = lastTick - firstTick;
-  const tickInterval = 15 * Math.max(1, Math.ceil(tickSpan / 75));
-  const endClearance = tickSpan * 0.08;
-  const timeTicks = frames.flatMap(({ tick }, index) => {
-    const endpoint = index === 0 || index === frames.length - 1;
-    const onInterval = tick % tickInterval === 0 && tick - firstTick > endClearance && lastTick - tick > endClearance;
-    return endpoint || onInterval ? [{ tick, x: mapX(index) }] : [];
-  });
+  const brushedIdxRange = useMemo<[number, number] | null>(() => {
+    if (!brushedRange || frames.length < 2) return null;
+    const [tMin, tMax] = brushedRange;
+    const lo = frames.findIndex((fr) => fr.tick >= tMin);
+    let hi = -1;
+    for (let i = frames.length - 1; i >= 0; i -= 1) {
+      if (frames[i].tick <= tMax) {
+        hi = i;
+        break;
+      }
+    }
+    if (lo < 0 || hi < lo) return null;
+    return [lo, hi];
+  }, [brushedRange, frames]);
+
   const timeAxis = (
     <div className="ws-chart-xaxis mono">
       {timeTicks.map(({ tick, x }) => (
-        <span key={tick} style={{ left: `${x / chartW * 100}%` }}>T{tick}</span>
+        <span key={tick} style={{ left: `${(x / CHART_W) * 100}%` }}>T{tick}</span>
       ))}
     </div>
   );
@@ -145,41 +244,15 @@ export function SchedulerTimelineView({
       key={tick}
       x1={x}
       x2={x}
-      y1={padTop}
-      y2={chartH - 2}
+      y1={PAD_TOP}
+      y2={CHART_H - 2}
       className="curve-gridline curve-time-gridline"
       vectorEffect="non-scaling-stroke"
     />
   ));
 
-  const monoPoints = frames
-    .map((item, i) => `${mapX(i).toFixed(1)},${mapY(item.mono_world.speed_mps).toFixed(1)}`)
-    .join(' ');
-  const qnxPoints = frames
-    .map((item, i) => `${mapX(i).toFixed(1)},${mapY(item.qnx_world.speed_mps).toFixed(1)}`)
-    .join(' ');
-  const qnxBrakeArea =
-    frames.length > 1
-      ? `${padL},${mapY(0)} ${frames
-          .map((item, i) => `${mapX(i).toFixed(1)},${mapBrakeY(item.qnx.brake_pct).toFixed(1)}`)
-          .join(' ')} ${mapX(frames.length - 1).toFixed(1)},${mapY(0)}`
-      : '';
-
-  const mapTorqueY = (tq: number) => {
-    const norm = (Math.max(-180, Math.min(380, tq)) + 180) / 560;
-    return padTop + (1 - norm) * plotH;
-  };
-  const monoTorquePts = frames
-    .map((item, i) => `${mapX(i).toFixed(1)},${mapTorqueY(item.mono.motor_torque_nm ?? 17.5).toFixed(1)}`)
-    .join(' ');
-  const qnxTorquePts = frames
-    .map((item, i) => `${mapX(i).toFixed(1)},${mapTorqueY(item.qnx.motor?.torque_nm ?? 17.5).toFixed(1)}`)
-    .join(' ');
-
   const curX = mapX(Math.min(currentIndex, Math.max(0, frames.length - 1)));
-  const hazardIdx = frames.findIndex((item) => item.hazard);
-  const faultIdx = frames.findIndex((item) => item.fault_injected);
-  const hasMonoSurge = frames.some((fr) => (fr.mono.motor_torque_nm ?? 0) >= 200);
+  const hoverX = hoverIdx !== null && frames.length > 0 ? mapX(Math.min(hoverIdx, frames.length - 1)) : null;
 
   return (
     <div className="ws-sched-shell">
@@ -189,7 +262,20 @@ export function SchedulerTimelineView({
           <div className="card-kicker">
             Fixed-Priority &amp; <code>SCHED_SPORADIC</code> Thread State Matrix (Drag to Brush Ticks)
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="sched-zoom-group" role="group" aria-label="Scheduler timeline zoom">
+              {([1, 2, 4] as const).map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  aria-pressed={zoom === z}
+                  className={`pill-btn subtle ${zoom === z ? 'active-pill' : ''}`}
+                  onClick={() => setZoom(z)}
+                >
+                  {z}×
+                </button>
+              ))}
+            </div>
             {brushedRange && onBrushTickRange && (
               <button
                 type="button"
@@ -211,158 +297,158 @@ export function SchedulerTimelineView({
         <div className="sched-matrix">
           <div className="sched-labels" aria-hidden="true">
             {TRACKS.map((tr) => (
-              <div key={tr.key} className="sched-label-row" style={{ height: rowStep }}>
+              <div key={tr.key} className="sched-label-row" style={{ height: ROW_STEP }}>
                 <span className="sched-proc-name mono">{tr.label}</span>
                 <span className="sched-proc-sub mono">{tr.prioLabel}</span>
               </div>
             ))}
           </div>
           <div className="sched-plot-wrap">
-            <svg
-              className="ws-sched-svg"
-              viewBox={`0 0 ${schedW} ${schedH}`}
-              preserveAspectRatio="none"
-              style={{ height: schedH }}
-              onMouseLeave={() => {
-                setHoverIdx(null);
-              }}
-              onMouseDown={(e) => {
-                if (frames.length <= 1) return;
-                const ratio = ratioFromEvent(e);
-                if (ratio === null) return;
-                const idx = Math.round(ratio * (frames.length - 1));
-                setDragStartIdx(idx);
-                setDragCurIdx(idx);
-              }}
-              onMouseMove={(e) => {
-                if (frames.length <= 1) return;
-                const ratio = ratioFromEvent(e);
-                if (ratio === null) return;
-                const idx = Math.round(ratio * (frames.length - 1));
-                setHoverIdx(idx);
-                if (dragStartIdx !== null) {
+            <div className="sched-plot-inner" style={{ width: `${zoom * 100}%`, position: 'relative' }}>
+              <svg
+                className="ws-sched-svg"
+                viewBox={`0 0 ${SCHED_W} ${SCHED_H}`}
+                preserveAspectRatio="none"
+                style={{ height: SCHED_H }}
+                onPointerLeave={() => setHoverIdx(null)}
+                onPointerDown={(e) => {
+                  if (frames.length <= 1 || e.button !== 0) return;
+                  const ratio = ratioFromEvent(e);
+                  if (ratio === null) return;
+                  const idx = Math.round(ratio * (frames.length - 1));
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  setDragStartIdx(idx);
                   setDragCurIdx(idx);
-                }
-              }}
-              onMouseUp={(e) => {
-                e.stopPropagation();
-                try {
-                  if (dragStartIdx !== null && frames.length > 1) {
-                    const ratio = ratioFromEvent(e);
-                    if (ratio !== null) {
-                      const endIdx = Math.round(ratio * (frames.length - 1));
-                      const maxIdx = frames.length - 1;
-                      const lo = Math.max(0, Math.min(maxIdx, Math.min(dragStartIdx, endIdx)));
-                      const hi = Math.max(0, Math.min(maxIdx, Math.max(dragStartIdx, endIdx)));
-                      if (hi - lo >= 1 && onBrushTickRange && frames[lo] && frames[hi]) {
-                        onBrushTickRange([frames[lo].tick, frames[hi].tick]);
-                      } else {
-                        onSeek(lo);
-                      }
-                    }
-                  } else if (hoverIdx !== null) {
-                    onSeek(Math.max(0, Math.min(frames.length - 1, hoverIdx)));
+                }}
+                onPointerMove={(e) => {
+                  if (frames.length <= 1) return;
+                  const ratio = ratioFromEvent(e);
+                  if (ratio === null) return;
+                  const idx = Math.round(ratio * (frames.length - 1));
+                  setHoverIdx(idx);
+                  if (dragStartIdx !== null) {
+                    setDragCurIdx(idx);
                   }
-                } finally {
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  try {
+                    if (dragStartIdx !== null && frames.length > 1) {
+                      const ratio = ratioFromEvent(e);
+                      if (ratio !== null) {
+                        const endIdx = Math.round(ratio * (frames.length - 1));
+                        const maxIdx = frames.length - 1;
+                        const lo = Math.max(0, Math.min(maxIdx, Math.min(dragStartIdx, endIdx)));
+                        const hi = Math.max(0, Math.min(maxIdx, Math.max(dragStartIdx, endIdx)));
+                        if (hi - lo >= 1 && onBrushTickRange && frames[lo] && frames[hi]) {
+                          onBrushTickRange([frames[lo].tick, frames[hi].tick]);
+                        } else {
+                          onSeek(lo);
+                        }
+                      }
+                    } else if (hoverIdx !== null) {
+                      onSeek(Math.max(0, Math.min(frames.length - 1, hoverIdx)));
+                    }
+                  } finally {
+                    setDragStartIdx(null);
+                    setDragCurIdx(null);
+                  }
+                }}
+                onPointerCancel={() => {
                   setDragStartIdx(null);
                   setDragCurIdx(null);
-                }
-              }}
-            >
-              {TRACKS.map((tr, rIdx) => {
-                const y = rIdx * rowStep + (rowStep - barH) / 2;
-                const colW = schedPlotW / Math.max(1, frames.length);
-                return (
-                  <g key={tr.key}>
-                    {frames.map((fr, i) => {
-                      const x = plotLeft + i * colW;
-                      const state =
-                        tr.key === 'mono'
-                          ? fr.mono_world.collided
-                            ? 'COLLIDED'
-                            : fr.mono.state
-                          : fr.qnx.procs[tr.key]?.state ?? 'RECEIVE';
-                      return (
-                        <rect
-                          key={`${tr.key}-${i}`}
-                          x={x}
-                          y={y}
-                          width={Math.max(1.5, colW - 1.2)}
-                          height={barH}
-                          fill={colorForState(state)}
-                          opacity={tr.key === 'infotainment' && state === 'SLEEP' ? 0.45 : 0.9}
-                        />
-                      );
-                    })}
+                  setHoverIdx(null);
+                }}
+              >
+                {runLengthRows.map((row) => (
+                  <g key={row.key}>
+                    {row.segs.map((seg) => (
+                      <rect
+                        key={seg.key}
+                        x={seg.x}
+                        y={row.y}
+                        width={seg.w}
+                        height={BAR_H}
+                        fill={seg.color}
+                        opacity={seg.opacity}
+                      />
+                    ))}
                   </g>
-                );
-              })}
+                ))}
 
-              {frames.length > 0 && dragStartIdx !== null && dragCurIdx !== null && Math.abs(dragCurIdx - dragStartIdx) >= 1 && (
-                <rect
-                  x={plotLeft + (Math.min(dragStartIdx, dragCurIdx) / Math.max(1, frames.length - 1)) * schedPlotW}
-                  y={1}
-                  width={Math.max(4, (Math.abs(dragCurIdx - dragStartIdx) / Math.max(1, frames.length - 1)) * schedPlotW)}
-                  height={schedH - 2}
-                  fill="rgba(20, 184, 166, 0.22)"
-                  stroke="#14b8a6"
-                  strokeWidth={1.2}
-                  vectorEffect="non-scaling-stroke"
-                />
-              )}
-
-              {frames.length > 0 && (
-                <>
-                  <line
-                    x1={plotLeft + (Math.min(currentIndex, frames.length - 1) / Math.max(1, frames.length - 1)) * schedPlotW}
-                    x2={plotLeft + (Math.min(currentIndex, frames.length - 1) / Math.max(1, frames.length - 1)) * schedPlotW}
-                    y1={0}
-                    y2={schedH}
-                    stroke="currentColor"
-                    strokeWidth={1.6}
-                    strokeOpacity={0.85}
+                {brushedIdxRange && dragStartIdx === null && (
+                  <rect
+                    x={PLOT_LEFT + (brushedIdxRange[0] / Math.max(1, frames.length - 1)) * SCHED_PLOT_W}
+                    y={1}
+                    width={Math.max(4, ((brushedIdxRange[1] - brushedIdxRange[0]) / Math.max(1, frames.length - 1)) * SCHED_PLOT_W)}
+                    height={SCHED_H - 2}
+                    fill="var(--sched-brush-fill)"
+                    stroke="var(--sched-brush-stroke)"
+                    strokeWidth={1.2}
                     vectorEffect="non-scaling-stroke"
                   />
-                  {hoverIdx !== null && (
+                )}
+
+                {frames.length > 0 && dragStartIdx !== null && dragCurIdx !== null && Math.abs(dragCurIdx - dragStartIdx) >= 1 && (
+                  <rect
+                    x={PLOT_LEFT + (Math.min(dragStartIdx, dragCurIdx) / Math.max(1, frames.length - 1)) * SCHED_PLOT_W}
+                    y={1}
+                    width={Math.max(4, (Math.abs(dragCurIdx - dragStartIdx) / Math.max(1, frames.length - 1)) * SCHED_PLOT_W)}
+                    height={SCHED_H - 2}
+                    fill="var(--sched-brush-fill)"
+                    stroke="var(--sched-brush-stroke)"
+                    strokeWidth={1.2}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                )}
+
+                {frames.length > 0 && (
+                  <>
                     <line
-                      x1={plotLeft + (hoverIdx / Math.max(1, frames.length - 1)) * schedPlotW}
-                      x2={plotLeft + (hoverIdx / Math.max(1, frames.length - 1)) * schedPlotW}
+                      x1={PLOT_LEFT + (Math.min(currentIndex, frames.length - 1) / Math.max(1, frames.length - 1)) * SCHED_PLOT_W}
+                      x2={PLOT_LEFT + (Math.min(currentIndex, frames.length - 1) / Math.max(1, frames.length - 1)) * SCHED_PLOT_W}
                       y1={0}
-                      y2={schedH}
-                      stroke="#94a3b8"
-                      strokeDasharray="3 3"
-                      strokeWidth={1.2}
+                      y2={SCHED_H}
+                      stroke="currentColor"
+                      strokeWidth={1.6}
+                      strokeOpacity={0.85}
                       vectorEffect="non-scaling-stroke"
                     />
-                  )}
-                </>
-              )}
-            </svg>
-            {/* Guardian respawn markers as crisp HTML dots (never distorted by the stretched SVG) */}
-            {TRACKS.map((tr, rIdx) =>
-              tr.key === 'mono'
-                ? null
-                : frames.map((fr, i) => {
-                    if (i === 0) return null;
-                    const k = tr.key as Exclude<typeof tr.key, 'mono'>;
-                    const restarted =
-                      (fr.qnx.procs[k]?.restarts ?? 0) > (frames[i - 1].qnx.procs[k]?.restarts ?? 0);
-                    if (!restarted) return null;
-                    return (
-                      <span
-                        key={`rs-${tr.key}-${i}`}
-                        className="sched-respawn-dot"
-                        style={{ left: `${((i + 0.5) / Math.max(1, frames.length)) * 100}%`, top: rIdx * rowStep + rowStep / 2 }}
-                        title={`Guardian respawned ${tr.label} at T${fr.tick}`}
+                    {hoverIdx !== null && (
+                      <line
+                        x1={PLOT_LEFT + (hoverIdx / Math.max(1, frames.length - 1)) * SCHED_PLOT_W}
+                        x2={PLOT_LEFT + (hoverIdx / Math.max(1, frames.length - 1)) * SCHED_PLOT_W}
+                        y1={0}
+                        y2={SCHED_H}
+                        stroke="var(--sched-hover)"
+                        strokeDasharray="3 3"
+                        strokeWidth={1.2}
+                        vectorEffect="non-scaling-stroke"
                       />
-                    );
-                  }),
-            )}
-            <div className="sched-axis mono">
-              <span>T{frames[0]?.tick ?? 1}</span>
-              <span>
-                T{frames[frames.length - 1]?.tick ?? 75} ({frames[frames.length - 1]?.t_sec.toFixed(2) ?? '3.75'}s)
-              </span>
+                    )}
+                  </>
+                )}
+              </svg>
+              {/* Guardian respawn markers as crisp HTML dots */}
+              {respawnMarkers.map((m) => (
+                <span
+                  key={m.key}
+                  className="sched-respawn-dot"
+                  style={{ left: `${m.leftPct}%`, top: m.top }}
+                  title={m.title}
+                />
+              ))}
+              <div className="sched-axis mono">
+                <span>{frames.length > 0 ? `T${frames[0].tick}` : 'No ticks'}</span>
+                <span>
+                  {frames.length > 0
+                    ? `T${frames[frames.length - 1].tick} (${frames[frames.length - 1].t_sec.toFixed(2)}s)`
+                    : '—'}
+                </span>
+              </div>
             </div>
           </div>
         </div>
@@ -412,29 +498,29 @@ export function SchedulerTimelineView({
           </div>
           <div className="ws-decel-box ws-chart-frame">
             <div className="ws-chart-yaxis mono">
-              <span style={{ top: `${(mapY(30) / chartH) * 100}%` }}>30 m/s</span>
-              <span style={{ top: `${(mapY(15) / chartH) * 100}%` }}>15 m/s</span>
-              <span style={{ top: `${(mapY(0) / chartH) * 100}%` }}>0 m/s</span>
+              <span style={{ top: `${(mapY(30) / CHART_H) * 100}%` }}>30 m/s</span>
+              <span style={{ top: `${(mapY(15) / CHART_H) * 100}%` }}>15 m/s</span>
+              <span style={{ top: `${(mapY(0) / CHART_H) * 100}%` }}>0 m/s</span>
             </div>
             <svg
               className="chart-svg"
-              viewBox={`0 0 ${chartW} ${chartH}`}
+              viewBox={`0 0 ${CHART_W} ${CHART_H}`}
               preserveAspectRatio="none"
               onMouseLeave={() => setHoverIdx(null)}
               onMouseMove={(e) => {
                 if (frames.length <= 1) return;
                 const rect = e.currentTarget.getBoundingClientRect();
                 if (rect.width <= 0) return;
-                const relX = ((e.clientX - rect.left) / rect.width) * chartW;
-                const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
+                const relX = ((e.clientX - rect.left) / rect.width) * CHART_W;
+                const ratio = Math.max(0, Math.min(1, (relX - PAD_L) / PLOT_W));
                 setHoverIdx(Math.round(ratio * (frames.length - 1)));
               }}
               onClick={(e) => {
                 if (frames.length <= 1) return;
                 const rect = e.currentTarget.getBoundingClientRect();
                 if (rect.width <= 0) return;
-                const relX = ((e.clientX - rect.left) / rect.width) * chartW;
-                const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
+                const relX = ((e.clientX - rect.left) / rect.width) * CHART_W;
+                const ratio = Math.max(0, Math.min(1, (relX - PAD_L) / PLOT_W));
                 onSeek(Math.round(ratio * (frames.length - 1)));
               }}
             >
@@ -442,8 +528,8 @@ export function SchedulerTimelineView({
               {[30, 15, 0].map((val) => (
                 <line
                   key={val}
-                  x1={padL}
-                  x2={chartW - padR}
+                  x1={PAD_L}
+                  x2={CHART_W - PAD_R}
                   y1={mapY(val)}
                   y2={mapY(val)}
                   className="curve-gridline"
@@ -451,16 +537,31 @@ export function SchedulerTimelineView({
                   vectorEffect="non-scaling-stroke"
                 />
               ))}
-              {qnxBrakeArea && <polygon fill="rgba(20, 184, 166, 0.16)" points={qnxBrakeArea} />}
+              {brushedIdxRange && (
+                <rect
+                  x={mapX(brushedIdxRange[0])}
+                  y={PAD_TOP}
+                  width={Math.max(4, mapX(brushedIdxRange[1]) - mapX(brushedIdxRange[0]))}
+                  height={PLOT_H}
+                  fill="var(--sched-brush-fill)"
+                  stroke="var(--sched-brush-stroke)"
+                  strokeWidth={1}
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
+              {qnxBrakeArea && <polygon fill="var(--sched-aeb-fill)" points={qnxBrakeArea} />}
               {hazardIdx >= 0 && (
-                <line x1={mapX(hazardIdx)} x2={mapX(hazardIdx)} y1={padTop} y2={chartH - padBot} stroke="#f59e0b" strokeDasharray="3 3" strokeWidth="1.2" />
+                <line x1={mapX(hazardIdx)} x2={mapX(hazardIdx)} y1={PAD_TOP} y2={CHART_H - PAD_BOT} stroke="var(--sched-hazard)" strokeDasharray="3 3" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
               )}
               {faultIdx >= 0 && (
-                <line x1={mapX(faultIdx)} x2={mapX(faultIdx)} y1={padTop} y2={chartH - padBot} stroke="#ef4444" strokeDasharray="2 2" strokeWidth="1.2" />
+                <line x1={mapX(faultIdx)} x2={mapX(faultIdx)} y1={PAD_TOP} y2={CHART_H - PAD_BOT} stroke="var(--sched-fault)" strokeDasharray="2 2" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
               )}
-              {monoPoints && <polyline fill="none" stroke="#ef4444" strokeWidth="2.1" strokeLinejoin="round" points={monoPoints} />}
-              {qnxPoints && <polyline fill="none" stroke="#14b8a6" strokeWidth="2.4" strokeLinejoin="round" points={qnxPoints} />}
-              <line x1={curX} x2={curX} y1={4} y2={chartH - 4} stroke="currentColor" strokeOpacity={0.75} strokeWidth="1.4" />
+              {monoPoints && <polyline fill="none" stroke="var(--sched-mono)" strokeWidth="2.1" strokeLinejoin="round" points={monoPoints} vectorEffect="non-scaling-stroke" />}
+              {qnxPoints && <polyline fill="none" stroke="var(--sched-qnx)" strokeWidth="2.4" strokeLinejoin="round" points={qnxPoints} vectorEffect="non-scaling-stroke" />}
+              {hoverX !== null && (
+                <line x1={hoverX} x2={hoverX} y1={PAD_TOP} y2={CHART_H - 2} stroke="var(--sched-hover)" strokeDasharray="3 3" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
+              )}
+              <line x1={curX} x2={curX} y1={4} y2={CHART_H - 4} stroke="currentColor" strokeOpacity={0.75} strokeWidth="1.4" vectorEffect="non-scaling-stroke" />
             </svg>
             {timeAxis}
           </div>
@@ -468,6 +569,8 @@ export function SchedulerTimelineView({
             <span><i className="swatch qnx" /> QNX Speed (m/s)</span>
             <span><i className="swatch aeb" /> AEB Brake %</span>
             <span><i className="swatch mono-s" /> Monolithic Speed</span>
+            {hazardIdx >= 0 && <span><i className="swatch hazard-m" /> Cut-In Hazard</span>}
+            {faultIdx >= 0 && <span><i className="swatch fault-m" /> Fault Injected</span>}
           </div>
         </div>
 
@@ -482,29 +585,29 @@ export function SchedulerTimelineView({
           </div>
           <div className="ws-decel-box ws-chart-frame">
             <div className="ws-chart-yaxis mono">
-              <span style={{ top: `${(mapTorqueY(350) / chartH) * 100}%` }}>+350 N·m</span>
-              <span style={{ top: `${(mapTorqueY(0) / chartH) * 100}%` }}>0 N·m</span>
-              <span style={{ top: `${(mapTorqueY(-150) / chartH) * 100}%` }}>−150 N·m</span>
+              <span style={{ top: `${(mapTorqueY(350) / CHART_H) * 100}%` }}>+350 N·m</span>
+              <span style={{ top: `${(mapTorqueY(0) / CHART_H) * 100}%` }}>0 N·m</span>
+              <span style={{ top: `${(mapTorqueY(-150) / CHART_H) * 100}%` }}>−150 N·m</span>
             </div>
             <svg
               className="chart-svg"
-              viewBox={`0 0 ${chartW} ${chartH}`}
+              viewBox={`0 0 ${CHART_W} ${CHART_H}`}
               preserveAspectRatio="none"
               onMouseLeave={() => setHoverIdx(null)}
               onMouseMove={(e) => {
                 if (frames.length <= 1) return;
                 const rect = e.currentTarget.getBoundingClientRect();
                 if (rect.width <= 0) return;
-                const relX = ((e.clientX - rect.left) / rect.width) * chartW;
-                const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
+                const relX = ((e.clientX - rect.left) / rect.width) * CHART_W;
+                const ratio = Math.max(0, Math.min(1, (relX - PAD_L) / PLOT_W));
                 setHoverIdx(Math.round(ratio * (frames.length - 1)));
               }}
               onClick={(e) => {
                 if (frames.length <= 1) return;
                 const rect = e.currentTarget.getBoundingClientRect();
                 if (rect.width <= 0) return;
-                const relX = ((e.clientX - rect.left) / rect.width) * chartW;
-                const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
+                const relX = ((e.clientX - rect.left) / rect.width) * CHART_W;
+                const ratio = Math.max(0, Math.min(1, (relX - PAD_L) / PLOT_W));
                 onSeek(Math.round(ratio * (frames.length - 1)));
               }}
             >
@@ -512,8 +615,8 @@ export function SchedulerTimelineView({
               {[350, 0, -150].map((val) => (
                 <line
                   key={val}
-                  x1={padL}
-                  x2={chartW - padR}
+                  x1={PAD_L}
+                  x2={CHART_W - PAD_R}
                   y1={mapTorqueY(val)}
                   y2={mapTorqueY(val)}
                   className="curve-gridline"
@@ -521,15 +624,30 @@ export function SchedulerTimelineView({
                   vectorEffect="non-scaling-stroke"
                 />
               ))}
+              {brushedIdxRange && (
+                <rect
+                  x={mapX(brushedIdxRange[0])}
+                  y={PAD_TOP}
+                  width={Math.max(4, mapX(brushedIdxRange[1]) - mapX(brushedIdxRange[0]))}
+                  height={PLOT_H}
+                  fill="var(--sched-brush-fill)"
+                  stroke="var(--sched-brush-stroke)"
+                  strokeWidth={1}
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
               {hazardIdx >= 0 && (
-                <line x1={mapX(hazardIdx)} x2={mapX(hazardIdx)} y1={padTop} y2={chartH - padBot} stroke="#f59e0b" strokeDasharray="3 3" strokeWidth="1.2" />
+                <line x1={mapX(hazardIdx)} x2={mapX(hazardIdx)} y1={PAD_TOP} y2={CHART_H - PAD_BOT} stroke="var(--sched-hazard)" strokeDasharray="3 3" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
               )}
               {faultIdx >= 0 && (
-                <line x1={mapX(faultIdx)} x2={mapX(faultIdx)} y1={padTop} y2={chartH - padBot} stroke="#ef4444" strokeDasharray="2 2" strokeWidth="1.2" />
+                <line x1={mapX(faultIdx)} x2={mapX(faultIdx)} y1={PAD_TOP} y2={CHART_H - PAD_BOT} stroke="var(--sched-fault)" strokeDasharray="2 2" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
               )}
-              {monoTorquePts && <polyline fill="none" stroke="#ef4444" strokeWidth="2.1" strokeLinejoin="round" points={monoTorquePts} />}
-              {qnxTorquePts && <polyline fill="none" stroke="#14b8a6" strokeWidth="2.4" strokeLinejoin="round" points={qnxTorquePts} />}
-              <line x1={curX} x2={curX} y1={4} y2={chartH - 4} stroke="currentColor" strokeOpacity={0.75} strokeWidth="1.4" />
+              {monoTorquePts && <polyline fill="none" stroke="var(--sched-mono)" strokeWidth="2.1" strokeLinejoin="round" points={monoTorquePts} vectorEffect="non-scaling-stroke" />}
+              {qnxTorquePts && <polyline fill="none" stroke="var(--sched-qnx)" strokeWidth="2.4" strokeLinejoin="round" points={qnxTorquePts} vectorEffect="non-scaling-stroke" />}
+              {hoverX !== null && (
+                <line x1={hoverX} x2={hoverX} y1={PAD_TOP} y2={CHART_H - 2} stroke="var(--sched-hover)" strokeDasharray="3 3" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
+              )}
+              <line x1={curX} x2={curX} y1={4} y2={CHART_H - 4} stroke="currentColor" strokeOpacity={0.75} strokeWidth="1.4" vectorEffect="non-scaling-stroke" />
             </svg>
             {timeAxis}
           </div>
@@ -539,6 +657,8 @@ export function SchedulerTimelineView({
               <i className="swatch mono-s" />{' '}
               {hasMonoSurge ? 'Monolithic Surge (+350 N·m Rogue)' : 'Monolithic Motor (N·m)'}
             </span>
+            {hazardIdx >= 0 && <span><i className="swatch hazard-m" /> Cut-In Hazard</span>}
+            {faultIdx >= 0 && <span><i className="swatch fault-m" /> Fault Injected</span>}
           </div>
         </div>
       </div>
