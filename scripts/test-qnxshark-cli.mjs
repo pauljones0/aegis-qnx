@@ -56,6 +56,7 @@ async function main() {
   }
   for (const args of [
     ['attach', ':9101'], ['attach', '[bad][host]'], ['attach', ''], ['attach', '127.0.0.1', '--user', ''],
+    ['attach', '127.0.0.1', '--mode', ''], ['attach', '127.0.0.1', '--out', ''],
   ]) {
     assert.equal(spawnSync(nodeBin, [QNXSHARK, ...args], { encoding: 'utf8' }).status, 2, args.join(' '));
   }

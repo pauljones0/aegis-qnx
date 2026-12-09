@@ -261,8 +261,9 @@ async function cmdAttach(positionals, flags) {
   if (!host || host.startsWith('-') || host.length > 253 || /[\s\x00-\x1f\x7f]/.test(host) || (net.isIP(host) === 0 && !/^[A-Za-z0-9.-]+$/.test(host))) {
     throw new CliUsageError('Invalid target host');
   }
-  const mode = flags.mode || 'tcp_guardian';
+  const mode = flags.mode ?? 'tcp_guardian';
   if (!['tcp_guardian', 'qconn', 'ssh', 'ssh_tracelogger'].includes(mode)) throw new CliUsageError(`Invalid mode '${mode}'`);
+  if (flags.out !== undefined && flags.out === '') throw new CliUsageError('Invalid --out value: path must not be empty');
   const user = flags.user ?? 'root';
   if (!/^[A-Za-z0-9._-]+$/.test(user) || user.startsWith('-')) throw new CliUsageError('Invalid --user value');
   const defaultPort = mode === 'qconn' ? 8000 : mode === 'ssh' || mode === 'ssh_tracelogger' ? 22 : 9101;

@@ -917,19 +917,30 @@ static int parse_uint(const char *line, const char *key, uint32_t *out) {
 }
 
 static int parse_string(const char *line, const char *key, char *out, size_t cap) {
+    if (cap == 0) return 0;
+    out[0] = '\0';
     const char *p = find_json_value(line, key);
-    if (p == NULL || *p != '"' || cap == 0) return 0;
+    if (p == NULL || *p != '"') return 0;
     p++;
     size_t i = 0;
     while (*p && *p != '"') {
         if (*p == '\\') {
             p++;
-            if (*p == '\0') return 0;
+            if (*p == '\0') {
+                out[0] = '\0';
+                return 0;
+            }
         }
-        if (i + 1 >= cap) return 0;
+        if (i + 1 >= cap) {
+            out[0] = '\0';
+            return 0;
+        }
         out[i++] = *p++;
     }
-    if (*p != '"') return 0;
+    if (*p != '"') {
+        out[0] = '\0';
+        return 0;
+    }
     out[i] = '\0';
     return 1;
 }
@@ -1067,10 +1078,10 @@ static void handle_inject(const char *line) {
     double torque_nm = 350.0;
     uint32_t aeb_active = 0;
 
-    parse_string(line, "action", action, sizeof(action));
-    parse_string(line, "proc", proc, sizeof(proc));
-    parse_string(line, "target", target, sizeof(target));
-    parse_string(line, "hex", hex_buf, sizeof(hex_buf));
+    if (!parse_string(line, "action", action, sizeof(action))) return;
+    if (find_json_value(line, "proc") != NULL && !parse_string(line, "proc", proc, sizeof(proc))) return;
+    if (find_json_value(line, "target") != NULL && !parse_string(line, "target", target, sizeof(target))) return;
+    if (find_json_value(line, "hex") != NULL && !parse_string(line, "hex", hex_buf, sizeof(hex_buf))) return;
     parse_uint(line, "signal", &sig);
     parse_uint(line, "uid", &uid);
     parse_uint(line, "aeb_active", &aeb_active);
@@ -1672,8 +1683,10 @@ static void serve_stream(int fd) {
                 skipping_overflow = 0;
             } else if (*start) {
                 char cmd_type[32] = {0};
-                (void)parse_string(start, "type", cmd_type, sizeof(cmd_type));
-                if (strcmp(cmd_type, "step") == 0) {
+                if (!parse_string(start, "type", cmd_type, sizeof(cmd_type))) {
+                    const char *err = "{\"error\":\"unknown_command\"}\n";
+                    (void)write_full_retry(fd, err, strlen(err));
+                } else if (strcmp(cmd_type, "step") == 0) {
                     handle_step(start, fd);
                 } else if (strcmp(cmd_type, "chaos") == 0) {
                     handle_chaos(start);

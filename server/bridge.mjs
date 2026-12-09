@@ -109,7 +109,9 @@ function parseArgs(argv) {
     } else if (arg === '--allow-remote-targets') {
       opts.allowRemoteTargets = true;
     } else if (arg === '--host' && i + 1 < argv.length) {
-      opts.host = argv[++i];
+      const value = argv[++i];
+      if (!value.trim() || /[\s\x00-\x1f\x7f]/.test(value)) throw cliUsageError('Invalid --host value: expected a non-empty host without whitespace');
+      opts.host = value;
     } else {
       throw cliUsageError(`Unknown or incomplete argument: ${arg}`);
     }
@@ -434,7 +436,7 @@ function isLoopbackHostname(hostname) {
 
 function isAllowedHost(req, opts, boundPort) {
   const host = req.headers.host;
-  if (typeof host !== 'string' || !host) return false;
+  if (typeof host !== 'string' || !host || /[/\\@\s]/.test(host)) return false;
   let url;
   try {
     url = new URL(`http://${host}`);
@@ -462,7 +464,7 @@ function isAllowedOrigin(req, opts, boundPort) {
   } catch {
     return false;
   }
-  if (url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) return false;
+  if (url.protocol !== 'http:' || url.origin !== origin || url.username || url.password || url.pathname !== '/' || url.search || url.hash) return false;
   if (isLoopbackHostname(opts.host) && ['http://127.0.0.1:5173', 'http://localhost:5173', 'http://[::1]:5173'].includes(url.origin)) return true;
   const originPort = url.port || '80';
   if (originPort !== String(boundPort)) return false;
@@ -798,6 +800,20 @@ export function createBridgeServer(options = {}) {
   const luaDissectorPath = path.join(rootDir, 'tools', 'wireshark', 'qnx_ipc.lua');
   const connector = options.connector ?? new QnxTargetConnector({ rootDir, qnxPort: opts.qnxPort });
 
+  let sharedRpcChain = Promise.resolve();
+  let sessionTransitionChain = Promise.resolve();
+  let activeSession = null;
+  const gateRpc = (operation) => {
+    const pending = sharedRpcChain.then(operation, operation);
+    sharedRpcChain = pending.catch(() => {});
+    return pending;
+  };
+  const gateSessionTransition = (operation) => {
+    const pending = sessionTransitionChain.then(operation, operation);
+    sessionTransitionChain = pending.catch(() => {});
+    return pending;
+  };
+
   const server = http.createServer(async (req, res) => {
     applySecurityHeaders(res);
     try {
@@ -846,9 +862,14 @@ export function createBridgeServer(options = {}) {
 
       if (method === 'POST' && pathname === '/api/target/pull-kev') {
         const body = await readJsonBody(req, opts.bodyTimeoutMs);
-        const seconds = Number(body.seconds ?? 2);
+        const rawSeconds = body.seconds;
+        const seconds = rawSeconds === undefined
+          ? 2
+          : typeof rawSeconds === 'number'
+            ? rawSeconds
+            : typeof rawSeconds === 'string' && /^\d+(?:\.\d+)?$/.test(rawSeconds) ? Number(rawSeconds) : NaN;
         if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 30) throw httpError(400, 'Invalid capture seconds');
-        const parsed = await connector.pullLiveKev(seconds);
+        const parsed = await gateRpc(() => connector.pullLiveKev(seconds));
         sendJson(res, 200, {
           ok: true,
           header: parsed.header,
@@ -1072,20 +1093,6 @@ export function createBridgeServer(options = {}) {
       else done(false, 403, 'Forbidden');
     },
   });
-  let sharedRpcChain = Promise.resolve();
-  let sessionTransitionChain = Promise.resolve();
-  let activeSession = null;
-  const gateRpc = (operation) => {
-    const pending = sharedRpcChain.then(operation, operation);
-    sharedRpcChain = pending.catch(() => {});
-    return pending;
-  };
-  const gateSessionTransition = (operation) => {
-    const pending = sessionTransitionChain.then(operation, operation);
-    sessionTransitionChain = pending.catch(() => {});
-    return pending;
-  };
-
   wss.on('connection', (ws) => {
     let activeRun = null;
     ws.isAlive = true;

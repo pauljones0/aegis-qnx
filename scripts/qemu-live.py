@@ -137,6 +137,8 @@ def main() -> int:
 
     def handle_sig(_signum: int, _frame) -> None:
         nonlocal stop_requested
+        if stop_requested:
+            return
         stop_requested = True
         raise _StopRequested()
 
@@ -193,6 +195,8 @@ def main() -> int:
     except _StopRequested:
         pass
     finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if proc is not None and proc.poll() is None:
             try:
                 os.killpg(proc.pid, signal.SIGTERM)

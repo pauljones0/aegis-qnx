@@ -444,7 +444,7 @@ export function buildPcapngStructLayers(structId, rawBytes, meta) {
     ],
   }];
   let defaultSlice = { offset: 0, length: Math.min(8, rawBytes.length), name: 'payload' };
-  const layout = STRUCT_LAYOUTS[structId];
+  const layout = Object.hasOwn(STRUCT_LAYOUTS, structId) ? STRUCT_LAYOUTS[structId] : undefined;
   if (!layout || rawBytes.length < layout.size) return { defaultSlice, layers };
   const dv = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
   defaultSlice = { ...layout.defaultSlice };

@@ -228,7 +228,12 @@ function testGoldenRoundtrips() {
   const pulse = decodePcapng(encodePcapng([{ abiLabel: ABI_LABELS[6], rawBytes: raws[6] }])).packets[0];
   assert.equal(buildPcapngStructLayers(6, pulse.rawBytes, META).layers[0].fields.find((field) => field.name === 'code').value, '-32');
   assert.equal(pulse.layers.find((layer) => layer.id === 'c11').fields.find((field) => field.name === 'code').value, '-32');
-  console.log(`[PASS] Golden non-zero sentinels: 8/8 structs, ${fieldCount} exact fields, LE bytes, 0x12345678 hex, signed pulse -32, ${truncationCount} safe truncations`);
+  for (const structId of ['constructor', '__proto__', 'toString']) {
+    const hostile = buildPcapngStructLayers(structId, new Uint8Array(256), META);
+    assert.equal(hostile.layers.length, 1, `${structId} must not resolve through Object.prototype`);
+    assert.equal(hostile.layers[0].id, 'pcapng');
+  }
+  console.log(`[PASS] Golden non-zero sentinels: 8/8 structs, ${fieldCount} exact fields, LE bytes, 0x12345678 hex, signed pulse -32, ${truncationCount} safe truncations, own-key struct layouts`);
   return raws;
 }
 

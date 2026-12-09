@@ -564,6 +564,7 @@ export class QnxTargetConnector extends EventEmitter {
     this.user = 'root';
     this.child = null;
     this.bootPromise = null;
+    this.cancelBoot = null;
     this.ready = false;
     this.lastError = null;
     this.targetMeta = null;
@@ -573,6 +574,7 @@ export class QnxTargetConnector extends EventEmitter {
   }
 
   cleanupForMode(nextMode) {
+    this.cancelBoot?.('QEMU boot cancelled');
     this.stopQconnPolling();
     this.guardian.close();
     if (nextMode === 'qemu') {
@@ -622,102 +624,174 @@ export class QnxTargetConnector extends EventEmitter {
     this.mode = 'qemu';
     this.host = '127.0.0.1';
     this.port = this.qnxPort;
-    if (await this.canReachGuardian()) {
-      this.host = '127.0.0.1';
-      this.port = this.qnxPort;
-      return this.status();
-    }
-
+    this.targetMeta = null;
     this.lastError = null;
-    if (this.child) {
-      terminateProcessGroup(this.child);
-      this.child = null;
-    }
     const guardian = this.guardian;
-    this.bootPromise = new Promise((resolve, reject) => {
-      const pyBin = resolvePythonBin();
-      const qemuScript = path.join(this.rootDir, 'scripts', 'qemu-live.py');
-      const child = spawn(pyBin, [qemuScript, '--port', String(this.qnxPort)], {
-        cwd: this.rootDir,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        detached: true,
-      });
-      this.child = child;
-      let stdoutBuf = '';
-      let stderrBuf = '';
-      let settled = false;
-      let markerSeen = false;
+    let child = null;
+    let timer = null;
+    let settled = false;
+    let resolveCurrentBoot;
+    let rejectCurrentBoot;
+    const currentBootPromise = new Promise((resolve, reject) => {
+      resolveCurrentBoot = resolve;
+      rejectCurrentBoot = reject;
+    });
+    this.bootPromise = currentBootPromise;
+    this.cancelBoot = (reason) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (this.bootPromise === currentBootPromise) {
+        this.bootPromise = null;
+        this.cancelBoot = null;
+      }
+      if (this.child === child) this.child = null;
+      if (child) terminateProcessGroup(child);
+      guardian.close();
+      rejectCurrentBoot(new Error(reason));
+    };
 
-      const timer = setTimeout(() => {
-        if (!settled) {
+    try {
+      const reachable = await this.canReachGuardian();
+      if (!settled) {
+        if (reachable) {
           settled = true;
-          this.lastError = 'Timed out booting QNX 8.0 QEMU guest';
-          terminateProcessGroup(child);
-          guardian.close();
-          reject(new Error(this.lastError));
-        }
-      }, 180000);
-
-      child.stdout.on('data', (chunk) => {
-        if (this.child !== child || settled) return;
-        stdoutBuf = appendTail(stdoutBuf, chunk);
-        if (stdoutBuf.includes('AEGIS_QEMU_LIVE') && !markerSeen && !settled) {
-          markerSeen = true;
-          clearTimeout(timer);
-          this.mode = 'qemu';
           this.host = '127.0.0.1';
           this.port = this.qnxPort;
-          guardian.connect(5000).then(() => {
+          resolveCurrentBoot();
+        } else {
+          if (this.child) {
+            terminateProcessGroup(this.child);
+            this.child = null;
+          }
+          const pyBin = resolvePythonBin();
+          const qemuScript = path.join(this.rootDir, 'scripts', 'qemu-live.py');
+          child = spawn(pyBin, [qemuScript, '--port', String(this.qnxPort)], {
+            cwd: this.rootDir,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            detached: true,
+          });
+          this.child = child;
+          let stdoutBuf = '';
+          let stderrBuf = '';
+          let markerSeen = false;
+
+          timer = setTimeout(() => {
             if (settled) return;
             settled = true;
-            this.ready = true;
-            resolve();
-          }, (err) => {
-            if (settled) return;
-            settled = true;
-            this.ready = false;
-            this.lastError = `QNX guardian did not connect after QEMU boot: ${err.message}`;
+            const isCurrent = this.child === child;
+            const message = isCurrent ? 'Timed out booting QNX 8.0 QEMU guest' : 'QEMU boot cancelled';
+            if (isCurrent) {
+              this.ready = false;
+              this.lastError = message;
+            }
             terminateProcessGroup(child);
             guardian.close();
-            reject(new Error(this.lastError));
+            rejectCurrentBoot(new Error(message));
+          }, 180000);
+
+          child.stdout.on('data', (chunk) => {
+            if (this.child !== child || settled) return;
+            stdoutBuf = appendTail(stdoutBuf, chunk);
+            if (stdoutBuf.includes('AEGIS_QEMU_LIVE') && !markerSeen && !settled) {
+              markerSeen = true;
+              clearTimeout(timer);
+              this.mode = 'qemu';
+              this.host = '127.0.0.1';
+              this.port = this.qnxPort;
+              guardian.connect(5000).then(() => {
+                if (settled) return;
+                if (this.child !== child) {
+                  settled = true;
+                  guardian.close();
+                  rejectCurrentBoot(new Error('QEMU boot cancelled'));
+                  return;
+                }
+                settled = true;
+                this.ready = true;
+                resolveCurrentBoot();
+              }, (err) => {
+                if (settled) return;
+                settled = true;
+                const isCurrent = this.child === child;
+                const message = isCurrent
+                  ? `QNX guardian did not connect after QEMU boot: ${err.message}`
+                  : 'QEMU boot cancelled';
+                if (isCurrent) {
+                  this.ready = false;
+                  this.lastError = message;
+                }
+                terminateProcessGroup(child);
+                guardian.close();
+                rejectCurrentBoot(new Error(message));
+              });
+            }
+          });
+
+          child.stderr.on('data', (chunk) => {
+            stderrBuf = appendTail(stderrBuf, chunk);
+          });
+
+          child.on('error', (err) => {
+            clearTimeout(timer);
+            const isCurrent = this.child === child;
+            const message = isCurrent ? err.message : 'QEMU boot cancelled';
+            if (isCurrent) {
+              this.ready = false;
+              this.child = null;
+              if (!settled || this.lastError === null) this.lastError = message;
+              if (this.guardian === guardian) guardian.close();
+            }
+            if (!settled) {
+              settled = true;
+              rejectCurrentBoot(new Error(message));
+            }
+          });
+
+          child.on('exit', (code, sig) => {
+            clearTimeout(timer);
+            const isCurrent = this.child === child;
+            const message = isCurrent
+              ? stderrBuf.trim() || `qemu-live.py exited (code=${code}, sig=${sig})`
+              : 'QEMU boot cancelled';
+            if (isCurrent) {
+              this.ready = false;
+              this.child = null;
+              if (!settled || this.lastError === null) this.lastError = message;
+              if (this.guardian === guardian) guardian.close();
+            }
+            if (!settled) {
+              settled = true;
+              rejectCurrentBoot(new Error(message));
+            }
           });
         }
-      });
-
-      child.stderr.on('data', (chunk) => {
-        stderrBuf = appendTail(stderrBuf, chunk);
-      });
-
-      child.on('error', (err) => {
+      }
+    } catch (err) {
+      if (!settled) {
+        settled = true;
         clearTimeout(timer);
-        if (this.child !== child) return;
-        this.ready = false;
-        this.child = null;
-        if (this.guardian === guardian) guardian.close();
-        if (!settled) {
-          settled = true;
-          this.lastError = err.message;
-          reject(err);
+        const isCurrent = this.child === child;
+        const message = err instanceof Error ? err.message : String(err);
+        if (isCurrent) {
+          this.ready = false;
+          this.child = null;
+          this.lastError = message;
         }
-      });
+        if (child) terminateProcessGroup(child);
+        guardian.close();
+        rejectCurrentBoot(err instanceof Error ? err : new Error(message));
+      }
+    }
 
-      child.on('exit', (code, sig) => {
-        clearTimeout(timer);
-        if (this.child !== child) return;
-        this.ready = false;
-        this.child = null;
-        if (this.guardian === guardian) guardian.close();
-        if (!settled) {
-          settled = true;
-          this.lastError = stderrBuf.trim() || `qemu-live.py exited (code=${code}, sig=${sig})`;
-          reject(new Error(this.lastError));
-        }
-      });
-    }).finally(() => {
-      this.bootPromise = null;
-    });
-
-    await this.bootPromise;
+    try {
+      await currentBootPromise;
+    } finally {
+      if (this.bootPromise === currentBootPromise) {
+        this.bootPromise = null;
+        this.cancelBoot = null;
+      }
+    }
     return this.status();
   }
 
@@ -734,13 +808,13 @@ export class QnxTargetConnector extends EventEmitter {
     const userValue = cfg?.user ?? 'root';
     if (typeof userValue !== 'string') throw new Error('SSH username must be a string');
     const user = userValue.trim();
-    this.lastError = null;
-    this.targetMeta = null;
 
     if (mode === 'offline') {
       this.explicitOffline = true;
       this.cleanupForMode('offline');
       this.mode = 'offline';
+      this.lastError = null;
+      this.targetMeta = null;
       return this.status();
     }
 
@@ -748,27 +822,45 @@ export class QnxTargetConnector extends EventEmitter {
       return await this.ensureQemuBooted();
     }
 
-    this.explicitOffline = false;
-    this.cleanupForMode(mode);
     if (mode === 'tcp_guardian') {
       const port = validPort(cfg?.port ?? 9100);
-      this.guardian = new QnxGuardianClient(host, port);
-      await this.guardian.connect(5000);
+      const nextGuardian = new QnxGuardianClient(host, port);
+      try {
+        await nextGuardian.connect(5000);
+      } catch (err) {
+        nextGuardian.close();
+        this.lastError = err instanceof Error ? err.message : String(err);
+        throw err;
+      }
+      this.cleanupForMode('tcp_guardian');
+      this.explicitOffline = false;
       this.mode = 'tcp_guardian';
+      this.guardian = nextGuardian;
       this.host = host;
       this.port = port;
       this.ready = true;
+      this.lastError = null;
+      this.targetMeta = null;
       return this.status();
     }
 
     if (mode === 'qconn') {
       const port = validPort(cfg?.port ?? 8000);
       const qc = new QconnClient(host, port);
-      const info = await qc.inspectTarget(6000);
+      let info;
+      try {
+        info = await qc.inspectTarget(6000);
+      } catch (err) {
+        this.lastError = err instanceof Error ? err.message : String(err);
+        throw err;
+      }
+      this.cleanupForMode('qconn');
+      this.explicitOffline = false;
       this.mode = 'qconn';
       this.host = host;
       this.port = port;
       this.ready = false;
+      this.lastError = null;
       this.targetMeta = {
         protocol: 'qconn',
         banner: info.banner,
@@ -796,13 +888,22 @@ export class QnxTargetConnector extends EventEmitter {
         targetSpec,
         'uname -a && pidin -f antWp | head -n 30 && slog2info | tail -n 20',
       ], { stdio: ['ignore', 'pipe', 'pipe'] });
-      const probeResult = await collectProcessOutput(probeProc, 15000);
+      let probeResult;
+      try {
+        probeResult = await collectProcessOutput(probeProc, 15000);
+      } catch (err) {
+        this.lastError = err instanceof Error ? err.message : String(err);
+        throw err;
+      }
       const probeOut = probeResult.stdout.toString('utf8');
 
+      this.cleanupForMode('ssh_tracelogger');
+      this.explicitOffline = false;
       this.mode = 'ssh_tracelogger';
       this.host = host;
       this.port = port;
       this.user = user;
+      this.lastError = null;
       this.targetMeta = {
         protocol: 'ssh+tracelogger',
         target: targetSpec,
@@ -818,7 +919,9 @@ export class QnxTargetConnector extends EventEmitter {
    * Capture a bounded live `.kev` burst from an attached SSH target or active Guardian QEMU session.
    */
   async pullLiveKev(seconds = 2) {
-    const durSec = Number(seconds);
+    const durSec = typeof seconds === 'number'
+      ? seconds
+      : typeof seconds === 'string' && /^\d+(?:\.\d+)?$/.test(seconds) ? Number(seconds) : NaN;
     if (!Number.isFinite(durSec) || durSec <= 0 || durSec > 30) {
       throw new Error('Capture seconds must be a finite number in (0, 30]');
     }
@@ -957,9 +1060,13 @@ export class QnxTargetConnector extends EventEmitter {
   }
 
   shutdown() {
+    this.cancelBoot?.('QEMU boot cancelled');
     this.stopQconnPolling();
     this.guardian.close();
-    if (this.child) terminateProcessGroup(this.child);
+    if (this.child) {
+      terminateProcessGroup(this.child);
+      this.child = null;
+    }
     this.ready = false;
   }
 }
