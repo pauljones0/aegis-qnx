@@ -2,7 +2,7 @@
 /**
  * Broadcast QA for assets/aegis-qnx-demo.mp4.
  *
- *   node scripts/qa-demo-video.mjs [out-dir]     (default .run/s4-qa)
+ *   node scripts/qa-demo-video.mjs [out-dir]     (default .run/media-qa)
  *
  * Writes a 4-second tiled storyboard, prints ffprobe stream facts, integrated loudness, volumedetect,
  * and runs FFmpeg’s freeze detector on the master and a 720p delivery encode.
@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MP4 = path.join(ROOT, 'assets', 'aegis-qnx-demo.mp4');
-const OUT = path.resolve(process.argv[2] || path.join(ROOT, '.run', 's4-qa'));
+const OUT = path.resolve(process.argv[2] || path.join(ROOT, '.run', 'media-qa'));
 const FFMPEG = '/usr/bin/ffmpeg';
 const FFPROBE = '/usr/bin/ffprobe';
 fs.mkdirSync(OUT, { recursive: true });

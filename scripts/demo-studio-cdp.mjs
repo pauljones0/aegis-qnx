@@ -202,6 +202,8 @@ export async function launchChromium(profileDir, { width = 1920, height = 1080 }
         console.log(`[studio] Chromium WebGL backend (${backend.name}): ${renderer}`);
         await cdp.call('Page.enable');
         await cdp.call('Runtime.enable');
+        await cdp.call('Emulation.setFocusEmulationEnabled', { enabled: true });
+        await cdp.call('Page.bringToFront');
         await cdp.call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
         return { chrome, cdp, backend: backend.name, renderer };
       }

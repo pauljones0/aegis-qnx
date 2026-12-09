@@ -58,11 +58,15 @@ secpol -Q
 policy id:e98c034c (immutable)
 ```
 
+That ID belongs to the checked-in capture set and its guest log. Rebuilding the current hardened `qnx/aegis.secpol` yields **`policy id:a550b69f (immutable)`**. `secpolcompile` hashes policy contents per build, so the capture ID and current rebuild ID are intentionally distinct.
+
 In the calibrated browser **Policy Sandbox**, turn off **Omit aegis/motor_write from aegis_ivi_t**. The allow-list gains the permission, the privilege verdict flips, and the isolated lane is predicted to hit at **35 mph** after **47 ticks**. The browser predicts **73 mph** after **31 ticks** for the monolithic reference. With the protection restored, the Chaos Storm Policy Sandbox predicts **13.97 m** of clearance (13.966 m before rounding) after **57 ticks**. The secure Rogue Motor Policy Sandbox predicts **13.86 m**. The verified QNX Rogue Motor capture records **12.65 m** with its immutable compiled policy. [Policy Sandbox](https://pauljones0.github.io/aegis-qnx/?scenario=chaos_storm&tick=32&paused=1&trace=1&traceView=policy&traceLayout=split)
+
+![Weakened Policy Sandbox showing the QNX collision, Hijacked +350 status, allow-list diff, and 35 mph versus 73 mph predictions](./assets/gallery/06-policy-sandbox-weakened.png)
 
 ## Two calls tell the story at tick 22
 
-LiDAR stores **180 rays in 1,480 bytes** of anonymous shared memory. The browser renders the rays across five rings for **900 vertices**. Planner receives a read-only handle minted for its PID. The call in the resource manager makes both the recipient and access mode explicit. [LiDAR resource manager](./qnx/aegis_lidar.c)
+LiDAR stores **180 rays in 1,488 bytes** of anonymous shared memory in the current C11 ABI (`_Static_assert(sizeof(aegis_pointcloud_t) == 1488)` at `qnx/aegis_proto.h:201`). The browser renders the rays across five rings for **900 vertices**. Planner receives a read-only handle minted for its PID. The call in the resource manager makes both the recipient and access mode explicit. [LiDAR resource manager](./qnx/aegis_lidar.c)
 
 ```c
 shm_handle_t handle = 0;
@@ -79,7 +83,7 @@ The same moment also tests recovery. Brake and Motor use 35 ms monotonic pulse w
 
 ## A priority increase is a different event
 
-The free QNX Everywhere SDP 8.0 installation omitted `sys/sched_aps.h` and the commercial Adaptive Partitioning tooling. Native `SCHED_SPORADIC` covered the case we wanted to test. Infotainment runs at priority 10 with an 8 ms execution budget and a 50 ms replenishment interval. It drops to priority 2 when it consumes the budget. Fixed-priority safety channels retain their configured 18, 17, 16, and 14 priorities. [Scheduler implementation](./qnx/aegis_infotainment.c) · [SDK probe](./SPIKE_LOG.md)
+The free QNX Everywhere SDP 8.0 installation omitted `sys/sched_aps.h` and the commercial Adaptive Partitioning tooling. Native `SCHED_SPORADIC` covered the case I wanted to test. Infotainment runs at priority 10 with an 8 ms execution budget and a 50 ms replenishment interval. It drops to priority 2 when it consumes the budget. Safety resource managers use `_NTO_CHF_FIXED_PRIORITY` channels (Brake 18, Motor 17, LiDAR 16), and Planner runs with fixed-priority scheduling at priority 14. [Scheduler implementation](./qnx/aegis_infotainment.c) · [SDK probe](./SPIKE_LOG.md)
 
 ```c
 struct sched_param sp;
@@ -109,6 +113,8 @@ For a guest build, start with **Target & Proof**. It gives the immutable policy 
 ![Target & Proof with immutable policy, process identities, and the capture digest ledger](./assets/gallery/05-codelab-wireshark-cli.png)
 
 The next experiment I want to make easier is a review of two traces from someone else's QNX application. Start with a stable capture, run one controlled fault, and link the first observable change in the review. The six-step codelab gets you from the secure guest build to that first checkable packet. [Build the guest and trace your first fault](https://pauljones0.github.io/aegis-qnx/codelab/)
+
+![Step 2 of the six-step QNX 8.0 codelab, showing the dual-architecture build command](./assets/gallery/07-codelab-six-steps.png)
 
 ---
 

@@ -18,13 +18,15 @@ AegisQNX replays the same fault on two software designs running in the same QNX 
 What you will see
 
 - Same bug, two cars: a verified QNX 8.0 capture, side by side in 3D.
-- The rulebook: every part gets a key list. Hand the touchscreen the motor key in the browser Policy Sandbox and the simulated replay shows 35 mph and 73 mph impacts. Take the key back and the motor refuses the order.
+- The rulebook: every part gets a key list. Hand the touchscreen the motor key in the browser Policy Sandbox and the weakened 3D replay shows COLLIDED (POLICY WEAKENED), Hijacked +350, and 35 mph versus 73 mph predicted impacts. Take the key back and the motor refuses the order.
 - A really bad day: two crashes, two forged commands, a hijacked sensor and a runaway app at once. Watchdogs clamp the brakes and cut the motor while a supervisor restarts what crashed; the runaway app's time budget drops it to the back of the line.
 - The receipts: the built-in AegisQNX Kernel & IPC Packet Inspector logs 118,415 kernel events from one run, highlights the refused brake command byte by byte, and AI Forensics links every claim to the packet that proves it.
 - Any trace: load a trace from a different system and the workbench maps its processes on its own.
-- Rebuild it: 14 verified capture files and a free six-step codelab.
+- Rebuild it: real QNX 8.0.0 target execution in Target & Proof, 14/14 verified capture files, and a free six-step codelab.
 
 QNX Non-Commercial License §4.6(i). The comparison is limited to vehicle scenario outcomes for two C11 application architectures running in the same QNX 8.0.0 guest. The 35 mph / 73 mph figures are calibrated browser predictions; the crash and the 12.76 m stop replay verified QNX captures.
+
+Capture provenance: the checked-in captures and SPIKE_LOG.md record policy id:e98c034c (immutable). Rebuilding the current hardened qnx/aegis.secpol yields policy id:a550b69f (immutable). secpolcompile hashes policy contents per build, so these IDs refer to different policy builds.
 
 Chapters
 

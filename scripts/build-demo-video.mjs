@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * AegisQNX Season 4 broadcast launch film.
+ * AegisQNX broadcast launch film.
  *
  * Voice first: every beat in assets/demo-beats.json is synthesized (edge-tts) or loaded from
  * AEGIS_VOICE_DIR, probed with ffprobe, and laid end to end on the 30 fps grid. Everything else is
@@ -67,7 +67,20 @@ const SCENES = {
     url: app({ ...chaos, tick: '32', traceView: 'policy', traceLayout: 'split' }),
     ready: `${stageReady} && document.querySelectorAll('[data-rule-id]').length >= 5`,
     camStart: { target: '.policy-rule-list', fit: 0.86, maxS: 1.75 },
-    watch: [{ id: 'sim-impact', expr: `${phase('COLLIDED')} && document.querySelector('.telemetry-rail.right .rm-gap')?.textContent === '0.0m'`, kind: 'thud', gainDb: -3 }],
+    watch: [
+      {
+        id: 'policy-weakened-impact',
+        expr: `(document.querySelector('.telemetry-rail.right .rail-badge')?.textContent || '').trim() === 'COLLIDED (POLICY WEAKENED)' && (document.querySelector('.telemetry-rail.right .rm-motor')?.textContent || '').includes('+350 N·m') && (document.querySelector('.telemetry-rail.right .rm-gap')?.textContent || '').trim() === '0.0m' && [...document.querySelectorAll('.xray-sandbox-card')].some((el) => el.textContent.includes('Hijacked +350'))`,
+        kind: 'thud',
+        gainDb: -3,
+      },
+      {
+        id: 'policy-impact-speeds',
+        expr: `(document.querySelector('.telemetry-rail.right .rail-badge')?.textContent || '').trim() === 'COLLIDED (POLICY WEAKENED)' && (document.querySelector('.policy-compare-table')?.textContent || '').includes('73 mph impact') && (document.querySelector('.policy-compare-table')?.textContent || '').includes('35 mph impact')`,
+        kind: 'blip',
+        gainDb: -8,
+      },
+    ],
   },
   xray: {
     url: app({ ...chaos, tick: '19', xray: '1', trace: '0' }),
@@ -77,27 +90,55 @@ const SCENES = {
   },
   sched: {
     url: app({ ...chaos, tick: '7', traceView: 'sched', traceSource: 'fused', traceLayout: 'split' }),
-    ready: `${stageReady} && ${tickReady(7)} && Boolean(document.querySelector('.sched-matrix'))`,
+    ready: `${stageReady} && ${tickReady(7)} && Boolean(document.querySelector('.sched-matrix')) && !document.querySelector('.ws-loading-bar') && document.querySelector('.trace-wb-body')?.getAttribute('aria-busy') !== 'true' && (document.querySelector('.ws-head-badge')?.textContent || '').includes('50,661')`,
     camStart: { S: 1.0 },
   },
   packets: {
     url: app({ ...chaos, tick: '22', traceSource: 'fused', traceLayout: 'full' }),
-    ready: `${tickReady(22)} && document.querySelectorAll('tr.ws-pkt-row').length > 5 && (document.querySelector('.ws-head-badge')?.textContent || '').includes('50,661')`,
+    ready: `${tickReady(22)} && document.querySelectorAll('tr.ws-pkt-row').length > 5 && !document.querySelector('.ws-loading-bar') && document.querySelector('.trace-wb-body')?.getAttribute('aria-busy') !== 'true' && (document.querySelector('.ws-head-badge')?.textContent || '').includes('50,661')`,
     camStart: { target: '.ws-head-tick', fit: 0.6, maxS: 1.75 },
   },
   forensics: {
     url: app({ ...chaos, tick: '75', traceSource: 'fused', traceLayout: 'full', traceView: 'copilot' }),
-    ready: `${tickReady(75)} && document.querySelectorAll('.copilot-chain-item').length >= 1 && Boolean(document.querySelector('.discovery-generic-btn'))`,
+    ready: `${tickReady(75)} && document.querySelectorAll('.copilot-chain-item').length >= 1 && Boolean(document.querySelector('.discovery-generic-btn')) && !document.querySelector('.ws-loading-bar') && document.querySelector('.trace-wb-body')?.getAttribute('aria-busy') !== 'true' && (document.querySelector('.ws-head-badge')?.textContent || '').includes('50,661')`,
     camStart: { target: '.copilot-prompt-row', fit: 0.82, maxS: 1.6, dy: 40, drift: 0.014 },
     watch: [{ id: 'imported', expr: `(document.querySelector('.discovery-card .verified-badge')?.textContent || '') === 'IMPORTED TRACE'`, kind: 'chime', gainDb: -6 }],
+  },
+  proof: {
+    url: app({ ...chaos, tick: '22', traceLayout: 'full', traceView: 'proof' }),
+    ready: `${tickReady(22)} && document.querySelectorAll('.digest-row').length === 14 && document.querySelectorAll('.digest-row .verified-badge:not(.fail)').length === 14 && [...document.querySelectorAll('.card-kicker')].some((el) => el.textContent.includes('Real Guest Process Table (pidin -f antWp & secpol types)')) && [...document.querySelectorAll('.verified-badge')].some((el) => el.textContent.trim() === 'SECPOL IMMUTABLE') && Boolean(document.querySelector('.ability-lock-table'))`,
+    prepare: `(() => {
+      const s = document.createElement('style');
+      s.id = 'studio-proof-compact';
+      s.textContent = \`
+        .ws-proof-grid { padding: 8px 14px !important; gap: 8px !important; }
+        .ws-proof-col { gap: 8px !important; }
+        .ws-proof-col > .evidence-card { padding: 8px 11px !important; }
+        .ws-proof-grid .card-kicker { margin-bottom: 5px !important; }
+        .ws-proof-grid .target-mode-row,
+        .ws-proof-grid .target-form-row,
+        .ws-proof-grid .target-export-row { margin-top: 5px !important; gap: 5px !important; }
+        .ws-proof-grid .kev-dropzone { padding: 6px 10px !important; margin-top: 6px !important; }
+        .ws-proof-grid .compliance-text { font-size: 11px !important; line-height: 1.32 !important; margin: 0 !important; }
+        .ws-proof-grid .digest-row { padding: 3px 0 !important; font-size: 10.5px !important; line-height: 1.24 !important; }
+        .ws-proof-grid .verified-badge { padding: 1px 7px !important; font-size: 9.5px !important; }
+      \`;
+      document.head.appendChild(s);
+      const grid = document.querySelector('.ws-proof-grid');
+      if (grid) grid.scrollTop = 0;
+    })()`,
+    kickerHold: 4.2,
+    camStart: { S: 0.95, drift: 0.008 },
   },
   codelab: {
     url: '/codelab/index.html',
     subject: 'body',
-    ready: `document.readyState === 'complete' && document.querySelectorAll('.nav-step').length === 6`,
+    ready: `document.readyState === 'complete' && document.querySelectorAll('.nav-step').length === 6 && (document.querySelector('#step-2')?.textContent || '').includes('./scripts/build-qnx.sh --check-aarch64')`,
     prepare: `(() => {
-      document.documentElement.style.overflow = 'hidden';
-      Object.assign(document.body.style, { position: 'fixed', inset: '0', overflow: 'hidden', height: '100vh' });
+      document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+      Object.assign(document.body.style, { position: 'fixed', inset: '0', height: '100vh' });
+      document.body.style.setProperty('overflow-x', 'clip', 'important');
+      document.body.style.setProperty('overflow-y', 'auto', 'important');
       document.body.scrollTop = 0;
     })()`,
     camStart: { S: 0.92 },
@@ -119,8 +160,8 @@ const SCENES = {
 const playBtn = 'button[aria-label="Play simulation"]';
 const SHOTS = {
   hook(b) {
-    const playT = b.sec(1.0);
-    b.cursorIn(b.sec(0.15), playBtn, { dur: 0.8, fromX: 0.36 });
+    const playT = b.sec(1.05);
+    b.cursorIn(b.sec(0.28), playBtn, { dur: 0.7, from: 'right', fromY: 0.06 });
     b.click(playT, playBtn);
     b.cam(b.sec(0.2), { S: 0.95, drift: 0.01 });
     b.cursorOut(b.sec(1.55), { dir: 'bottom', dur: 0.6 });
@@ -130,16 +171,16 @@ const SHOTS = {
     b.badge(impact + 0.08, { id: 'crash', value: 'CRASHED', label: 'one shared program', tone: 'crit' });
     b.badge(stop + 0.45, { id: 'stop', value: '12.76 m', label: 'to spare · safe stop', tone: 'ok' });
     b.lower(Math.min(stop + 0.9, b.end(0.4)), { html: 'Same bug. <em>Two outcomes.</em>', until: b.end(0.05) });
-    return { playT, thumbAt: Math.min(stop + 0.35, b.end(0.4)) };
+    return { playT, thumbAt: Math.min(stop + 0.55, b.end(0.35)) };
   },
   'left-pane'(b) {
     b.unbadge(b.sec(0.1), 'crash');
     b.unbadge(b.sec(0.1), 'stop');
     b.cam(b.sec(0.05), { S: 1.32, fx: 470, fy: 640, whoosh: true, omega: 4.2 });
-    b.cursorIn(b.at(0.42), '.telemetry-rail.left .rail-badge', { dur: 0.8, fromX: 0.3 });
+    b.cursorIn(b.at(0.42), { sel: '.telemetry-rail.left .rail-badge', ax: 1.02, ay: 0.92 }, { dur: 0.8, fromX: 0.3 });
     b.cam(b.at(0.45), { S: 1.42, fx: 470, fy: 820, omega: 3.6 });
     b.badge(b.at(0.72), { id: 'killed', value: '1 bug', label: 'took down the whole car', tone: 'crit' });
-    b.cursorOut(b.end(0.5), { dir: 'bottom', dur: 0.5 });
+    b.cursorOut(b.end(0.75), { dir: 'bottom', dur: 0.5 });
   },
   rooms(b) {
     b.unbadge(b.sec(0.05), 'killed');
@@ -165,11 +206,10 @@ const SHOTS = {
   diff(b) {
     const rule = '[data-rule-id="deny_ivi_motor_write"]';
     b.click(b.sec(0.12), rule);
+    b.cam(b.sec(0.12), { S: 1.0, drift: 0, whoosh: true, omega: 8.2, zeta: 0.98 });
     b.unbadge(b.sec(0.15), 'nokey');
-    b.cam(b.sec(0.35), { target: '.policy-diff-card', fit: 0.88, maxS: 1.6, whoosh: true, omega: 4.4 });
+    b.move(b.sec(0.24), '.policy-run-btn', { dur: 0.65 });
     b.badge(b.at(0.3), { id: 'diff', value: '+1 line', label: 'the touchscreen now holds the motor key', tone: 'warn' });
-    b.cam(b.at(0.36), { target: '.policy-run-btn', S: 1.42, omega: 6 });
-    b.move(b.at(0.37), '.policy-run-btn', { dur: 0.58 });
     b.click(b.at(0.58), '.policy-run-btn');
     b.unbadge(b.at(0.58), 'diff');
     const road = b.at(0.58) + 0.32;
@@ -178,10 +218,12 @@ const SHOTS = {
     b.js(road, `document.querySelector('.split-stage').classList.add('studio-road')`);
   },
   outcome(b) {
-    // Leave both lanes in frame through the isolated car's impact, then read the table.
+    // Hold the hardened collision snap, QNX shockwave/shake and compromised X-Ray before reading the table.
+    b.badge(b.at(0.30), { id: 'hijacked', value: 'Hijacked +350', label: 'N·m · motor key accepted', tone: 'crit' });
+    b.unbadge(b.at(0.58), 'hijacked');
     b.js(b.at(0.54), `document.querySelector('.split-stage').classList.remove('studio-road')`);
-    b.cam(b.at(0.56), { target: '.policy-compare-card', fit: 0.9, maxS: 1.55, whoosh: true, omega: 4.0 });
-    b.badge(b.at(0.50), { id: 'qnx35', value: '35 mph', label: 'protected car, key handed over', tone: 'warn' });
+    b.cam(b.at(0.56), { target: '.policy-compare-card', fit: 0.9, maxS: 1.38, whoosh: true, omega: 4.0 });
+    b.badge(b.at(0.50), { id: 'qnx35', value: '35 mph', label: 'QNX lane · policy weakened', tone: 'warn' });
     b.badge(b.at(0.76), { id: 'mono73', value: '73 mph', label: 'single-program car', tone: 'crit' });
   },
   restore(b) {
@@ -190,10 +232,10 @@ const SHOTS = {
     b.click(b.at(0.14), restore);
     b.unbadge(b.at(0.16), 'qnx35');
     b.unbadge(b.at(0.16), 'mono73');
-    b.cam(b.at(0.3), { target: { sel: '.policy-compare-table tr', text: 'Motor' }, fit: 0.9, maxS: 1.7, omega: 4.2 });
+    b.cam(b.at(0.3), { target: { sel: '.policy-compare-table tr', text: 'Motor' }, fit: 0.9, maxS: 1.45, omega: 4.2 });
     b.badge(b.at(0.62), { id: 'denied', value: 'DENIED', label: 'the motor refuses the order', tone: 'ok', blip: false });
     b.sfx('chime', b.at(0.64), -8);
-    b.cursorOut(b.end(0.75), { dir: 'right', dur: 0.5 });
+    b.cursorOut(b.at(0.14) + 0.45, { dir: 'right', dur: 0.45 });
   },
   storm(b) {
     b.cursorIn(b.sec(0.1), playBtn, { dur: 0.75, fromX: 0.3 });
@@ -247,7 +289,7 @@ const SHOTS = {
     b.unbadge(b.at(0.56), 'refused');
     b.move(b.at(0.52), field, { dur: 0.6 });
     b.click(b.at(0.7), field);
-    b.cam(b.at(0.72), { target: '.ws-hex-pane', fit: 0.72, maxS: 1.85, ax: 0.42, whoosh: true, omega: 4.4 });
+    b.cam(b.at(0.72), { target: '.ws-bottom-split', fit: 0.96, minS: 1.0, maxS: 1.28, drift: 0.004, whoosh: true, omega: 4.4 });
     b.cursorOut(b.end(0.5), { dir: 'bottom', dur: 0.45 });
   },
   explain(b) {
@@ -261,38 +303,42 @@ const SHOTS = {
     b.cam(b.at(0.24) + 0.12, { target: '.copilot-timeline-card .card-head-row', S: 1.52, drift: 0.014, omega: 3.5 });
     b.cam(b.at(0.56), { target: { sel: '.copilot-chain-item', index: 1 }, fit: 0.9, maxS: 1.65, whoosh: true, omega: 4.0 });
     b.move(b.at(0.6), cite, { dur: 0.55 });
-    b.click(b.at(0.86), cite);
-    b.cam(b.at(0.9), { S: 1.12, fx: 960, fy: 520, omega: 4.0 });
+    b.click(b.at(0.83), cite, { rippleDur: 0.18 });
+    b.cursorOut(b.at(0.83) + 0.10, { dir: 'top', dur: 0.20 });
+    b.badge(b.at(0.84), { id: 'proof', value: '#14553', label: 'the packet behind the claim', tone: 'info' });
+    b.cam(b.at(0.87), { S: 1.0, fx: 960, fy: 520, drift: 0, omega: 5.8 });
+    b.unbadge(b.end(0.05), 'proof');
   },
   generic(b) {
     const tab = { sel: '.wb-tab', text: 'AI Forensics' };
-    b.badge(b.sec(0.05), { id: 'proof', value: '#14553', label: 'the packet behind the claim', tone: 'info' });
-    b.move(b.at(0.06), tab, { dur: 0.5 });
-    b.unbadge(b.at(0.2), 'proof');
-    b.click(b.at(0.2), tab);
-    b.cam(b.at(0.24), { target: '.discovery-card', fit: 0.86, maxS: 1.6, whoosh: true, omega: 4.2 });
+    b.cursorIn(b.sec(0.02), tab, { from: 'top', dur: 0.16 });
+    b.click(b.sec(0.20), tab, { rippleDur: 0.18 });
+    b.cam(b.sec(0.26), { target: '.discovery-card', fit: 0.86, maxS: 1.5, drift: 0.008, whoosh: true, omega: 4.2 });
     b.move(b.at(0.3), '.discovery-generic-btn', { dur: 0.55 });
     b.click(b.at(0.46), '.discovery-generic-btn');
     b.badge(b.at(0.8), { id: 'mapped', value: 'NEW SYSTEM', label: 'processes mapped on their own', tone: 'ok', blip: false });
-    b.cursorOut(b.end(0.5), { dir: 'right', dur: 0.45 });
+    b.cursorOut(b.at(0.46) + 0.45, { dir: 'right', dur: 0.45 });
+  },
+  proof(b) {
+    b.cam(b.sec(0.05), { S: 0.95, drift: 0.008 });
+    b.badge(b.sec(0.3), { id: 'target', value: 'QNX 8.0.0', label: 'immutable secpol · 14 SHA-256', tone: 'ok' });
+    b.cam(b.sec(1.65), { target: '.ws-proof-grid', fit: 0.98, minS: 0.98, maxS: 1.02, drift: 0.008, whoosh: true, omega: 4.0 });
   },
   codelab(b) {
     const nav = 'a.nav-step[href="#step-2"]';
-    b.cam(b.sec(0.05), { S: 0.96, drift: 0.01 });
-    b.cursorIn(b.sec(0.2), nav, { dur: 0.8, fromX: 0.2 });
-    b.badge(b.at(0.2), { id: 'six', value: '6 steps', label: 'free codelab', tone: 'ok' });
-    b.click(b.at(0.46), nav, {
+    b.cam(b.sec(0.05), { S: 0.94, drift: 0.006 });
+    b.cursorIn(b.sec(0.12), nav, { dur: 0.65, fromX: 0.2 });
+    b.badge(b.sec(0.18), { id: 'six', value: '6 steps', label: 'free codelab', tone: 'ok' });
+    b.click(b.sec(0.85), nav, {
       action: 'none',
-      js: `document.querySelectorAll('.nav-step').forEach((a) => a.classList.toggle('active', a.hash === '#step-2'))`,
+      js: `document.querySelectorAll('.nav-step').forEach((a) => { const on = a.hash === '#step-2'; a.classList.toggle('active', on); if (on) a.setAttribute('aria-current', 'step'); else a.removeAttribute('aria-current'); })`,
     });
-    b.unbadge(b.at(0.5), 'six');
-    b.scroll(b.at(0.48), { scroller: 'body', to: '#step-2', offset: 84, dur: 1.0 });
-    b.cam(b.at(0.58), { S: 1.45, fx: 1000, fy: 420, whoosh: true, omega: 3.6 });
-    b.cursorOut(b.at(0.62), { dir: 'bottom', dur: 0.5 });
+    b.scroll(b.sec(0.92), { scroller: 'body', to: '#step-2', offset: 84, dur: 0.85 });
+    b.cam(b.sec(1.9), { S: 1.08, fx: 960, fy: 500, drift: 0.006, whoosh: true, omega: 4.0 });
+    b.cursorOut(b.sec(1.55), { dir: 'bottom', dur: 0.45 });
   },
   endcard(b) {
     b.js(b.sec(0), `window.__endcardDuration = ${b.end(0) - b.sec(0)}`);
-    b.cursorIn(b.end(2.3), '#cta', { dur: 0.9, fromX: 0.62 });
   },
 };
 
@@ -309,8 +355,39 @@ const mmss = (sec) => `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String
 const r3 = (x) => Math.round(x * 1000) / 1000;
 
 function groupScenes(timeline) {
+  const filmBeats = timeline.flatMap((beat) => {
+    if (beat.id !== 15 || beat.scene !== 'codelab') return [beat];
+    const proofFrames = Math.round(4.50 * FPS);
+    const splitFrame = beat.startFrame + proofFrames;
+    if (splitFrame >= beat.endFrame) {
+      throw new Error(`Beat 15 is too short for its ${proofFrames}-frame Target & Proof segment`);
+    }
+    const splitSec = splitFrame / FPS;
+    return [
+      {
+        ...beat,
+        scene: 'proof',
+        shot: 'proof',
+        kicker: 'VERIFIED QNX 8 TARGET',
+        endFrame: splitFrame,
+        endSec: splitSec,
+        frames: proofFrames,
+        durSec: proofFrames / FPS,
+      },
+      {
+        ...beat,
+        scene: 'codelab',
+        shot: 'codelab',
+        kicker: 'SIX-STEP CODELAB',
+        startFrame: splitFrame,
+        startSec: splitSec,
+        frames: beat.endFrame - splitFrame,
+        durSec: (beat.endFrame - splitFrame) / FPS,
+      },
+    ];
+  });
   const scenes = [];
-  for (const beat of timeline) {
+  for (const beat of filmBeats) {
     const last = scenes.at(-1);
     if (last && last.name === beat.scene) last.beats.push(beat);
     else scenes.push({ name: beat.scene, beats: [beat] });
@@ -365,7 +442,8 @@ function choreograph(scene, totalScenes) {
       sfx: (kind, t, gainDb = 0, extra = {}) => cue(kind, t, gainDb, extra),
     };
     if (beat.kicker && beat.kicker !== lastKicker && scene.name !== 'endcard') {
-      push({ type: 'kicker', t: t0, num: String(beat.id).padStart(2, '0'), text: beat.kicker });
+      const kickerDelay = beat.kickerDelaySec ?? (beat.id === 14 ? 0.28 : 0);
+      push({ type: 'kicker', t: t0 + kickerDelay, num: String(beat.id).padStart(2, '0'), text: beat.kicker });
       lastKicker = beat.kicker;
     }
     const shot = SHOTS[beat.shot];
@@ -608,21 +686,50 @@ const THUMB_HTML = `<!doctype html>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; width: 1280px; height: 720px; overflow: hidden; background: #04070c; font-family: ${FONT_STACK}; }
-  .bg { position: absolute; inset: 158px 0 91px; background: url('/__studio/thumb-src.jpg') center 54% / 100% auto no-repeat; }
-  h1 { position: absolute; inset: 0 0 auto; height: 158px; margin: 0; display: grid; place-content: center; text-align: center;
-       font: 900 73px/.92 ${FONT_STACK}; letter-spacing: -.04em; color: #fff; background: #07111d; }
+  .bg { position: absolute; inset: 140px 0 136px; background: url('/__studio/thumb-src.jpg') center 52% / 100% auto no-repeat;
+        border-bottom: 1px solid rgba(255,255,255,.08); }
+  h1 { position: absolute; inset: 0 0 auto; height: 140px; margin: 0; display: grid; place-content: center; text-align: center;
+       font: 900 66px/.94 ${FONT_STACK}; letter-spacing: -.04em; color: #fff; background: #07111d; }
   h1 em { font-style: normal; color: #ffb547; }
-  .tag { position: absolute; bottom: 9px; padding: 3px 18px 6px; border-radius: 16px; background: rgba(5,9,15,.88); box-shadow: 0 16px 40px rgba(0,0,0,.6); }
-  .tag b { display: block; font: 900 46px/0.95 ${FONT_STACK}; letter-spacing: -0.04em; }
-  .tag span { display: block; margin-top: 8px; font: 700 17px/1 ${MONO_STACK}; letter-spacing: .12em; color: #c9d7e6; }
+  .tag { position: absolute; bottom: 56px; padding: 6px 18px 8px; border-radius: 14px; background: rgba(7,13,21,.96);
+         box-shadow: 0 12px 32px rgba(0,0,0,.55); }
+  .tag b { display: block; font: 900 42px/0.95 ${FONT_STACK}; letter-spacing: -0.04em; white-space: nowrap; }
+  .tag span { display: block; margin-top: 6px; font: 700 16px/1 ${MONO_STACK}; letter-spacing: .11em; color: #c9d7e6; white-space: nowrap; }
   .l { left: 34px; border-left: 8px solid #ff5f57; } .l b { color: #ff5f57; }
   .r { right: 34px; text-align: right; border-right: 8px solid #3ee6c4; } .r b { color: #3ee6c4; }
-  .brand { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); padding: 10px 18px; border-radius: 999px; background: #3ee6c4; color: #04130f;
-           font: 900 22px/1 ${FONT_STACK}; letter-spacing: -0.01em; white-space: nowrap; }
+  .brand { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); padding: 8px 20px; border-radius: 999px; background: #3ee6c4; color: #04130f;
+           font: 900 20px/1 ${FONT_STACK}; letter-spacing: -0.01em; white-space: nowrap; }
 </style></head>
 <body>
   <div class="bg"></div>
   <h1>SAME BUG.<em>ONE CAR STOPS.</em></h1>
+  <div class="tag l"><b>CRASHED</b><span>ONE SHARED PROGRAM</span></div>
+  <div class="tag r"><b>12.76 m</b><span>SAFE STOP · QNX 8.0</span></div>
+  <div class="brand">AegisQNX</div>
+</body></html>`;
+
+const DEVPOST_THUMB_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>AegisQNX Devpost thumbnail</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 1500px; height: 1000px; overflow: hidden; background: #04070c; font-family: ${FONT_STACK}; }
+  .bg { position: absolute; inset: 190px 0 170px; background: url('/__studio/thumb-src.jpg') center 52% / 100% auto no-repeat;
+        border-bottom: 1px solid rgba(255,255,255,.08); }
+  h1 { position: absolute; inset: 0 0 auto; height: 190px; margin: 0; display: flex; align-items: center; justify-content: center; gap: 22px;
+       font: 900 82px/.95 ${FONT_STACK}; letter-spacing: -.045em; color: #fff; background: #07111d; white-space: nowrap; }
+  h1 em { font-style: normal; color: #ffb547; }
+  .tag { position: absolute; bottom: 28px; min-width: 440px; padding: 12px 24px 15px; border-radius: 18px; background: rgba(7,13,21,.96);
+         box-shadow: 0 16px 40px rgba(0,0,0,.6); }
+  .tag b { display: block; font: 900 58px/.98 ${FONT_STACK}; letter-spacing: -.04em; white-space: nowrap; }
+  .tag span { display: block; margin-top: 10px; font: 700 18px/1 ${MONO_STACK}; letter-spacing: .09em; color: #c9d7e6; white-space: nowrap; }
+  .l { left: 36px; border-left: 9px solid #ff5f57; } .l b { color: #ff5f57; }
+  .r { right: 36px; text-align: right; border-right: 9px solid #3ee6c4; } .r b { color: #3ee6c4; }
+  .brand { position: absolute; left: 50%; bottom: 58px; transform: translateX(-50%); padding: 13px 28px; border-radius: 999px; background: #3ee6c4; color: #04130f;
+           font: 900 26px/1 ${FONT_STACK}; letter-spacing: -.01em; white-space: nowrap; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+</style></head>
+<body>
+  <div class="bg"></div>
+  <h1><span>SAME BUG.</span><em>ONE CAR STOPS.</em></h1>
   <div class="tag l"><b>CRASHED</b><span>ONE SHARED PROGRAM</span></div>
   <div class="tag r"><b>12.76 m</b><span>SAFE STOP · QNX 8.0</span></div>
   <div class="brand">AegisQNX</div>
@@ -666,6 +773,7 @@ async function filmScene(cdp, baseUrl, scene, plan, encoder, opts = {}) {
     subject: def.subject || '#root',
     subjectStyle: def.subjectStyle,
     camStart: def.camStart,
+    kickerHold: def.kickerHold,
     seamIn: scene.index > 0,
     events: plan.events,
   };
@@ -675,6 +783,7 @@ async function filmScene(cdp, baseUrl, scene, plan, encoder, opts = {}) {
   const watchExpr = `[${watch.map((w) => `Boolean(${w.expr})`).join(',')}]`;
   const fired = new Set();
   const watchCues = [];
+  const stageWarnings = [];
   const t0 = Date.now();
   for (let f = 0; f < scene.frames; f += 1) {
     const t = f / FPS;
@@ -683,7 +792,11 @@ async function filmScene(cdp, baseUrl, scene, plan, encoder, opts = {}) {
       const log = window.__stage.render(${t});
       return { log, watch: ${watchExpr} };
     })()`);
-    for (const line of res.log) console.warn(`\n[stage:${scene.name}] t=${t.toFixed(2)} ${line}`);
+    for (const line of res.log) {
+      const warning = `[stage:${scene.name}] t=${t.toFixed(2)} ${line}`;
+      console.warn(`\n${warning}`);
+      stageWarnings.push(warning);
+    }
     res.watch.forEach((on, i) => {
       if (on && !fired.has(watch[i].id)) {
         fired.add(watch[i].id);
@@ -714,6 +827,37 @@ async function filmScene(cdp, baseUrl, scene, plan, encoder, opts = {}) {
   for (const event of watch) {
     if (!fired.has(event.id)) throw new Error(`${scene.name}: ${event.id} never appeared on screen`);
   }
+  if (stageWarnings.length) throw new Error(`Studio target failures:\n${stageWarnings.join('\n')}`);
+  if (scene.name === 'proof') {
+    const proofCheck = await cdp.evaluate(`(() => {
+      const grid = document.querySelector('.ws-proof-grid');
+      const rows = [...document.querySelectorAll('.digest-row')];
+      const last = rows.at(-1);
+      const gr = grid?.getBoundingClientRect();
+      const lr = last?.getBoundingClientRect();
+      return {
+        count: rows.length,
+        lastText: last?.textContent?.trim() || '',
+        gridBottom: gr ? Math.round(gr.bottom) : -1,
+        lastBottom: lr ? Math.round(lr.bottom) : -1,
+        allVisible: Boolean(gr && lr && lr.bottom <= gr.bottom + 2),
+      };
+    })()`);
+    console.log(`\n[stage:proof] digest rows=${proofCheck.count}, lastBottom=${proofCheck.lastBottom} <= gridBottom=${proofCheck.gridBottom}, allVisible=${proofCheck.allVisible}`);
+  }
+  if (scene.name === 'codelab') {
+    const scrollState = await cdp.evaluate(`({
+      scrollTop: document.body.scrollTop,
+      scrollHeight: document.body.scrollHeight,
+      clientHeight: document.body.clientHeight,
+      step2Active: document.querySelector('a.nav-step[href="#step-2"]')?.classList.contains('active'),
+      buildVisible: (document.querySelector('#step-2')?.textContent || '').includes('./scripts/build-qnx.sh --check-aarch64'),
+    })`);
+    if (!(scrollState.scrollTop > 0 && scrollState.scrollHeight > scrollState.clientHeight && scrollState.step2Active && scrollState.buildVisible)) {
+      throw new Error(`Codelab Step 2 scroll failed: ${JSON.stringify(scrollState)}`);
+    }
+    console.log(`\n[stage:codelab] body scrollTop=${scrollState.scrollTop}px; Step 2 dual-arch build command verified`);
+  }
   process.stdout.write(`\r[film] ${scene.name} ${scene.frames} frames in ${((Date.now() - t0) / 1000).toFixed(1)}s                \n`);
   await cdp.evaluate(`window.__studio.setStepped(false)`);
   return watchCues;
@@ -736,10 +880,10 @@ function measure(file) {
 
 function findPython() {
   try {
-    execFileSync('python3', ['-c', 'import numpy'], { stdio: 'ignore' });
-    return ['python3'];
+    execFileSync('/usr/bin/python3', ['-c', 'import numpy'], { stdio: 'ignore' });
+    return ['/usr/bin/python3'];
   } catch {
-    const uv = [process.env.AEGIS_UV, path.join(process.env.HOME || '', '.local/share/mise/installs/uv/latest/.mise-bins/uv'), '/usr/bin/uv', '/usr/local/bin/uv']
+    const uv = [process.env.AEGIS_UV, '/usr/bin/uv', '/usr/local/bin/uv', path.join(process.env.HOME || '', '.local/share/mise/installs/uv/latest/.mise-bins/uv')]
       .filter(Boolean).find((p) => fs.existsSync(p));
     if (!uv) throw new Error('NumPy is required for the audio stems (install numpy or uv)');
     return [uv, 'run', '--quiet', '--with', 'numpy', 'python3'];
@@ -824,6 +968,7 @@ async function main() {
     const { server, port } = await startStaticServer(DOCS, {
       '/__studio/endcard.html': { body: ENDCARD_HTML, type: 'text/html; charset=utf-8' },
       '/__studio/thumbnail.html': { body: THUMB_HTML, type: 'text/html; charset=utf-8' },
+      '/__studio/devpost-thumbnail.html': { body: DEVPOST_THUMB_HTML, type: 'text/html; charset=utf-8' },
       '/__studio/replay.jpg': { file: path.join(RUN, 'replay.jpg'), type: 'image/jpeg' },
       '/__studio/thumb-src.jpg': { file: path.join(RUN, 'thumb-src.jpg'), type: 'image/jpeg' },
     });
@@ -851,12 +996,22 @@ async function main() {
       await encoder.end();
       if (!ONLY_SCENE) {
         fs.writeFileSync(capturedCuesPath, JSON.stringify(watchCues, null, 1));
-        // Thumbnail (1280×720) rendered in the same browser from the clean hook still.
-        await cdp.call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
-        await navigate(cdp, `${baseUrl}/__studio/thumbnail.html`);
-        await delay(900);
-        const { data } = await cdp.call('Page.captureScreenshot', { format: 'png' });
-        await fsp.writeFile(path.join(RUN, 'thumb-raw.png'), Buffer.from(data, 'base64'));
+        await cdp.call('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
+        await navigate(cdp, `${baseUrl}${app({ ...chaos, tick: '75', trace: '0' })}`);
+        await cdp.waitFor(`${stageReady} && ${tickReady(75)}`, 'settled T75 thumbnail source', 45000);
+        await delay(1200);
+        await fsp.writeFile(path.join(RUN, 'thumb-src.jpg'), await captureJpeg(cdp, 95));
+        for (const shot of [
+          { route: 'thumbnail.html', width: 1280, height: 720, file: 'thumb-raw.png' },
+          { route: 'devpost-thumbnail.html', width: 1500, height: 1000, file: 'devpost-thumb-raw.png' },
+        ]) {
+          await cdp.call('Emulation.setDeviceMetricsOverride', { width: shot.width, height: shot.height, deviceScaleFactor: 1, mobile: false });
+          await navigate(cdp, `${baseUrl}/__studio/${shot.route}`);
+          await cdp.waitFor(`document.readyState === 'complete' && [...document.images].every((img) => img.complete)`, `${shot.route} ready`);
+          await delay(900);
+          const { data } = await cdp.call('Page.captureScreenshot', { format: 'png' });
+          await fsp.writeFile(path.join(RUN, shot.file), Buffer.from(data, 'base64'));
+        }
       }
     } finally {
       cdp?.close();
@@ -908,19 +1063,25 @@ async function main() {
 
   if (fs.statSync(gif).size >= 8_000_000) throw new Error('GIF exceeds the 8 MB delivery limit');
 
-  // Thumbnail: keep under 2 MB (palette-quantize if the raw PNG is heavy).
-  const thumbRaw = path.join(RUN, 'thumb-raw.png');
-  const thumb = path.join(ASSETS, 'youtube-thumbnail.png');
-  if (fs.existsSync(thumbRaw)) {
-    fs.copyFileSync(thumbRaw, thumb);
-    if (fs.statSync(thumb).size > 1.9 * 1024 * 1024) {
-      ff(['-i', thumbRaw, '-vf', 'split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a', thumb]);
+  if (fs.statSync(mp4).size >= 60_000_000) throw new Error('MP4 exceeds the 60 MB delivery limit');
+
+  const deliverThumbnail = (rawName, outName) => {
+    const raw = path.join(RUN, rawName);
+    const out = path.join(ASSETS, outName);
+    if (!fs.existsSync(raw)) throw new Error(`Missing rendered thumbnail ${rawName}`);
+    fs.copyFileSync(raw, out);
+    if (fs.statSync(out).size > 1.9 * 1024 * 1024) {
+      ff(['-i', raw, '-vf', 'split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a', out]);
     }
-  }
+    if (fs.statSync(out).size >= 2_000_000) throw new Error(`${outName} exceeds the 2 MB delivery limit`);
+    return out;
+  };
+  const thumb = deliverThumbnail('thumb-raw.png', 'youtube-thumbnail.png');
+  const devpostThumb = deliverThumbnail('devpost-thumb-raw.png', 'devpost-thumbnail.png');
 
   const mb = (f) => (fs.statSync(f).size / 1024 / 1024).toFixed(2);
   console.log(`[done] ${path.relative(ROOT, mp4)} ${mb(mp4)} MB · ${total.toFixed(2)}s · ${final.I.toFixed(1)} LUFS`);
-  console.log(`[done] ${path.relative(ROOT, gif)} ${mb(gif)} MB · ${path.relative(ROOT, thumb)} ${mb(thumb)} MB`);
+  console.log(`[done] ${path.relative(ROOT, gif)} ${mb(gif)} MB · ${path.relative(ROOT, thumb)} ${mb(thumb)} MB · ${path.relative(ROOT, devpostThumb)} ${mb(devpostThumb)} MB`);
 }
 
 main().catch((err) => {

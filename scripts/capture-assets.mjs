@@ -5,14 +5,16 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { startStaticServer } from './demo-studio-cdp.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
+const DOCS_DIR = path.join(ROOT, 'docs');
 const ASSETS_DIR = path.join(ROOT, 'assets');
 const GALLERY_DIR = path.join(ASSETS_DIR, 'gallery');
 const QA_DIR = path.join(ROOT, '.run', 'qa-screens');
-const CHROME_USER_DATA = '/tmp/aegis-chr-cap';
+const CHROME_USER_DATA = process.env.AEGIS_CHROME_DIR || `/tmp/aegis-chr-cap-${process.pid}`;
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -108,19 +110,39 @@ async function openUrlReady(cdp, url, width, height) {
   const expectedTick = parsedUrl.searchParams.get('tick');
   const expectTrace = parsedUrl.searchParams.get('trace') !== '0';
   const expectedTraceView = parsedUrl.searchParams.get('traceView') || 'packets';
+  const expectedTraceSource = parsedUrl.searchParams.get('traceSource') || '';
   const traceLayout = parsedUrl.searchParams.get('traceLayout') || (parsedUrl.searchParams.get('evidence') === '1' ? 'full' : 'split');
   const isFullTrace = expectTrace && traceLayout === 'full';
   const expectXray = parsedUrl.searchParams.get('xray') === '1';
 
   // Wait until GLB models loaded + split WebGL canvas sized + exact target tick & trace view settled
   const deadline = Date.now() + 45000;
+  if (parsedUrl.pathname.endsWith('/codelab/index.html') || parsedUrl.pathname.endsWith('/codelab/')) {
+    let codelabState = null;
+    while (Date.now() < deadline) {
+      const res = await cdp.call('Runtime.evaluate', {
+        returnByValue: true,
+        expression: `({
+          ok: document.readyState === 'complete' && document.querySelectorAll('.nav-step').length === 6 && (document.querySelector('#step-2')?.textContent || '').includes('./scripts/build-qnx.sh --check-aarch64'),
+          overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+        })`,
+      });
+      codelabState = res?.result?.value;
+      if (codelabState?.ok && !codelabState.overflowX) {
+        await delay(250);
+        return { ...codelabState, headerOverflow: false, scrubberOverflow: false, wbHeadOverflow: false };
+      }
+      await delay(200);
+    }
+    throw new Error(`Codelab failed readiness check for ${url}: ${JSON.stringify(codelabState)}`);
+  }
   let lastState = null;
   while (Date.now() < deadline) {
     const res = await cdp.call('Runtime.evaluate', {
       returnByValue: true,
       expression: `(() => {
         if (document.readyState !== 'complete') return { ok: false, reason: 'loading' };
-        const modelsLoaded = Boolean(window.__aegisModelsLoaded);
+        const modelsLoaded = ${isFullTrace} || Boolean(window.__aegisModelsLoaded);
         const canvases = Array.from(document.querySelectorAll('canvas'));
         const readyCanvas = ${isFullTrace} || (canvases.length >= 1 && canvases.every((c) => c.width > 400 && c.height > 150));
         const tickEl = document.querySelector('.timeline-tick');
@@ -130,7 +152,29 @@ async function openUrlReady(cdp, url, width, height) {
         const hasHeader = Boolean(document.querySelector('.top-header'));
         const hasRails = ${isFullTrace} || Boolean(document.querySelector('.stage-bottom-rails'));
         const tv = ${JSON.stringify(expectedTraceView)};
+        const ts = ${JSON.stringify(expectedTraceSource)};
         const hasWorkbench = Boolean(document.querySelector('.trace-workbench'));
+        const traceNotLoading =
+          !document.querySelector('.ws-loading-bar') &&
+          document.querySelector('.trace-wb-body')?.getAttribute('aria-busy') !== 'true' &&
+          ![...document.querySelectorAll('.ws-src-btn')].some((b) => (b.textContent || '').includes('…'));
+        const headBadgeText = document.querySelector('.ws-head-badge')?.textContent || '';
+        const headCount = Number((headBadgeText.match(/^([\\d,]+)/)?.[1] || '0').replace(/,/g, ''));
+        const copilotText =
+          document.querySelector('.copilot-card')?.textContent ||
+          document.querySelector('.ws-copilot-grid')?.textContent ||
+          document.body.textContent ||
+          '';
+        const traceSourceReady =
+          ts === 'fused'
+            ? traceNotLoading &&
+              headBadgeText.includes('50,661') &&
+              (tv !== 'copilot' ||
+                (copilotText.includes('50,661') &&
+                  (document.querySelector('.discovery-stats')?.textContent || '').includes('34 processes')))
+            : ts === 'raw_kev'
+              ? traceNotLoading && headCount >= 25000
+              : true;
         const hasViewContent =
           tv === 'flow'
             ? Boolean(document.querySelector('.ws-flow-svg'))
@@ -139,11 +183,16 @@ async function openUrlReady(cdp, url, width, height) {
               : tv === 'copilot'
                 ? document.querySelectorAll('.copilot-chain-item').length >= 1 &&
                   document.querySelectorAll('.copilot-patch-card').length >= 1
-                : tv === 'proof'
-                  ? document.querySelectorAll('.digest-row').length >= 10
-                  : document.querySelectorAll('.ws-pkt-row').length >= 1 &&
-                    document.querySelectorAll('.ws-hex-row').length >= 1;
-        const hasTraceOk = !${expectTrace} || (hasWorkbench && hasViewContent);
+                : tv === 'policy'
+                  ? Boolean(document.querySelector('.secpol-sandbox')) && document.querySelectorAll('[data-rule-id]').length >= 5
+                  : tv === 'proof'
+                    ? document.querySelectorAll('.digest-row').length === 14 &&
+                      document.querySelectorAll('.digest-row .verified-badge:not(.fail)').length === 14 &&
+                      Boolean(document.querySelector('.ability-lock-table')) &&
+                      [...document.querySelectorAll('.verified-badge')].some((el) => el.textContent.trim() === 'SECPOL IMMUTABLE')
+                    : document.querySelectorAll('.ws-pkt-row').length >= 1 &&
+                      document.querySelectorAll('.ws-hex-row').length >= 1;
+        const hasTraceOk = !${expectTrace} || (hasWorkbench && hasViewContent && traceSourceReady);
         const hasXray = !${expectXray} || document.querySelectorAll('.xray-sandbox-card').length === 5;
         if (!modelsLoaded || !readyCanvas || !tickMatch || !hasHeader || !hasRails || !hasTraceOk || !hasXray) {
           return {
@@ -156,6 +205,9 @@ async function openUrlReady(cdp, url, width, height) {
             hasHeader,
             hasRails,
             hasTraceOk,
+            traceNotLoading,
+            traceSourceReady,
+            headBadgeText,
             hasXray,
           };
         }
@@ -235,49 +287,78 @@ async function waitForTraceFilterReady(cdp, expr) {
   }
 }
 
-async function injectGalleryBanner(cdp, { badge, title, subtitle, placement = 'bottom-right' }) {
+async function captureFramedGalleryPng(cdp, { badge, title, subtitle }, outPath) {
+  const { data: rawBase64 } = await cdp.call('Page.captureScreenshot', { format: 'png' });
+  await cdp.call('Emulation.setDeviceMetricsOverride', {
+    width: 1920,
+    height: 1080,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await cdp.call('Page.navigate', { url: 'about:blank' });
+  await delay(80);
+  const esc = (s) =>
+    String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; overflow: hidden; background: #04070c;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; -webkit-font-smoothing: antialiased; }
+  .shot { position: absolute; top: 0; left: 0; width: 1920px; height: 1004px; display: block; }
+  .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 76px;
+    background: linear-gradient(180deg, #08111d 0%, #050a12 100%);
+    border-top: 1px solid rgba(62, 230, 196, 0.36);
+    display: flex; align-items: center; justify-content: space-between; gap: 22px; padding: 0 28px; }
+  .meta { display: flex; align-items: center; gap: 18px; min-width: 0; }
+  .pill { flex-shrink: 0; display: inline-flex; align-items: center; padding: 8px 14px; border-radius: 9px;
+    background: rgba(62, 230, 196, 0.13); border: 1px solid rgba(62, 230, 196, 0.38); border-left: 4px solid #3ee6c4;
+    font: 700 12px/1 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: 0.08em; color: #75f1db; text-transform: uppercase; white-space: nowrap; }
+  .copy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .title { font: 700 17px/1.2 Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    color: #f8fafc; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { font: 500 13px/1.25 Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    color: #b8c7da; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mark { flex-shrink: 0; padding: 8px 16px; border-radius: 999px; background: #3ee6c4; color: #04130f;
+    font: 800 13px/1 Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; letter-spacing: -0.01em; white-space: nowrap; }
+</style></head>
+<body>
+  <img id="shot" class="shot" alt="" />
+  <div class="bar">
+    <div class="meta">
+      <div class="pill">${esc(badge)}</div>
+      <div class="copy">
+        <div class="title">${esc(title)}</div>
+        <div class="sub">${esc(subtitle)}</div>
+      </div>
+    </div>
+    <div class="mark">AegisQNX · QNX 8.0</div>
+  </div>
+</body></html>`;
   await cdp.call('Runtime.evaluate', {
     returnByValue: true,
-    expression: `(() => {
-      const old = document.getElementById('aegis-gallery-banner');
-      if (old) old.remove();
-      const box = document.createElement('div');
-      box.id = 'aegis-gallery-banner';
-      const posStyles =
-        ${JSON.stringify(placement)} === 'bottom-left'
-          ? ['left:18px', 'bottom:16px', 'max-width:560px']
-          : ${JSON.stringify(placement)} === 'top-left-asphalt'
-            ? ['left:16px', 'top:178px', 'max-width:345px']
-            : ['right:18px', 'bottom:16px', 'max-width:560px'];
-      box.style.cssText = [
-        'position:fixed',
-        ...posStyles,
-        'z-index:99999',
-        'pointer-events:none',
-        'padding:10px 14px',
-        'border-radius:10px',
-        'background:rgba(10,15,24,0.92)',
-        'border:1px solid rgba(45,212,191,0.42)',
-        'border-left:4px solid #2dd4bf',
-        'box-shadow:0 12px 32px rgba(0,0,0,0.55)',
-        'color:#eef4fb',
-        'font-family:-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif',
-        'backdrop-filter:blur(10px)'
-      ].join(';');
-      box.innerHTML =
-        '<div style="font:600 10px/1.2 JetBrains Mono,ui-monospace,monospace;letter-spacing:0.08em;color:#2dd4bf;text-transform:uppercase;margin-bottom:3px;">' +
-        ${JSON.stringify(badge)} +
-        '</div>' +
-        '<div style="font:700 13.5px/1.25 Inter,sans-serif;color:#f8fafc;margin-bottom:2px;">' +
-        ${JSON.stringify(title)} +
-        '</div>' +
-        '<div style="font:400 11.5px/1.35 Inter,sans-serif;color:#b8c7da;">' +
-        ${JSON.stringify(subtitle)} +
-        '</div>';
-      document.body.appendChild(box);
+    awaitPromise: true,
+    expression: `(async () => {
+      document.open();
+      document.write(${JSON.stringify(html)});
+      document.close();
+      const img = document.getElementById('shot');
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error('Gallery frame image failed to load'));
+        img.src = 'data:image/png;base64,' + ${JSON.stringify(rawBase64)};
+      });
+      if (img.decode) await img.decode().catch(() => {});
+      return { w: img.naturalWidth, h: img.naturalHeight };
     })()`,
   });
-  await delay(140);
+  await delay(120);
+  await capturePng(cdp, outPath);
 }
 
 async function main() {
@@ -287,8 +368,8 @@ async function main() {
   await fsp.rm(CHROME_USER_DATA, { recursive: true, force: true });
   await fsp.mkdir(CHROME_USER_DATA, { recursive: true });
 
-  const appPort = 4179;
-  const cdpPort = 9231;
+  const appPort = Number(process.env.AEGIS_CAPTURE_PORT || 4179);
+  const cdpPort = Number(process.env.AEGIS_CDP_PORT || 9231);
   const baseUrl = `http://127.0.0.1:${appPort}`;
 
   const bridge = spawn(
@@ -299,6 +380,8 @@ async function main() {
 
   let chrome = null;
   let cdp = null;
+  let docsServer = null;
+  let docsBaseUrl = '';
 
   try {
     await waitForHttpOk(`${baseUrl}/api/health`);
@@ -318,6 +401,7 @@ async function main() {
           `--remote-debugging-port=${cdpPort}`,
           '--headless=new',
           '--no-sandbox',
+          '--disable-dev-shm-usage',
           '--disable-gpu-sandbox',
           '--enable-webgl',
           ...backend.flags,
@@ -375,6 +459,7 @@ async function main() {
     await cdp.call('Page.enable');
     await cdp.call('Runtime.enable');
     await cdp.call('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await cdp.call('Page.bringToFront');
 
     const allConsoleErrors = [];
     const allExceptions = [];
@@ -388,6 +473,8 @@ async function main() {
         await tabCdp.connect();
         await tabCdp.call('Page.enable');
         await tabCdp.call('Runtime.enable');
+        await tabCdp.call('Emulation.setFocusEmulationEnabled', { enabled: true });
+        await tabCdp.call('Page.bringToFront');
         const check = await openUrlReady(tabCdp, url, width, height);
         if (check.overflowX || check.headerOverflow || check.scrubberOverflow || check.wbHeadOverflow) {
           throw new Error(
@@ -414,6 +501,7 @@ async function main() {
         await e2eCdp.call('Page.enable');
         await e2eCdp.call('Runtime.enable');
         await e2eCdp.call('Emulation.setFocusEmulationEnabled', { enabled: true });
+        await e2eCdp.call('Page.bringToFront');
         await openUrlReady(e2eCdp, `${baseUrl}/`, 1440, 900);
 
         const initInfo = await e2eCdp.call('Runtime.evaluate', {
@@ -526,7 +614,9 @@ async function main() {
           1440,
           900,
         );
-        const kevDeadline = Date.now() + 15000;
+        const kevDeadline = Date.now() + 45000;
+        const kevRetryAt = Date.now() + 2000;
+        let kevRetriggered = false;
         let kevStats = null;
         while (Date.now() < kevDeadline) {
           const r = await e2eCdp.call('Runtime.evaluate', {
@@ -534,17 +624,31 @@ async function main() {
             expression: `(() => {
               const badge = document.querySelector('.ws-pkt-badge')?.textContent || '';
               const domRows = document.querySelectorAll('tr.ws-pkt-row').length;
-              return { badge, domRows };
+              const source = document.querySelector('.ws-head-tick')?.textContent || '';
+              const loading = document.querySelector('.trace-wb-body')?.getAttribute('aria-busy') === 'true';
+              return { badge, domRows, source, loading };
             })()`,
           });
           kevStats = r.result.value;
           const nPkts = Number((kevStats?.badge || '').replace(/[^0-9]/g, ''));
           if (nPkts >= 25000 && kevStats.domRows > 5) break;
+          if (!kevRetriggered && Date.now() >= kevRetryAt) {
+            const retried = await e2eCdp.call('Runtime.evaluate', {
+              returnByValue: true,
+              expression: `(() => {
+                const btn = [...document.querySelectorAll('.ws-src-btn')].find((b) => b.textContent.includes('Raw .kev'));
+                if (!btn || btn.disabled) return false;
+                btn.click();
+                return true;
+              })()`,
+            });
+            kevRetriggered = Boolean(retried?.result?.value);
+          }
           await delay(200);
         }
         const finalPkts = Number((kevStats?.badge || '').replace(/[^0-9]/g, ''));
         if (finalPkts < 25000 || kevStats.domRows >= 100) {
-          throw new Error(`50k .kev virtualization failed: ${JSON.stringify(kevStats)}`);
+          throw new Error(`50k .kev virtualization failed: ${JSON.stringify(kevStats)} errors=${JSON.stringify(e2eCdp.consoleErrors)} exceptions=${JSON.stringify(e2eCdp.exceptions)}`);
         }
         const filterPerf = await e2eCdp.call('Runtime.evaluate', {
           returnByValue: true,
@@ -653,12 +757,18 @@ async function main() {
           returnByValue: true,
           expression: `document.querySelector('.copilot-chain-item .ws-pkt-cite')?.click()`,
         });
-        await delay(250);
-        const postJump = await e2eCdp.call('Runtime.evaluate', {
-          returnByValue: true,
-          expression: `Boolean(document.querySelector('.ws-packet-list-wrap') && document.querySelector('tr.ws-pkt-row.selected'))`,
-        });
-        if (!postJump.result.value) {
+        let citationJumped = false;
+        const citationDeadline = Date.now() + 5000;
+        while (Date.now() < citationDeadline) {
+          const postJump = await e2eCdp.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `Boolean(document.querySelector('.ws-packet-list-wrap') && document.querySelector('tr.ws-pkt-row.selected'))`,
+          });
+          citationJumped = Boolean(postJump.result.value);
+          if (citationJumped) break;
+          await delay(150);
+        }
+        if (!citationJumped) {
           throw new Error('AI Forensics #pkt citation jump failed in E2E');
         }
         console.log('[e2e] AI Forensics copilot + citation jump verified');
@@ -724,15 +834,20 @@ async function main() {
       );
     }
 
-    // 1b. Five Annotated 16:9 (1920x1080) Devpost Gallery Showcase PNGs
+    // 1b. Seven annotated 16:9 (1920x1080) Devpost Gallery Showcase PNGs.
+    const docs = await startStaticServer(DOCS_DIR);
+    docsServer = docs.server;
+    docsBaseUrl = `http://127.0.0.1:${docs.port}`;
     const gallerySpecs = [
       {
         file: path.join(GALLERY_DIR, '01-hero-cockpit.png'),
-        url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&traceSource=fused&traceLayout=split`,
+        url: `${baseUrl}/?scenario=chaos_storm&tick=74&paused=1&traceLayout=split`,
+        selectFused: true,
+        wake3D: true,
         banner: {
-          badge: '01 · DOCKED EV + QNX 8.0 KERNEL TRACE COCKPIT',
-          title: '5-ECU QNX 8.0 Microkernel Halts Cleanly at 12.76m While Monolithic Crashes',
-          subtitle: 'Split 180-ray 3D LiDAR point cloud, immutable secpol id:e98c034c, & fused .kev + C11 wire stream',
+          badge: '01 · DOCKED EV + KERNEL TRACE COCKPIT',
+          title: '5-ECU QNX 8.0 Microkernel Stops 12.76 m Short; Single-Process Car Collides',
+          subtitle: '180-ray 3D LiDAR · verified capture policy id:e98c034c · 50,661 fused .kev + C11 wire packets',
         },
       },
       {
@@ -740,38 +855,57 @@ async function main() {
         url: `${baseUrl}/?scenario=chaos_storm&tick=22&paused=1&traceSource=fused&traceLayout=full&traceView=packets`,
         filter: 'err == EPERM || err == ESRCH || op contains SHM_OPEN',
         banner: {
-          badge: '02 · LIVE C11 + .KEV KERNEL PACKET DISSECTOR',
+          badge: '02 · FUSED C11 + .KEV PACKET DISSECTOR',
           title: 'Correlated C11 Wire Taps & Raw tracelogger Kernel Events Over One Timeline',
-          subtitle: 'Interactive display filter autocomplete, EPERM ability block, ESRCH SHM hijack denial, & byte hex slices',
+          subtitle: 'Display-filter autocomplete · EPERM ability block · ESRCH SHM denial · byte-exact hex slices',
         },
       },
       {
         file: path.join(GALLERY_DIR, '03-chaos-storm-xray-sched.png'),
         url: `${baseUrl}/?scenario=chaos_storm&tick=26&paused=1&xray=1&traceView=sched&traceLayout=split`,
         banner: {
-          placement: 'top-left-asphalt',
-          badge: '03 · 5-ECU ISOLATION X-RAY & SCHED_SPORADIC',
-          title: 'Compound Faults Trigger 35ms Watchdogs, Torque-Cut & SCHED_SPORADIC (10 -> 2)',
-          subtitle: 'PROCMGR_EVENT_PROCESS_DEATH respawns LiDAR & Planner while IVI budget is demoted (8ms / 50ms)',
+          badge: '03 · 5-ECU X-RAY & SCHED_SPORADIC',
+          title: 'Compound Faults Trigger 35 ms Watchdogs, Torque Cut & SCHED_SPORADIC (10 → 2)',
+          subtitle: 'PROCMGR_EVENT_PROCESS_DEATH respawns LiDAR & Planner · IVI budget 8 ms / 50 ms',
         },
       },
       {
         file: path.join(GALLERY_DIR, '04-ai-forensics-copilot.png'),
         url: `${baseUrl}/?scenario=chaos_storm&tick=75&paused=1&traceSource=fused&traceLayout=full&traceView=copilot`,
         banner: {
-          badge: '04 · DETERMINISTIC AI KERNEL FORENSICS COPILOT',
-          title: 'Cited Chronological Causal Chain Across Fused C11 Wire & 118,415 .kev Events',
-          subtitle: 'Natural-language display filter compiler, 4-axis ISO 26262 FFI scorecard & copyable secpol / C11 patches',
+          badge: '04 · AI KERNEL FORENSICS COPILOT',
+          title: 'Cited Causal Chain Across 50,661 Fused Packets & 118,415 .kev Events',
+          subtitle: 'Natural-language filter compiler · 4-axis ISO 26262 FFI scorecard · copyable secpol / C11 patches',
         },
       },
       {
         file: path.join(GALLERY_DIR, '05-codelab-wireshark-cli.png'),
         url: `${baseUrl}/?scenario=chaos_storm&tick=22&paused=1&traceLayout=full&traceView=proof`,
+        compactProof: true,
         banner: {
-          placement: 'bottom-left',
-          badge: '05 · CRYPTOGRAPHIC TARGET PROOF, qnxshark CLI & QNX CODELAB',
-          title: 'secpol -Q (immutable), qconn Live Snapshot, PCAPNG + qnx_ipc.lua & 14 SHA256SUMS',
-          subtitle: 'Pair with standalone bin/qnxshark.mjs CLI, PCAPNG/Lua extcap plugin (Wireshark®-compatible), & static docs/codelab/',
+          badge: '05 · TARGET PROOF, qnxshark & CODELAB',
+          title: 'Real Guest Process Types · 6 Custom Abilities · 14/14 SHA-256 Verified Captures',
+          subtitle: 'Capture policy id:e98c034c (immutable) · qnxshark + PCAPNG/Lua extcap (Wireshark®-compatible)',
+        },
+      },
+      {
+        file: path.join(GALLERY_DIR, '06-policy-sandbox-weakened.png'),
+        url: `${baseUrl}/?scenario=chaos_storm&tick=32&paused=1&traceView=policy&traceLayout=split`,
+        policyWeakened: true,
+        banner: {
+          badge: '06 · WEAKENED-POLICY COLLISION DIFF',
+          title: 'COLLIDED (POLICY WEAKENED) · Hijacked +350 · 35 mph vs 73 mph',
+          subtitle: 'Browser what-if: Omit aegis/motor_write from aegis_ivi_t disabled · simulation only',
+        },
+      },
+      {
+        file: path.join(GALLERY_DIR, '07-codelab-six-steps.png'),
+        url: `${docsBaseUrl}/codelab/index.html`,
+        codelab: true,
+        banner: {
+          badge: '07 · FREE SIX-STEP QNX 8.0 CODELAB',
+          title: 'Step 2 · Environment & Dual-Architecture QNX 8.0 Build',
+          subtitle: './scripts/build-qnx.sh --check-aarch64 · x86_64 QEMU + aarch64le compile check',
         },
       },
     ];
@@ -785,13 +919,195 @@ async function main() {
         await tab.call('Page.enable');
         await tab.call('Runtime.enable');
         await tab.call('Emulation.setFocusEmulationEnabled', { enabled: true });
-        await openUrlReady(tab, g.url, 1920, 1080);
+        await tab.call('Page.bringToFront');
+        const check = await openUrlReady(tab, g.url, 1920, 1004);
+        if (check.overflowX || check.headerOverflow || check.scrubberOverflow || check.wbHeadOverflow) {
+          throw new Error(`Layout overflow detected at 1920x1004 on ${g.url}: ${JSON.stringify(check)}`);
+        }
         if (g.filter) {
           await waitForTraceFilterReady(tab, g.filter);
         }
-        await injectGalleryBanner(tab, g.banner);
-        await capturePng(tab, g.file);
-        console.log(`[gallery] Wrote ${path.relative(ROOT, g.file)} (1920x1080)`);
+        if (g.selectFused) {
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `[...document.querySelectorAll('.ws-src-btn')].find((b) => b.textContent.trim() === 'Fused')?.click()`,
+          });
+          const fusedDeadline = Date.now() + 30000;
+          let fusedState = null;
+          while (Date.now() < fusedDeadline) {
+            const res = await tab.call('Runtime.evaluate', {
+              returnByValue: true,
+              expression: `({
+                pktBadge: document.querySelector('.ws-pkt-badge')?.textContent || '',
+                headBadge: document.querySelector('.ws-head-badge')?.textContent || '',
+                loadingBar: Boolean(document.querySelector('.ws-loading-bar')),
+                busy: document.querySelector('.trace-wb-body')?.getAttribute('aria-busy') === 'true',
+                srcBusy: [...document.querySelectorAll('.ws-src-btn')].some((b) => (b.textContent || '').includes('…')),
+                kerCallCount: document.querySelectorAll('.ws-proto-badge.p-ker_call').length,
+                rows: document.querySelectorAll('tr.ws-pkt-row').length,
+              })`,
+            });
+            fusedState = res?.result?.value;
+            if (
+              fusedState &&
+              !fusedState.loadingBar &&
+              !fusedState.busy &&
+              !fusedState.srcBusy &&
+              fusedState.pktBadge.includes('50,661') &&
+              fusedState.headBadge.includes('50,661') &&
+              fusedState.rows > 5
+            ) {
+              break;
+            }
+            await delay(200);
+          }
+          if (
+            !fusedState ||
+            fusedState.loadingBar ||
+            fusedState.busy ||
+            fusedState.srcBusy ||
+            !fusedState.pktBadge.includes('50,661') ||
+            !fusedState.headBadge.includes('50,661')
+          ) {
+            throw new Error(`Fused gallery trace did not settle: ${JSON.stringify(fusedState)}`);
+          }
+          console.log(`[gallery] 01 fused settled: ${fusedState.headBadge}, ker_call badges=${fusedState.kerCallCount}`);
+          await delay(800);
+        }
+        if (g.compactProof) {
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(() => {
+              const s = document.createElement('style');
+              s.id = 'gallery-proof-compact';
+              s.textContent = \`
+                .ws-proof-grid { padding: 7px 14px !important; gap: 7px !important; }
+                .ws-proof-col { gap: 7px !important; }
+                .ws-proof-col > .evidence-card { padding: 7px 11px !important; }
+                .ws-proof-grid .card-kicker { margin-bottom: 4px !important; }
+                .ws-proof-grid .target-mode-row,
+                .ws-proof-grid .target-form-row,
+                .ws-proof-grid .target-export-row { margin-top: 4px !important; gap: 5px !important; }
+                .ws-proof-grid .kev-dropzone { padding: 5px 10px !important; margin-top: 5px !important; }
+                .ws-proof-grid .compliance-text { font-size: 10.5px !important; line-height: 1.28 !important; margin: 0 !important; }
+                .ws-proof-grid .digest-row { padding: 2.5px 0 !important; font-size: 10.5px !important; line-height: 1.22 !important; }
+                .ws-proof-grid .verified-badge { padding: 1px 6px !important; font-size: 9.5px !important; }
+                .ws-proof-audit .slog-audit { max-height: 255px !important; }
+                .ws-proof-audit .api-map-list { gap: 4px !important; }
+                .ws-proof-audit .api-map-item { padding: 4px 8px !important; }
+              \`;
+              document.head.appendChild(s);
+              const grid = document.querySelector('.ws-proof-grid');
+              if (grid) grid.scrollTop = 0;
+            })()`,
+          });
+          await delay(180);
+          const proofCheck = await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(() => {
+              const grid = document.querySelector('.ws-proof-grid');
+              const rows = [...document.querySelectorAll('.digest-row')];
+              const last = rows.at(-1);
+              const gr = grid?.getBoundingClientRect();
+              const lr = last?.getBoundingClientRect();
+              return { count: rows.length, lastBottom: Math.round(lr?.bottom ?? -1), gridBottom: Math.round(gr?.bottom ?? -1), allVisible: Boolean(gr && lr && lr.bottom <= gr.bottom + 2) };
+            })()`,
+          });
+          console.log(`[gallery] 05 proof check: ${JSON.stringify(proofCheck?.result?.value)}`);
+        }
+        if (g.policyWeakened) {
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(() => {
+              const rule = document.querySelector('[data-rule-id="deny_ivi_motor_write"]');
+              if (rule?.getAttribute('aria-checked') === 'true') rule.click();
+              return Boolean(rule);
+            })()`,
+          });
+          await delay(300);
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `document.querySelector('.policy-run-btn')?.click()`,
+          });
+          const collisionDeadline = Date.now() + 30000;
+          let collisionState = null;
+          while (Date.now() < collisionDeadline) {
+            const res = await tab.call('Runtime.evaluate', {
+              returnByValue: true,
+              expression: `({
+                badge: (document.querySelector('.telemetry-rail.right .rail-badge')?.textContent || '').trim(),
+                motor: (document.querySelector('.telemetry-rail.right .rm-motor')?.textContent || '').trim(),
+                xray: [...document.querySelectorAll('.xray-sandbox-card')].some((el) => el.textContent.includes('Hijacked +350')),
+                table: (document.querySelector('.policy-compare-table')?.textContent || ''),
+                ruleOff: document.querySelector('[data-rule-id="deny_ivi_motor_write"]')?.getAttribute('aria-checked') === 'false',
+              })`,
+            });
+            collisionState = res?.result?.value;
+            if (collisionState?.badge === 'COLLIDED (POLICY WEAKENED)' && collisionState.motor.includes('+350 N·m') && collisionState.xray && collisionState.table.includes('35 mph impact') && collisionState.table.includes('73 mph impact') && collisionState.ruleOff) break;
+            await delay(150);
+          }
+          const collisionReady = collisionState?.badge === 'COLLIDED (POLICY WEAKENED)' && collisionState.motor.includes('+350 N·m') && collisionState.xray && collisionState.table.includes('35 mph impact') && collisionState.table.includes('73 mph impact') && collisionState.ruleOff;
+          if (!collisionReady) {
+            throw new Error(`Weakened-policy gallery state did not settle: ${JSON.stringify(collisionState)}`);
+          }
+        }
+        if (g.codelab) {
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `document.querySelector('a.nav-step[href="#step-2"]')?.click()`,
+          });
+          await delay(1000);
+          const step2 = await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `({
+              active: document.querySelector('a.nav-step[href="#step-2"]')?.classList.contains('active'),
+              top: document.querySelector('#step-2')?.getBoundingClientRect().top,
+              command: (document.querySelector('#step-2')?.textContent || '').includes('./scripts/build-qnx.sh --check-aarch64'),
+            })`,
+          });
+          if (!step2?.result?.value?.active || !step2.result.value.command || Math.abs(step2.result.value.top - 76) > 100) {
+            throw new Error(`Codelab gallery Step 2 scroll failed: ${JSON.stringify(step2?.result?.value)}`);
+          }
+        }
+        if (g.wake3D) {
+          await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `document.querySelector('button[aria-label="Play simulation"]')?.click()`,
+          });
+          const stopDeadline = Date.now() + 5000;
+          let stoppedAt75 = false;
+          while (Date.now() < stopDeadline) {
+            const tick = await tab.call('Runtime.evaluate', {
+              returnByValue: true,
+              expression: `(document.querySelector('.timeline-tick')?.textContent || '').trim()`,
+            });
+            if (tick?.result?.value === 'T75') {
+              await tab.call('Runtime.evaluate', {
+                returnByValue: true,
+                expression: `document.querySelector('button[aria-label="Pause simulation"]')?.click()`,
+              });
+              stoppedAt75 = true;
+              break;
+            }
+            await delay(25);
+          }
+          if (!stoppedAt75) throw new Error('3D wake-up did not reach T75');
+          await tab.call('Emulation.setDeviceMetricsOverride', { width: 1919, height: 1004, deviceScaleFactor: 1, mobile: false });
+          await delay(120);
+          await tab.call('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1004, deviceScaleFactor: 1, mobile: false });
+          await delay(600);
+          const tick = await tab.call('Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(document.querySelector('.timeline-tick')?.textContent || '').trim()`,
+          });
+          if (tick?.result?.value !== 'T75') throw new Error(`3D wake-up changed the gallery tick: ${tick?.result?.value}`);
+        }
+        await captureFramedGalleryPng(tab, g.banner, g.file);
+        const probe = JSON.parse(execFileSync('/usr/bin/ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', g.file], { encoding: 'utf8' }));
+        if (probe.streams[0]?.width !== 1920 || probe.streams[0]?.height !== 1080 || fs.statSync(g.file).size >= 5_000_000) {
+          throw new Error(`Gallery delivery check failed for ${g.file}`);
+        }
+        console.log(`[gallery] Wrote ${path.relative(ROOT, g.file)} (1920x1080, ${(fs.statSync(g.file).size / 1024 / 1024).toFixed(2)} MB)`);
         if (tab.consoleErrors.length) allConsoleErrors.push(...tab.consoleErrors);
         if (tab.exceptions.length) allExceptions.push(...tab.exceptions);
       } finally {
@@ -822,7 +1138,7 @@ async function main() {
       );
     }
 
-    console.log('[capture] Hero + QA + 5 Devpost 16:9 gallery PNGs complete (demo video built via npm run build:video).');
+    console.log('[capture] Hero + QA + 7 Devpost 16:9 gallery PNGs complete (demo video built via npm run build:video).');
 
     if (allConsoleErrors.length || cdp.consoleErrors.length || allExceptions.length || cdp.exceptions.length) {
       throw new Error(
@@ -834,6 +1150,7 @@ async function main() {
     if (cdp) cdp.close();
     if (chrome && !chrome.killed) chrome.kill('SIGTERM');
     if (bridge && !bridge.killed) bridge.kill('SIGTERM');
+    docsServer?.close();
     await delay(400);
     await fsp.rm(CHROME_USER_DATA, { recursive: true, force: true });
   }

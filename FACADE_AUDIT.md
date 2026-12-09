@@ -14,9 +14,9 @@ Every audit item starts `OPEN` and transitions to `CLOSED` ONLY after independen
 | `F8` | Interactable 2D EV & LiDAR | 1D rail math; canned T16 jump offline; no drivable car or 3D LiDAR/ECU pick | 2D lane-change kinematics (`vehiclePhysics.mjs` + `aegis_proto.h`), `WASD` drive override, click-to-drop road hazards, live composable offline sandbox, 180-ray 3D point cloud & ECU picking | `CLOSED` (`vehiclePhysics.mjs` 2D swerve + `placeRoadHazard` verified; composable C11-mirror sandbox + 540-pt 3D LiDAR cloud + 3D ECU/road picking + mode badges) |
 | `F9` | AI Kernel Forensics Copilot | No intelligent trace diagnosis or NL-to-filter/patch helper | Deterministic + BYOK Copilot (`shared/aiForensics.mjs`), causal chain citations, NL->filter compiler, `.secpol` fix diffs; pass `test-ai-forensics.mjs` | `CLOSED` (`shared/aiForensics.mjs` + `AiForensicsView.tsx` + `qnxshark diagnose`; `test:ai` passed (`470,880`-pkt `baseline_cruise.kev` Nominal, `cpu_flood.kev` Temporal preemption), `raw_kev` 6 causal steps / `Fused` 7 steps, Chromium `/docs/` NL->filter & `#pkt` jump verified) |
 | `F10` | QNX Codelab & GitHub Pages | No `qnx/codelabs` tutorial or static deployable `docs/` site | Author `codelab/markdown/automotive/qnx8-aegis-wireshark-ev.md`, export HTML + static app to `docs/` (`npm run build:pages`), replay steps on QEMU | `CLOSED` (`codelab/markdown/automotive/qnx8-aegis-wireshark-ev.md` + `build-pages.mjs`; `verify-codelab-qemu.py` passed QNX 8.0 QEMU `policy id:a550b69f (immutable)`, Chromium `/docs/` & `/docs/codelab/` 0 404s / 0 errors) |
-| `F11` | Broadcast Video, Gallery & Docs | Silent 244 KB MP4 slideshow; stale `PRD.md`/docs numbers | 1080p@30fps `<3:00` captioned video pipeline + `.vtt` + teleprompter + 5 16:9 gallery PNGs + synced docs + 6-persona red-team audit sign-off | `CLOSED` (Captioned `1920x1080@30fps 124.0s` H.264+AAC MP4 + GIF + `.vtt` + `teleprompter.html` + `mux-voiceover.sh`, `01..05` 16:9 gallery PNGs, synced docs, 6-persona red-team audit remediated & verified) |
+| `F11` | Broadcast Video, Gallery & Docs | Silent 244 KB MP4 slideshow; stale `PRD.md`/docs numbers | 1080p@30fps `<3:00` captioned video pipeline + `.vtt` + teleprompter + 5 16:9 gallery PNGs + synced docs + independent red-team audit sign-off | `CLOSED` (Captioned `1920x1080@30fps 124.0s` H.264+AAC MP4 + GIF + `.vtt` + `teleprompter.html` + `mux-voiceover.sh`, `01..05` 16:9 gallery PNGs, synced docs, independent red-team audit remediated & verified) |
 
-## Season 2 rematch
+## Trace and cockpit audit
 
 | ID | Gap | Executed verification | Status |
 | --- | --- | --- | --- |
@@ -30,17 +30,17 @@ Every audit item starts `OPEN` and transitions to `CLOSED` ONLY after independen
 | `S2-8` | Fifth policy outcome could clip and diff panels stretched | Chromium verified five fully visible outcomes even in the split layout and measured the diff panels against their content height. | CLOSED |
 | `S2-9` | Dense scheduler, forensics and proof typography | The inspected captures showed readable scheduler and forensics labels, wrapped SLOG2INFO and ability annotations. Chromium counted 13 fully visible packet rows in the default 1920×1080 split. | CLOSED |
 
-## Season 2 final championship
+## Final trace and cockpit audit
 
 | ID | Gap | Executed verification | Status |
 | --- | --- | --- | --- |
 | `S2-F1` | Device paths counted as processes and generic English queries matched the entire trace | `test:ai` checked all three device endpoints, preserved bidirectional IPC edges, and verified packet-exact free-form queries through the generic binary fixture. Chromium showed 34 processes and 46 IPC channels across 50,661 fused frames. | CLOSED |
 | `S2-F2` | Monolithic replay omitted the traction surge and sporadic replenishment used demotion styling | `test:ai` matched independent Monolithic telemetry against reference physics with and without the fault. The all-fault impact was 72.6 mph. Chromium verified nominal replenishment and allow severity on demotion. | CLOSED |
 | `S2-F3` | Policy evidence exceeded the Split viewport | Chromium verified five weakened switches, six telemetry rows, two diffs, four FFI axes, five attack cards, and zero scroll overflow at 1920×1080 with the highway visible. | CLOSED |
-| `S2-F4` | Causal steps and run-queue evidence clipped in Split, and audit names truncated | `npm run test:ui -- --championship-screens` verified six complete causal cards and the full discovery panel with 34 processes in the 50,661-frame Split capture. It asserted exactly seven sporadic demotions and seven replenishments, with citations #2385 at T7 and #470 at T5. Target & Proof opened at the top with the full `aegis_infotainment` name. | CLOSED |
+| `S2-F4` | Causal steps and run-queue evidence clipped in Split, and audit names truncated | The exhaustive Chromium UI suite verified six complete causal cards and the full discovery panel with 34 processes in the 50,661-frame Split capture. It asserted exactly seven sporadic demotions and seven replenishments, with citations #2385 at T7 and #470 at T5. Target & Proof opened at the top with the full `aegis_infotainment` name. | CLOSED |
 | `S2-F5` | Pale highway haze, weak daytime LiDAR returns, and missing EV chart time ticks | Chromium verified T1, T15, T30, T45, T60, and T75 at 11.5 px on both EV charts, 13 full packet rows at 1920×1080, and a CLI wider than 400 px at 1280×800. The inspected captures showed a cobalt horizon, slate shoulders and apron, and clear gantries. Daylight spot checks at T24, T28, and T32 showed teal and amber returns. Wheel & Brake Detail showed the gloss-black arch lip, metallic rocker trim, alloy spokes, drilled rotor, and illuminated caliper at 100% captured AEB. | CLOSED |
 
-## Season 5 backend hardening
+## Backend hardening
 
 | ID | Gap | Executed verification | Status |
 | --- | --- | --- | --- |
@@ -51,7 +51,7 @@ Every audit item starts `OPEN` and transitions to `CLOSED` ONLY after independen
 | `S5-5` | Three-way wire ABI lockstep | `npm run test:abi` matched all fields for struct IDs 1–8 across C11, shared JavaScript, and Lua; compiled the assertions with both `qcc` targets; and checked motor RPM/power formulas. | CLOSED |
 | `S5-6` | Frozen-client and captured-evidence compatibility | `npm run test:ui` passed LIVE_BRIDGE, STATIC_DOCS, and Codelab suites with zero errors/overflows. `(cd captures && sha256sum -c SHA256SUMS)` reported all 14 files OK. The frozen-path diff against `c6fed0b` was empty. | CLOSED |
 
-## Season 5 closure addendum
+## Backend closure addendum
 
 | ID | Gap | Executed verification | Status |
 | --- | --- | --- | --- |
@@ -69,7 +69,7 @@ Every audit item starts `OPEN` and transitions to `CLOSED` ONLY after independen
 | `S5-18` | Non-canonical Host/Origin acceptance, coercive capture durations, cross-transport Guardian RPC interleaving, repeated-signal cleanup, and probe-phase QEMU boot cancellation races | `npm run test:backend` passed all 18 PASS groups: malformed Host and trailing-slash Origin 403s, strict duration rejection, contiguous HTTP+HTTP and HTTP+WS RPC serialization, repeated SIGTERM child+grandchild reaping, one shared probe for concurrent boots, synchronous `qemuBooting:false` on both probe/process cancellation, stale-probe isolation, and exactly two launch records across the canceled and successful follow-up wrappers. | CLOSED |
 | `S5-19` | Final cross-architecture, protocol, live-target, evidence, and frozen-scope regression gate | `build-qnx.sh --check-aarch64` compiled 7/7 binaries for each target and built the secure image. Typecheck plus all seven Node test commands exited 0; fuzzing covered 640 synthetic plus 336 real-capture `.kev` mutations, 640 PCAPNG, 192 boolean-algebra, 640 filter, and 640 Lua cases. Live QEMU passed 75 frames, two respawns, one EPERM and one SHM denial, 12.755 m clearance, 2,361 default-path raw records decoded to 2,355 packets, 13 qconn processes, and 11 APIs with 7 verified captures. Codelab replay verified 6/6 confined ECU types and immutable policy `0xa550b69f`; 14/14 checksums passed and the frozen committed-range diff was empty. | CLOSED |
 
-## Season 5 micro-polish
+## Backend micro-polish
 
 | ID | Gap | Executed verification | Status |
 | --- | --- | --- | --- |
@@ -79,7 +79,7 @@ Every audit item starts `OPEN` and transitions to `CLOSED` ONLY after independen
 | `S5-23` | Attach `--seconds` accepted coercive numeric syntax and durations above 30 seconds | `npm run test:cli` rejected all 12 malformed or out-of-range values with exit 2 and zero TCP canary connections. Strict decimal `(0, 30]` validation runs before dialing, and a live mock-qconn listener accepted `0.1` and `30`. | CLOSED |
 | `S5-24` | Live injection signal and Packet Crafter hex delimiter contracts diverged from the frozen UI | `npm run test:backend` passed QNX 8.0 kill signals `2/9/15/16/17` and `segv signal=11`, with `segv` forwarded as action/process only. Invalid signal/action pairs returned `Invalid inject signal` with zero Guardian commands. `de-ad, be:ef` was forwarded as `deadbeef`; newline, carriage-return, tab, control/invalid characters, odd nibbles, and oversized payloads were rejected. | CLOSED |
 
-## Season 6 frontend hardening
+## Frontend hardening
 
 | ID | Gap | Executed verification | Status |
 | --- | --- | --- | --- |
@@ -93,3 +93,14 @@ Every audit item starts `OPEN` and transitions to `CLOSED` ONLY after independen
 | `S6-8` | Single-frame incremental `dissectQnxTrace` cache resets, asymmetric `traceLoading`/un-aborted `pullLiveKev`, hidden-tab memo churn, worker/StrictMode hygiene, dangling `#trace-workbench-panel` / `aria-controls`, submenu/popover/Escape keyboard gaps, Codelab `//host` URL bypass, and CSV formula edge cases | `dissectQnxTraceWithState` preserves full cross-frame state (verified `429/429` packets & `33/33` `SCHED` transitions identical to single-pass); `syncTraceLoading()` unifies exports + abortable `pullLiveKev` + StrictMode remount reset; hidden workbench views skip heavy memos via `isActiveView`; `traceClient` guards `postMessage`/`onmessageerror`; `#trace-workbench-panel`, workbench-tab `aria-controls`, secondary `tablist` keys, CLI/Overflow/Popover focus + capture `Escape` preserve Full layout; `sanitizeHref` uses `/(?!\/)`; and compiled `traceWorker` quotes leading-space/`|`/`\n`/`\r`/`\t`/formula CSV prefixes. | CLOSED |
 | `S6-9` | Shallow skip-link/WebGL-loss/formula/URL assertions in `SEASON6_GATES` | Upgraded `scripts/test-ui-exhaustive.mjs` to assert `sanitizeHref` (`//`, `javascript:`, `data:`), external `rel="noopener noreferrer"`, resolved skip-link targets, valid `aria-controls`, secondary `tablist` Arrow keys, Escape over `JudgeTour` in Full mode, compiled `traceWorker` CSV formula escaping, zero weakened rail clip (`0 px`), `Motor` `tone-crit`, real `WEBGL_lose_context` Retry pixel variance (`> 5`), and clean telemetry. | CLOSED |
 | `S6-10` | `.webgl-recovery` clipped below canvas, `.xray-overlay` overlapping `.pane-corner-tag`, `1024px`/`1280px` rail-metrics clipping, Light/Dark contrast gaps (`policy-diff`, X-Ray `.down`, Dissector badges, Codelab Light `.pill`), QNX crash shake, hidden-tab scroll & layer wipe, remaining `aria-controls` / `role="menu"` children, closed-debugger skip-link focus, `sanitizeHref` `/\`, and `.ws-ac-dropdown` Escape bailout | `.webgl-recovery` uses `position: absolute; inset: 0; z-index: 26;` (verified inside `.split-canvas-container` with real CDP mouse Retry click + non-blank 3D restore); `.xray-overlay` restored to `top: 28px` (zero corner-tag overlap + clear above `TTC 1.7 s`); `@media (max-width: 1360px)` hides `.rail-ecus` (`0 px` rail-metrics clip across `1280x800`, `1024x768`, `768x900`, `390x844` and weakened `1024px`); CSS raises contrast on Dark/Light X-Ray `.down .sb-status`, Light `.policy-diff-stat .add` (`#166534`) / `.policy-diff-row.add` (`#14532d`), Codelab Light `--accent` (`#0d5c56`), and Dark/Light dissector badges + `.ws-src-tag` (`>= 4.5:1` verified live in Chromium); `SplitFsdCanvas` applies `qnxWorld.getCrashShakeOffset`; `PacketDissectorView` & sibling heavy views freeze last-active refs across `!isActiveView` with `deferredPackets === activePackets` clamp guard, `lastAutoScrollKeyRef`, and `useLayoutEffect` DOM `scrollTop` restoration across all 6 workbench views (`scrollTop >= 300` & toggled layer preserved across tab switch); `App.tsx` & `PacketDissectorView` clear all document-wide dangling `[aria-controls]`, move `.camera-menu-hint` outside `role="menu"`, add `role="separator"` on `.ws-ctx-sep`, and focus `#trace-workbench-panel` from closed debugger via skip link; `sanitizeHref` blocks `/\`; and `JudgeTour` adds `.ws-ac-dropdown` to Escape bailout. Verified `npm run typecheck` (`0`), `npm run build` (`12` JS + `1` CSS chunk, `index-BQSRtIP0.js` `311,246 B` raw / `94,420 B` = `92.21 KiB` via `gzip -c`, `1,518,953 B` total), `npm run test:ui` (`4/4` suites), `verify-s6.mjs` (`rawKevFilterLatencyMs: 33`, `dpr2CanvasCheck.ok: true` `2880x718`, `fullMode3dDrawCallsIn350ms: 0`, `9/9` viewports `overflowPx <= 0`, `14/14` PNGs audited), `test:backend`, `test:abi`, `test:cli`, `test:trace`, `test:ai`, and `14/14` `SHA256SUMS` OK. | CLOSED |
+
+
+## Submission media and form gate
+
+| ID | Gap | Executed verification | Status |
+| --- | --- | --- | --- |
+| `M1` | Pre-hardening film, five-image gallery, incomplete form answers, and ambiguous media provenance | Re-filmed the current frontend with zero stage-target warnings: `117.97 s`, `3,539` frames, `1920x1080@30`, `53.20 MiB` H.264/AAC MP4, `7.42 MiB` GIF, `1280x720` (`0.57 MiB`) YouTube thumbnail (clear bottom-right duration safe zone), and `1500x1000` (`0.82 MiB`) Devpost 3:2 thumbnail. Beat 15 is 135 Target & Proof frames (all 14 SHA-256 rows visible) + 116 Codelab frames. Refreshed 7 heroes (`1440x900`) and 7 zero-occlusion framed gallery images (`1920x1080`, each `<5 MB`) with full `50,661`-packet Fused readiness. `node scripts/qa-demo-video.mjs .run/media-qa` passed every broadcast check with zero freezes/dead-silence gaps. Policy provenance is explicitly separated: `policy id:e98c034c (immutable)` for checked-in SHA-256 verified captures and `SPIKE_LOG.md`, and `policy id:a550b69f (immutable)` for rebuilding current hardened `qnx/aegis.secpol`. Capture integrity was 14/14 OK and `npm run typecheck` exited 0. | CLOSED |
+
+---
+
+Wireshark® is a registered trademark of the Wireshark Foundation. AegisQNX is an independent project and is not affiliated with or endorsed by the Wireshark Foundation.

@@ -38,7 +38,7 @@ The same QNX 8.0.0 guest runs both C11 architectures. AegisQNX docks its own **K
 | `rogue_motor` | 103,958 | Collision, 30.50 m/s peak | Safe stop, 12.65 m clearance | `EPERM` on `aegis/motor_write` |
 | `chaos_storm` | 118,415 | SIGKILL, collision | Safe stop, 12.76 m clearance | Two respawns, actuator `EPERM`, LiDAR `ESRCH`, and watchdog hold |
 
-**QNX Global Hackathon targets.** Developer Tooling & Host Tools ($4,000) is the selected submission category. Automotive & Mobility ($4,000) is the alternate category fit under the single-category rule. The eligible prize targets are Grand Prize ($10,000), Best Use of QNX-Specific Technologies ($3,500), Best Codelab / Tutorial ($3,500), and Community Choice. [Official rules](https://qnx.devpost.com/rules)
+**QNX Global Hackathon category.** Developer Tooling & Host Tools is the selected submission category. The project also targets the Best Use of QNX-Specific Technologies and Best Codelab / Tutorial bonus prizes. [Official rules](https://qnx.devpost.com/rules)
 
 ## What it does
 
@@ -52,6 +52,12 @@ The same QNX 8.0.0 guest runs both C11 architectures. AegisQNX docks its own **K
 <td valign="top"><strong>Bring a trace from another QNX project.</strong><br>Discover processes and IPC edges from imported <code>.kev</code>. Use <code>qnxshark</code> to inspect or export <code>.pcapng</code>, or stream a live capture into Wireshark® through the bundled extcap plugin.</td>
 </tr>
 </table>
+
+### Screenshots and submission media
+
+[Devpost 3:2 thumbnail](./assets/devpost-thumbnail.png) · [YouTube 16:9 thumbnail](./assets/youtube-thumbnail.png) · [Complete Devpost answers](./DEVPOST_SUBMISSION.md)
+
+Gallery: [01 Cockpit](./assets/gallery/01-hero-cockpit.png) · [02 Packet Inspector](./assets/gallery/02-fused-wireshark-dissector.png) · [03 X-Ray and scheduler](./assets/gallery/03-chaos-storm-xray-sched.png) · [04 AI Forensics](./assets/gallery/04-ai-forensics-copilot.png) · [05 Target & Proof](./assets/gallery/05-codelab-wireshark-cli.png) · [06 Weakened policy](./assets/gallery/06-policy-sandbox-weakened.png) · [07 Six-step codelab](./assets/gallery/07-codelab-six-steps.png)
 
 ## Architecture
 
@@ -84,7 +90,9 @@ flowchart LR
     class trace,bridge,cockpit,cli evidence
 ```
 
-The immutable `.secpol` confines seven process types and six custom abilities. The LiDAR shares 180 rays in a 1,480 B anonymous object, rendered as 900 vertices across five rings. Its handle is read-only and scoped to the Planner PID. Brake and Motor hold a fail-safe actuator state when their 35 ms watchdogs fire. [QNX policy](./qnx/aegis.secpol) · [QNX sources](./qnx/)
+The immutable `.secpol` confines seven process types and six custom abilities. The LiDAR shares 180 rays in a **1,488 B** anonymous object in the current C11 ABI (`_Static_assert(sizeof(aegis_pointcloud_t) == 1488)` at `qnx/aegis_proto.h:201`), rendered as 900 vertices across five rings. Its handle is read-only and scoped to the Planner PID. Brake and Motor hold a fail-safe actuator state when their 35 ms watchdogs fire. [QNX policy](./qnx/aegis.secpol) · [QNX sources](./qnx/)
+
+**Policy provenance.** The checked-in captures and [SPIKE_LOG.md](./SPIKE_LOG.md) record `policy id:e98c034c (immutable)`. Rebuilding the current hardened policy yields `policy id:a550b69f (immutable)`. `secpolcompile` hashes policy contents per build, so these IDs refer to different policy builds and must not be conflated.
 
 ## Tech stack
 
@@ -173,7 +181,7 @@ source "$HOME/qnx800/qnxsdp-env.sh" && ./scripts/build-qnx.sh --check-aarch64
 python3 scripts/verify-codelab-qemu.py
 ```
 
-[Target proof](./SPIKE_LOG.md) · [Demo timing and shot list](./DEMO_SCRIPT.md) · [Devpost media checklist](./DEVPOST_SUBMISSION.md#media-gallery-checklist)
+[Target proof](./SPIKE_LOG.md) · [Demo timing and shot list](./DEMO_SCRIPT.md) · [Devpost media and form answers](./DEVPOST_SUBMISSION.md)
 
 **Rebuild the launch film.** `npm run build:pages && npm run build:video` films the real cockpit frame by frame under a virtual clock, then mixes narration, synthesized SFX and music to -16 LUFS. Swap in studio narration with `AEGIS_VOICE_DIR=/path/to/takes npm run build:video` (`beat-01.mp3` … `beat-16.mp3`); every beat start, click, camera move, SFX cue, ducking envelope and caption is re-timed from the measured takes. Beats live in [demo-beats.json](./assets/demo-beats.json).
 
@@ -193,7 +201,7 @@ python3 scripts/verify-codelab-qemu.py
 - **QNX Non-Commercial License §4.6(i).** Published comparisons cover the monolithic single-process and five-ECU isolated C11 architectures executing on QNX 8.0.0. Reported outcomes are scenario evidence.
 - **Repository license.** AegisQNX is released under the [MIT License](./LICENSE). QNX SDP components are governed by the QNX Non-Commercial License.
 - **AI disclosure.** AI assisted development, verification tooling, and submission editing. The native evidence comes from QNX guest execution. The offline forensic path cites parsed packets, and the optional bring-your-own-key assistant uses the same trace context.
-- **Launch film audio.** Narration is edge-tts (or studio takes via `AEGIS_VOICE_DIR`); the music bed and every sound effect are synthesized by `scripts/demo-studio-audio.py`, with no third-party samples.
+- **Launch film audio.** The checked-in master uses ElevenLabs `Eleven v4` narration with the Liam voice for all 16 beats, supplied through `AEGIS_VOICE_DIR`; `edge-tts` is the reproducible fallback. The music bed and every sound effect are synthesized by `scripts/demo-studio-audio.py`, with no third-party samples.
 - **Trademarks.** Wireshark® is a registered trademark of the Wireshark Foundation. AegisQNX is an independent project and is not affiliated with or endorsed by the Wireshark Foundation.
 
 <div align="center"><a href="#top">↑ Back to top</a></div>

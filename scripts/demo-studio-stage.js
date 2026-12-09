@@ -136,11 +136,20 @@
       this.cursorEl.style.display = 'none';
       this.fx.appendChild(this.cursorEl);
 
+      const hEl = this.bezel ? this.subject.querySelector('.top-header') : null;
+      this.headerH = hEl ? Math.ceil(hEl.getBoundingClientRect().bottom - this.subject.getBoundingClientRect().top) : 0;
+
       const cam = spec.camStart || { S: 0.9 };
       const start = this.resolveCam(cam);
       this.S = new Spring(start.S, 5.6, 0.95);
       this.fx_ = new Spring(start.fx, 5.6, 0.95);
       this.fy_ = new Spring(start.fy, 5.6, 0.95);
+      this.wantPinTop = start.pinTop;
+      this.lockTop = start.pinTop;
+      this.wantPinBottom = start.pinBottom;
+      this.lockBottom = start.pinBottom;
+      this.wantPinLeft = start.pinLeft;
+      this.wantPinRight = start.pinRight;
       this.driftBase = start.S;
       this.drift = cam.drift ?? 0.012;
       this.driftAcc = 0;
@@ -198,6 +207,7 @@
       const el = this.element(target);
       if (!el) return null;
       const r = el.getBoundingClientRect();
+      if (r.width <= 0 && r.height <= 0) return null;
       const { S, tx, ty } = this.currentXform();
       const ox = tx + (this.seam ? this.seam.dx : 0);
       return { x: (r.left - ox) / S, y: (r.top - ty) / S, w: r.width / S, h: r.height / S };
@@ -223,8 +233,32 @@
         }
       }
       S = clamp(S, c.minS ?? 0.9, c.maxS ?? 1.85);
-      const f = this.clampFocus(S, fx, fy);
-      return { S, fx: f.x, fy: f.y };
+      let f = this.clampFocus(S, fx, fy);
+      let pinTop = false;
+      if (this.headerH > 0) {
+        if (S <= 1.001) {
+          pinTop = true;
+        } else {
+          const loy = CY / S;
+          const hiy = H - loy;
+          const topCrop = f.y - loy;
+          if (topCrop <= 0.5) {
+            f = { x: f.x, y: loy };
+            pinTop = true;
+          } else if (topCrop < this.headerH + 2) {
+            if (topCrop <= this.headerH * 0.65 || loy + this.headerH + 2 > hiy) {
+              f = { x: f.x, y: loy };
+              pinTop = true;
+            } else {
+              f = { x: f.x, y: loy + this.headerH + 2 };
+            }
+          }
+        }
+      }
+      const pinBottom = !pinTop && S > 1.001 && f.y >= (H - CY / S) - 0.5;
+      const pinLeft = S > 1.001 && f.x <= (CX / S) + 0.5;
+      const pinRight = !pinLeft && S > 1.001 && f.x >= (W - CX / S) - 0.5;
+      return { S, fx: f.x, fy: f.y, pinTop, pinBottom, pinLeft, pinRight };
     }
 
     // ---------- events ----------
@@ -239,6 +273,24 @@
             s.omega = ev.omega ?? 5.6;
             s.zeta = ev.zeta ?? 0.95;
           }
+          this.wantPinTop = c.pinTop;
+          if (!c.pinTop) {
+            this.lockTop = false;
+          } else {
+            const curF = this.clampFocus(this.S.x, this.fx_.x, this.fy_.x);
+            const curTopCrop = this.S.x > 1 ? Math.max(0, curF.y - CY / this.S.x) : 0;
+            this.lockTop = this.lockTop || curTopCrop <= 1.5;
+          }
+          this.wantPinBottom = c.pinBottom;
+          if (!c.pinBottom) {
+            this.lockBottom = false;
+          } else {
+            const curF = this.clampFocus(this.S.x, this.fx_.x, this.fy_.x);
+            const curBottomCrop = this.S.x > 1 ? Math.max(0, (H - CY / this.S.x) - curF.y) : 0;
+            this.lockBottom = this.lockBottom || curBottomCrop <= 1.5;
+          }
+          this.wantPinLeft = c.pinLeft;
+          this.wantPinRight = c.pinRight;
           this.driftBase = c.S;
           this.drift = ev.drift ?? 0.012;
           this.driftAcc = 0;
@@ -249,29 +301,33 @@
           const to = this.appPoint(ev.to);
           const start = from === 'right' ? { x: W + 140, y: (ev.fromY ?? 0.6) * H }
             : from === 'left' ? { x: -140, y: (ev.fromY ?? 0.6) * H }
-              : { x: (ev.fromX ?? 0.56) * W, y: H + 150 };
+              : from === 'top' ? { x: (ev.fromX ?? (to ? this.toScreen(to).x / W : 0.56)) * W, y: -150 }
+                : { x: (ev.fromX ?? 0.56) * W, y: H + 150 };
           this.cursor.on = true;
           this.cursor.x = start.x;
           this.cursor.y = start.y;
-          this.cursor.tween = { t0: ev.t, dur: ev.dur ?? 0.85, from: start, to, target: ev.to, ease: 'p3out', arc: ev.arc ?? 0.1 };
+          this.cursor.tween = { t0: ev.t, dur: ev.dur ?? 0.85, from: start, to, lastKnown: to, target: ev.to, ease: 'p3out', arc: ev.arc ?? 0.1 };
           if (!to) this.log.push(`cursorIn target missing ${JSON.stringify(ev.to)}`);
           break;
         }
         case 'move': {
           const to = this.appPoint(ev.to);
           if (!to) this.log.push(`move target missing ${JSON.stringify(ev.to)}`);
-          this.cursor.tween = { t0: ev.t, dur: ev.dur ?? 0.7, from: { x: this.cursor.x, y: this.cursor.y }, to, target: ev.to, ease: ev.ease || 'p3io', arc: ev.arc ?? 0.08 };
+          this.cursor.tween = { t0: ev.t, dur: ev.dur ?? 0.7, from: { x: this.cursor.x, y: this.cursor.y }, to, lastKnown: to, target: ev.to, ease: ev.ease || 'p3io', arc: ev.arc ?? 0.08 };
           break;
         }
         case 'cursorOut': {
           const dir = ev.dir || 'bottom';
-          const to = dir === 'left' ? { x: -220, y: this.cursor.y + 120 } : dir === 'right' ? { x: W + 220, y: this.cursor.y + 80 } : { x: this.cursor.x + 60, y: H + 220 };
+          const to = dir === 'left' ? { x: -220, y: this.cursor.y + 120 }
+            : dir === 'right' ? { x: W + 220, y: this.cursor.y + 80 }
+              : dir === 'top' ? { x: this.cursor.x, y: -180 }
+                : { x: this.cursor.x + 60, y: H + 220 };
           this.cursor.tween = { t0: ev.t, dur: ev.dur ?? 0.55, from: { x: this.cursor.x, y: this.cursor.y }, screenTo: to, ease: 'p2in', arc: 0.05, exit: true };
           break;
         }
         case 'click': {
           this.cursor.press = { t0: ev.t };
-          this.ripples.push({ t0: ev.t, x: this.cursor.x, y: this.cursor.y, el: null });
+          this.ripples.push({ t0: ev.t, dur: ev.rippleDur ?? 0.5, x: this.cursor.x, y: this.cursor.y, el: null });
           const el = this.element(ev.target);
           if (ev.target && !el) this.log.push(`click target missing ${JSON.stringify(ev.target)}`);
           if (el && ev.action !== 'none') {
@@ -324,15 +380,36 @@
           break;
         }
         case 'kicker': {
-          if (this.kicker) this.kicker.out = ev.t;
+          const hold = this.spec.kickerHold ?? 3.4;
+          let prev = this.kicker;
+          if (prev) {
+            if (prev.prev) {
+              prev.prev.el.remove();
+              prev.prev.dismissed = true;
+              prev.prev = null;
+            }
+            if (prev.dismissed || ev.t - prev.t0 >= hold + 0.3) {
+              prev.el.remove();
+              prev.dismissed = true;
+              prev = null;
+            } else {
+              prev.out = ev.t;
+              prev.startOp = Number.parseFloat(prev.el.style.opacity || '1') || 0;
+              if (prev.startOp <= 0.01) {
+                prev.el.remove();
+                prev.dismissed = true;
+                prev = null;
+              }
+            }
+          }
           const el = document.createElement('div');
           el.className = 'st-kicker';
+          el.style.opacity = '0';
           el.innerHTML = '<b></b><span></span>';
           el.querySelector('b').textContent = ev.num;
           el.querySelector('span').textContent = ev.text;
           this.ui.appendChild(el);
-          const prev = this.kicker;
-          this.kicker = { el, t0: ev.t, out: null, prev };
+          this.kicker = { el, t0: ev.t, out: null, prev, dismissed: false };
           break;
         }
         case 'lower': {
@@ -372,10 +449,41 @@
       }
       if (dt > 0) {
         this.driftAcc += dt;
-        if (this.driftBase) this.S.target = clamp(this.driftBase * (1 + this.drift * this.driftAcc), 0.9, 2.6);
+        if (this.driftBase) {
+          this.S.target = clamp(this.driftBase * (1 + this.drift * this.driftAcc), 0.9, 2.6);
+          if (this.wantPinTop) {
+            this.fy_.target = this.S.target > 1 ? CY / this.S.target : CY;
+          } else if (this.wantPinBottom) {
+            this.fy_.target = this.S.target > 1 ? H - CY / this.S.target : CY;
+          }
+          if (this.wantPinLeft) {
+            this.fx_.target = this.S.target > 1 ? CX / this.S.target : CX;
+          } else if (this.wantPinRight) {
+            this.fx_.target = this.S.target > 1 ? W - CX / this.S.target : CX;
+          }
+        }
         this.S.step(dt);
         this.fx_.step(dt);
         this.fy_.step(dt);
+        if (this.lockTop) {
+          this.fy_.snap(this.S.x > 1 ? CY / this.S.x : CY);
+        } else if (this.wantPinTop) {
+          const curF = this.clampFocus(this.S.x, this.fx_.x, this.fy_.x);
+          const curTopCrop = this.S.x > 1 ? Math.max(0, curF.y - CY / this.S.x) : 0;
+          if (curTopCrop <= 1.0 && Math.abs(this.fy_.v) < 60) {
+            this.lockTop = true;
+            this.fy_.snap(this.S.x > 1 ? CY / this.S.x : CY);
+          }
+        } else if (this.lockBottom) {
+          this.fy_.snap(this.S.x > 1 ? H - CY / this.S.x : CY);
+        } else if (this.wantPinBottom) {
+          const curF = this.clampFocus(this.S.x, this.fx_.x, this.fy_.x);
+          const curBottomCrop = this.S.x > 1 ? Math.max(0, (H - CY / this.S.x) - curF.y) : 0;
+          if (curBottomCrop <= 1.0 && Math.abs(this.fy_.v) < 60) {
+            this.lockBottom = true;
+            this.fy_.snap(this.S.x > 1 ? H - CY / this.S.x : CY);
+          }
+        }
       }
       this.updateSeam(t);
       this.applyCamera();
@@ -435,7 +543,9 @@
         let to = tw.screenTo;
         if (!to) {
           const live = tw.target ? this.appPoint(tw.target) : null;
-          const p = live || tw.to;
+          if (live) tw.lastKnown = live;
+          else if (!tw.lastKnown && tw.to) tw.lastKnown = tw.to;
+          const p = live || tw.lastKnown || tw.to;
           to = p ? this.toScreen(p) : tw.from;
           to = { x: to.x - 0, y: to.y };
         }
@@ -469,21 +579,25 @@
     updateRipples(t) {
       for (const r of this.ripples) {
         const d = t - r.t0;
+        const dur = r.dur ?? 0.5;
+        if (d >= dur) {
+          r.el?.remove();
+          continue;
+        }
         if (!r.el) {
           r.el = document.createElement('div');
           r.el.className = 'st-ripple';
           this.fx.insertBefore(r.el, this.cursorEl);
         }
-        const k = clamp(d / 0.5, 0, 1);
+        const k = clamp(d / dur, 0, 1);
         const size = 1 + 5.2 * EASE.p3out(k);
         r.el.style.left = `${r.x}px`;
         r.el.style.top = `${r.y}px`;
         r.el.style.transform = `scale(${size.toFixed(3)})`;
         r.el.style.opacity = String((1 - k) * 0.95);
         r.el.style.borderWidth = `${(4 / size + 0.6).toFixed(2)}px`;
-        if (k >= 1) r.el.remove();
       }
-      this.ripples = this.ripples.filter((r) => t - r.t0 < 0.5);
+      this.ripples = this.ripples.filter((r) => t - r.t0 < (r.dur ?? 0.5));
     }
     updateBadges(t) {
       for (const [id, b] of this.badges) {
@@ -511,15 +625,31 @@
       const d = t - k.t0;
       const prev = k.prev;
       if (prev) {
-        const dp = clamp(d / 0.26, 0, 1);
-        prev.el.style.opacity = String(1 - Math.min(1, dp / 0.6));
-        prev.el.style.transform = `translateX(${(-60 * EASE.p4in(dp)).toFixed(1)}px)`;
-        if (dp >= 1) { prev.el.remove(); k.prev = null; }
+        if (prev.dismissed) {
+          prev.el.remove();
+          k.prev = null;
+        } else {
+          const dp = clamp(d / 0.26, 0, 1);
+          const baseOp = prev.startOp ?? 1;
+          prev.el.style.opacity = String(baseOp * (1 - Math.min(1, dp / 0.6)));
+          prev.el.style.transform = `translateX(${(-60 * EASE.p4in(dp)).toFixed(1)}px)`;
+          if (dp >= 1) {
+            prev.el.remove();
+            prev.dismissed = true;
+            k.prev = null;
+          }
+        }
       }
+      if (k.dismissed) return;
       const de = clamp((d - 0.12) / 0.32, 0, 1);
       const hold = this.spec.kickerHold ?? 3.4;
       if (d > hold) {
         const dx = clamp((d - hold) / 0.3, 0, 1);
+        if (dx >= 1) {
+          k.el.remove();
+          k.dismissed = true;
+          return;
+        }
         k.el.style.opacity = String(1 - dx);
         k.el.style.transform = `translateX(${(-60 * EASE.p4in(dx)).toFixed(1)}px)`;
         return;

@@ -21,7 +21,7 @@ Your touchscreen and your emergency brakes can share one computer. In the verifi
 | 00:16 | 03 Five locked rooms | Pull back, cursor clicks **X-Ray**; camera lands on the five sandbox cards and the cursor sweeps sensors → planner → motor → brakes → touchscreen. |
 | 00:25 | 04 The key list | Cut-the-curve into **Policy Sandbox**. Badge **NO KEY · touchscreen → motor** beside the chapter marker. |
 | 00:31 | 05 One line changes | Click flips the switch; camera to the allow-list diff (**+1 line**); cursor presses **Test Policy in Live Sandbox**. |
-| 00:36 | 06 Simulated replay | Both lanes stay on screen through impact, then the camera moves to the outcome table: **35 mph** (protected car, key handed over) and **73 mph** (single-program car). Browser prediction, labeled as such. |
+| 00:36 | 06 Simulated replay | Both lanes stay on screen through the collision snap, QNX shockwave/shake, `COLLIDED (POLICY WEAKENED)` and `Hijacked +350`; the camera then moves to the outcome table: **35 mph** (QNX lane, key handed over) and **73 mph** (single-program car). Browser prediction, labeled as such. |
 | 00:43 | 07 Key taken back | Cursor presses **Restore Secure**; bezel shows **DENIED** while the table reads `EPERM · 0 N·m TORQUE_CUT` with a confirm chime. |
 | 00:49 | 08 A really bad day | Cut to Chaos Storm in X-Ray; cursor presses **Play**; camera holds the five cards together as they flip to *Restarted*, *Motor EPERM*, *Blocked EPERM*, *SPORADIC p2*. |
 | 00:58 | 09 Lifeguards | Camera to the stopped car and its telemetry rail: **AEB 100%**, **0 N·m**, **2 restarts**. |
@@ -30,7 +30,8 @@ Your touchscreen and your emergency brakes can share one computer. In the verifi
 | 01:20 | 12 The refusal | Click the refused `DCMD_AEGIS_SET_CMD` row (**REFUSED** badge), click `brake_pct`, camera pushes into the highlighted hex bytes. |
 | 01:28 | 13 AI Forensics | Cut to **AI Forensics**; click *Why did QNX stop safely?* and **Diagnose**; camera moves down to the causal timeline; click **#14553 · T22** to jump to the packet. |
 | 01:36 | 14 Any QNX trace | Back to **AI Forensics**, click **Try generic .kev**; the discovery card switches to **IMPORTED TRACE** (chime) and maps `sensor_hub`, `nav_daemon`, `rogue_app`, `log_sink`, `watchdogd`. |
-| 01:43 | 15 Rebuild it | Cut to the six-step codelab; cursor clicks step 2 and the camera pushes into `./scripts/build-qnx.sh --check-aarch64`. |
+| 01:43–01:48 | 15a Verified QNX 8 target | **135 frames** in Target & Proof: real QNX 8.0.0 QEMU process table (`pidin -f antWp` and secpol types), `SECPOL IMMUTABLE`, six custom abilities, and 14/14 SHA-256 rows; bezel badge **QNX 8.0.0 · immutable secpol · 14 SHA-256**. Cut-the-curve seam out during the narration breath. |
+| 01:48–01:52 | 15b Six-step codelab | **116 frames** cutting into the Dark six-step codelab; cursor clicks step 2, the body scrolls cleanly, and the camera pushes into `./scripts/build-qnx.sh --check-aarch64` with badge **6 steps · free codelab**. |
 | 01:52 | 16 AegisQNX | End card: split-screen Chaos Storm replay, wordmark, 12.76 m · 118,415 · 14 count-ups, cockpit and codelab URLs; music swells. |
 
 ## Spoken narration
@@ -87,7 +88,9 @@ npm run build:pages
 npm run build:video                                   # edge-tts narration, cached in .run/tts
 AEGIS_VOICE_DIR=/path/to/takes npm run build:video    # studio narration: beat-01.mp3 … beat-16.mp3
 node scripts/build-demo-video.mjs --skip-capture      # re-mix and re-mux without re-filming
-node scripts/build-demo-video.mjs --scene=policy      # preview one scene
+node scripts/build-demo-video.mjs --scene=policy      # preview the weakened-policy sequence
+node scripts/build-demo-video.mjs --scene=proof       # preview Beat 15a (135 frames)
+node scripts/build-demo-video.mjs --scene=codelab     # preview Beat 15b (116 frames)
 ```
 
 With `AEGIS_VOICE_DIR`, every beat duration is probed with `ffprobe`; beat starts, frame counts, cursor glides, clicks, spring camera targets, seams, SFX cues, the music ducking envelope, chapters and captions all move with the takes. Record one take per beat with about 0.1 s of room tone at each end.
@@ -95,7 +98,7 @@ With `AEGIS_VOICE_DIR`, every beat duration is probed with `ffprobe`; beat start
 ## Rehearsal checklist
 
 - [ ] Run the teleprompter once with the film muted, once reading live over the cockpit.
-- [ ] Pre-open the cockpit, the verified Chaos Storm replay, the Policy Sandbox, AI Forensics and codelab step 2.
+- [ ] Pre-open the cockpit, the verified Chaos Storm replay, the Policy Sandbox, AI Forensics, Target & Proof, and codelab step 2.
 - [ ] Silence notifications, close unrelated tabs, and check playback and captions on the presentation display.
 - [ ] Memorize the opening question and the close, “Follow a fault from the road, all the way to the packet.”
 - [ ] Answer Q&A in one sentence first, then open one packet, command output, or fixture as proof.
