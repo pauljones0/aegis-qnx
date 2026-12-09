@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { TelemetryFrame } from '../../types';
 
 interface SchedulerTimelineViewProps {
@@ -65,8 +65,6 @@ const SCHED_H = TRACKS.length * ROW_STEP;
 const PLOT_LEFT = 0;
 const SCHED_PLOT_W = SCHED_W;
 
-const EMPTY_FRAMES: TelemetryFrame[] = [];
-
 export function SchedulerTimelineView({
   frames,
   frame,
@@ -76,7 +74,9 @@ export function SchedulerTimelineView({
   onSeek,
   onBrushTickRange,
 }: SchedulerTimelineViewProps) {
-  const activeFrames = isActiveView ? frames : EMPTY_FRAMES;
+  const frozenFramesRef = useRef(frames);
+  if (isActiveView) frozenFramesRef.current = frames;
+  const activeFrames = frozenFramesRef.current;
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [dragStartIdx, setDragStartIdx] = useState<number | null>(null);
   const [dragCurIdx, setDragCurIdx] = useState<number | null>(null);

@@ -193,6 +193,15 @@ export function App() {
   const cameraBtnRef = useRef<HTMLButtonElement | null>(null);
   const cockpitRef = useRef<HTMLElement | null>(null);
   const pressedKeysRef = useRef<Set<string>>(new Set());
+  const pendingWorkbenchFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (!traceOpen || !pendingWorkbenchFocusRef.current) return;
+    pendingWorkbenchFocusRef.current = false;
+    window.requestAnimationFrame(() => {
+      document.getElementById('trace-workbench-panel')?.focus();
+    });
+  }, [traceOpen]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -596,8 +605,16 @@ export function App() {
         <a
           className="skip-link"
           href="#trace-workbench-panel"
-          onClick={() => {
-            if (!traceOpen) setTraceOpen(true);
+          onClick={(e) => {
+            if (!traceOpen) {
+              e.preventDefault();
+              pendingWorkbenchFocusRef.current = true;
+              setTraceOpen(true);
+            } else {
+              window.requestAnimationFrame(() => {
+                document.getElementById('trace-workbench-panel')?.focus();
+              });
+            }
           }}
         >
           Skip to kernel debugger
@@ -808,7 +825,7 @@ export function App() {
               onClick={() => setCameraMenuOpen((v) => !v)}
               aria-expanded={cameraMenuOpen}
               aria-haspopup="menu"
-              aria-controls="camera-preset-menu"
+              aria-controls={cameraMenuOpen ? 'camera-preset-menu' : undefined}
               aria-label="Camera preset"
             >
               <Camera size={12} aria-hidden="true" />
@@ -817,51 +834,53 @@ export function App() {
             </button>
 
             {cameraMenuOpen && (
-              <div
-                id="camera-preset-menu"
-                className="camera-menu"
-                role="menu"
-                aria-label="Camera presets"
-                onKeyDown={(e) => {
-                  const items = Array.from(
-                    e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
-                  );
-                  const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    items[(curIdx + 1 + items.length) % items.length]?.focus();
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    items[(curIdx - 1 + items.length) % items.length]?.focus();
-                  } else if (e.key === 'Home') {
-                    e.preventDefault();
-                    items[0]?.focus();
-                  } else if (e.key === 'End') {
-                    e.preventDefault();
-                    items[items.length - 1]?.focus();
-                  } else if (e.key === 'Tab') {
-                    setCameraMenuOpen(false);
-                  }
-                }}
-              >
-                {CAMERA_ORDER.map((camId) => (
-                  <button
-                    key={camId}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={cameraPreset === camId}
-                    className={`camera-menu-item ${cameraPreset === camId ? 'active' : ''}`}
-                    onClick={() => {
-                      setCameraPreset(camId);
-                      setCameraResetNonce((nonce) => nonce + 1);
+              <div className="camera-menu">
+                <div
+                  id="camera-preset-menu"
+                  className="camera-menu-list"
+                  role="menu"
+                  aria-label="Camera presets"
+                  onKeyDown={(e) => {
+                    const items = Array.from(
+                      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+                    );
+                    const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      items[(curIdx + 1 + items.length) % items.length]?.focus();
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      items[(curIdx - 1 + items.length) % items.length]?.focus();
+                    } else if (e.key === 'Home') {
+                      e.preventDefault();
+                      items[0]?.focus();
+                    } else if (e.key === 'End') {
+                      e.preventDefault();
+                      items[items.length - 1]?.focus();
+                    } else if (e.key === 'Tab') {
                       setCameraMenuOpen(false);
-                      cameraBtnRef.current?.focus();
-                    }}
-                  >
-                    <span>{CAMERA_PRESETS[camId].label}</span>
-                    {cameraPreset === camId && <Check size={12} aria-hidden="true" />}
-                  </button>
-                ))}
+                    }
+                  }}
+                >
+                  {CAMERA_ORDER.map((camId) => (
+                    <button
+                      key={camId}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={cameraPreset === camId}
+                      className={`camera-menu-item ${cameraPreset === camId ? 'active' : ''}`}
+                      onClick={() => {
+                        setCameraPreset(camId);
+                        setCameraResetNonce((nonce) => nonce + 1);
+                        setCameraMenuOpen(false);
+                        cameraBtnRef.current?.focus();
+                      }}
+                    >
+                      <span>{CAMERA_PRESETS[camId].label}</span>
+                      {cameraPreset === camId && <Check size={12} aria-hidden="true" />}
+                    </button>
+                  ))}
+                </div>
                 <div className="camera-menu-hint">Drag 3D to orbit · Dbl-click reset</div>
               </div>
             )}

@@ -30,7 +30,7 @@ export function sanitizeHref(raw) {
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
     .trim();
-  if (/^(https?:\/\/|\/(?!\/)|#|\.\.?\/)/i.test(decoded)) {
+  if (/^(https?:\/\/|\/(?![\/\\])|#|\.\.?\/)/i.test(decoded)) {
     return decoded;
   }
   return '#';
@@ -240,9 +240,9 @@ function buildCodelabHtml() {
       --header-bg: rgba(248,250,252,0.94);
       --ink: #0f172a;
       --muted: #475569;
-      --accent: #0f766e;
-      --accent-soft: rgba(15,118,110,0.12);
-      --accent-border: rgba(15,118,110,0.34);
+      --accent: #0d5c56;
+      --accent-soft: rgba(13,92,86,0.12);
+      --accent-border: rgba(13,92,86,0.34);
       --border: rgba(15,23,42,0.14);
       --focus-ring: #0369a1;
       --scroll-track: rgba(15,23,42,0.06);

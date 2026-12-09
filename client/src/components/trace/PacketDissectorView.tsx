@@ -48,7 +48,6 @@ interface PacketDissectorViewProps {
 type SortColumn = 'no' | 'delta' | 'time' | 'src' | 'proto' | 'err';
 
 const ROW_HEIGHT = 24;
-const EMPTY_PKTS: QnxTracePacket[] = [];
 
 function toHexByte(b: number): string {
   return b.toString(16).padStart(2, '0');
@@ -125,7 +124,15 @@ export function PacketDissectorView({
   const hexCopyTimerRef = useRef<number | null>(null);
   const scrollRafRef = useRef(0);
   const pendingScrollTopRef = useRef(0);
-  const activePackets = isActiveView ? packets : EMPTY_PKTS;
+  const savedListScrollTopRef = useRef(0);
+  const savedProtoScrollTopRef = useRef(0);
+  const savedHexScrollTopRef = useRef(0);
+  const lastAutoScrollKeyRef = useRef('');
+  const isActiveViewRef = useRef(isActiveView);
+  isActiveViewRef.current = isActiveView;
+  const frozenPacketsRef = useRef(packets);
+  if (isActiveView) frozenPacketsRef.current = packets;
+  const activePackets = frozenPacketsRef.current;
   const deferredPackets = useDeferredValue(activePackets);
 
   const [sortCol, setSortCol] = useState<SortColumn | null>(null);
@@ -289,6 +296,8 @@ export function PacketDissectorView({
 
   // Reset scroll offset when filter/sort changes so filtered rows are never blank below fold
   useEffect(() => {
+    savedListScrollTopRef.current = 0;
+    pendingScrollTopRef.current = 0;
     setScrollTop(0);
     if (listWrapRef.current) {
       listWrapRef.current.scrollTop = 0;
@@ -297,17 +306,22 @@ export function PacketDissectorView({
 
   // Clamp scroll offset if switching to a smaller dataset shrinks total height below current viewport
   useEffect(() => {
-    if (!isActiveView) return;
+    if (!isActiveView || deferredPackets !== activePackets) return;
     const maxScroll = Math.max(0, sortedPackets.length * ROW_HEIGHT - viewportHeight + 28);
     if (scrollTop > maxScroll) {
+      savedListScrollTopRef.current = maxScroll;
+      pendingScrollTopRef.current = maxScroll;
       setScrollTop(maxScroll);
       if (listWrapRef.current) listWrapRef.current.scrollTop = maxScroll;
     }
-  }, [isActiveView, sortedPackets.length, viewportHeight, scrollTop]);
+  }, [isActiveView, deferredPackets, activePackets, sortedPackets.length, viewportHeight, scrollTop]);
 
   // Keep selected packet scrolled into virtual viewport when moved by 3D playhead, arrows, filter clear, sort, or trace switch
   useEffect(() => {
-    if (!isActiveView) return;
+    if (!isActiveView || deferredPackets !== activePackets) return;
+    const autoScrollKey = `${selectedIndex}|${selectedPacketNo ?? ''}|${filterExpr}|${sortCol ?? ''}|${sortAsc ? 1 : 0}`;
+    if (lastAutoScrollKeyRef.current === autoScrollKey) return;
+    lastAutoScrollKeyRef.current = autoScrollKey;
     const el = listWrapRef.current;
     if (!el || selectedIndex < 0 || el.clientHeight <= 28) return;
     const rowTop = selectedIndex * ROW_HEIGHT;
@@ -316,22 +330,49 @@ export function PacketDissectorView({
     const viewBot = viewTop + el.clientHeight - headerH - ROW_HEIGHT;
     if (rowTop < viewTop) {
       el.scrollTop = rowTop;
+      savedListScrollTopRef.current = el.scrollTop;
+      pendingScrollTopRef.current = el.scrollTop;
       setScrollTop(el.scrollTop);
     } else if (rowTop > viewBot) {
       const target = Math.max(0, rowTop - el.clientHeight + headerH + ROW_HEIGHT * 2);
       el.scrollTop = target;
+      savedListScrollTopRef.current = el.scrollTop;
+      pendingScrollTopRef.current = el.scrollTop;
       setScrollTop(el.scrollTop);
     }
-  }, [isActiveView, selectedIndex, selectedPacketNo, filterExpr, sortCol, sortAsc]);
+  }, [isActiveView, deferredPackets, activePackets, selectedIndex, selectedPacketNo, filterExpr, sortCol, sortAsc]);
+
+  // Restore saved DOM scroll offsets when returning from another tab (display:none resets browser scrollTop to 0)
+  useLayoutEffect(() => {
+    if (!isActiveView) return;
+    const listEl = listWrapRef.current;
+    if (listEl) {
+      const h = listEl.clientHeight > 40 ? listEl.clientHeight : viewportHeight;
+      const maxScroll = Math.max(0, sortedPackets.length * ROW_HEIGHT - h + 28);
+      const restored = Math.min(savedListScrollTopRef.current, maxScroll);
+      listEl.scrollTop = restored;
+      pendingScrollTopRef.current = restored;
+      savedListScrollTopRef.current = restored;
+      setScrollTop(restored);
+    }
+    if (protoScrollRef.current) {
+      protoScrollRef.current.scrollTop = savedProtoScrollTopRef.current;
+    }
+    if (hexScrollRef.current) {
+      hexScrollRef.current.scrollTop = savedHexScrollTopRef.current;
+    }
+  }, [isActiveView]);
 
   // Live tail: scroll to bottom cleanly and keep virtualizer synced with DOM offset
   useEffect(() => {
-    if (!isActiveView || !liveTail || !listWrapRef.current) return;
+    if (!isActiveView || !liveTail || !listWrapRef.current || deferredPackets !== activePackets) return;
     const el = listWrapRef.current;
     const target = Math.max(0, sortedPackets.length * ROW_HEIGHT - el.clientHeight + 28);
     el.scrollTop = target;
+    savedListScrollTopRef.current = el.scrollTop;
+    pendingScrollTopRef.current = el.scrollTop;
     setScrollTop(el.scrollTop);
-  }, [isActiveView, liveTail, sortedPackets.length]);
+  }, [isActiveView, liveTail, deferredPackets, activePackets, sortedPackets.length]);
 
   // Reset inspection state ONLY when selected packet number changes (prevents 85ms tick loop collapse)
   const selectedPktRef = useRef<QnxTracePacket | null>(null);
@@ -353,6 +394,10 @@ export function PacketDissectorView({
 
   // Clear stale Diff, Stream & Crafter ONLY when trace epoch/source changes (not sandbox tick append)
   useEffect(() => {
+    savedListScrollTopRef.current = 0;
+    savedProtoScrollTopRef.current = 0;
+    savedHexScrollTopRef.current = 0;
+    lastAutoScrollKeyRef.current = '';
     setDiffBasePkt(null);
     setDiffTargetPkt(null);
     setStreamCenterPkt(null);
@@ -364,6 +409,8 @@ export function PacketDissectorView({
   // Reset transient Crafter subpane & context menu when switching away from Packet Dissector
   useEffect(() => {
     if (!isActiveView) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = 0;
       setCrafterOpen(false);
       setCtxMenu(null);
     }
@@ -857,7 +904,7 @@ export function PacketDissectorView({
             role="combobox"
             aria-autocomplete="list"
             aria-expanded={acOpen && completions.length > 0}
-            aria-controls="ws-filter-completions"
+            aria-controls={acOpen && completions.length > 0 ? 'ws-filter-completions' : undefined}
             aria-activedescendant={acOpen && completions[acIdx] ? `ws-filter-option-${acIdx}` : undefined}
             spellCheck={false}
           />
@@ -996,11 +1043,14 @@ export function PacketDissectorView({
           tabIndex={0}
           onKeyDown={handleTableKeyDown}
           onScroll={(e) => {
+            if (!isActiveViewRef.current) return;
             const el = e.currentTarget;
+            savedListScrollTopRef.current = el.scrollTop;
             pendingScrollTopRef.current = el.scrollTop;
             if (scrollRafRef.current === 0) {
               scrollRafRef.current = requestAnimationFrame(() => {
                 scrollRafRef.current = 0;
+                if (!isActiveViewRef.current) return;
                 setScrollTop(pendingScrollTopRef.current);
               });
             }
@@ -1329,7 +1379,7 @@ export function PacketDissectorView({
                 </div>
               </div>
             ) : (
-              <div id="ws-subpanel-tree" role="tabpanel" aria-labelledby="ws-subtab-tree" ref={protoScrollRef} className="ws-proto-scroll" onMouseLeave={() => setHoveredSlice(null)}>
+              <div id="ws-subpanel-tree" role="tabpanel" aria-labelledby="ws-subtab-tree" ref={protoScrollRef} className="ws-proto-scroll" onScroll={(e) => { if (isActiveViewRef.current) savedProtoScrollTopRef.current = e.currentTarget.scrollTop; }} onMouseLeave={() => setHoveredSlice(null)}>
                 {!selectedPacket ? (
                   <div className="ws-empty-subpane">Select a packet above to inspect QNX credentials and C11 fields.</div>
                 ) : (
@@ -1427,7 +1477,7 @@ export function PacketDissectorView({
               )}
             </div>
 
-            <div ref={hexScrollRef} className="ws-hex-scroll mono" onMouseLeave={() => setHoveredSlice(null)}>
+            <div ref={hexScrollRef} className="ws-hex-scroll mono" onScroll={(e) => { if (isActiveViewRef.current) savedHexScrollTopRef.current = e.currentTarget.scrollTop; }} onMouseLeave={() => setHoveredSlice(null)}>
               {!selectedPacket ? (
                 <div className="ws-empty-subpane">No frame selected.</div>
               ) : (
@@ -1606,7 +1656,7 @@ export function PacketDissectorView({
               Compare #{diffBasePkt.no} vs #{ctxMenu.pkt.no}
             </button>
           )}
-          <div className="ws-ctx-sep" />
+          <div className="ws-ctx-sep" role="separator" />
           <button
             type="button"
             role="menuitem"

@@ -84,7 +84,7 @@ export function JudgeTour({ step, onPrev, onNext, onExit, onJump }: JudgeTourPro
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (document.querySelector('.ws-context-menu, .ws-modal, .camera-menu, .ws-cli-hints, .ws-fault-overflow-menu, .xray-popover')) return;
+      if (document.querySelector('.ws-context-menu, .ws-modal, .camera-menu, .ws-cli-hints, .ws-fault-overflow-menu, .xray-popover, .ws-ac-dropdown')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       onExit();

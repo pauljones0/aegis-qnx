@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 import {
   Activity,
   Binary,
@@ -159,6 +159,35 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
   );
   useEffect(() => {
     setActivatedViews((current) => current.includes(view) ? current : [...current, view]);
+  }, [view]);
+
+  const panelScrollsRef = useRef<Map<TraceViewId, Map<HTMLElement, number>>>(new Map());
+  const activeViewRef = useRef(view);
+  activeViewRef.current = view;
+
+  const handlePanelScrollCapture = (tabId: TraceViewId, e: UIEvent<HTMLDivElement>) => {
+    if (activeViewRef.current !== tabId) return;
+    const target = e.target;
+    if (!(target instanceof HTMLElement)) return;
+    let map = panelScrollsRef.current.get(tabId);
+    if (!map) {
+      map = new Map();
+      panelScrollsRef.current.set(tabId, map);
+    }
+    map.set(target, target.scrollTop);
+  };
+
+  useLayoutEffect(() => {
+    if (view === 'packets') return;
+    const saved = panelScrollsRef.current.get(view);
+    if (!saved) return;
+    for (const [el, top] of Array.from(saved.entries())) {
+      if (!el.isConnected) {
+        saved.delete(el);
+        continue;
+      }
+      el.scrollTop = top;
+    }
   }, [view]);
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
@@ -396,7 +425,7 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
           </div>
         )}
         {activatedViews.includes('flow') && (
-          <div id="wb-panel-flow" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-flow" hidden={view !== 'flow'}>
+          <div id="wb-panel-flow" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-flow" hidden={view !== 'flow'} onScrollCapture={(e) => handlePanelScrollCapture('flow', e)}>
             <Suspense fallback={<div className="ws-view-loading" role="status">Loading IPC Flow Graph…</div>}>
               <IpcFlowGraphView
                 packets={packets}
@@ -428,7 +457,7 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
           </div>
         )}
         {activatedViews.includes('sched') && (
-          <div id="wb-panel-sched" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-sched" hidden={view !== 'sched'}>
+          <div id="wb-panel-sched" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-sched" hidden={view !== 'sched'} onScrollCapture={(e) => handlePanelScrollCapture('sched', e)}>
             <Suspense fallback={<div className="ws-view-loading" role="status">Loading Scheduler &amp; EV Curves…</div>}>
               <SchedulerTimelineView
                 frames={frames}
@@ -443,7 +472,7 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
           </div>
         )}
         {activatedViews.includes('policy') && (
-          <div id="wb-panel-policy" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-policy" hidden={view !== 'policy'}>
+          <div id="wb-panel-policy" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-policy" hidden={view !== 'policy'} onScrollCapture={(e) => handlePanelScrollCapture('policy', e)}>
             <Suspense fallback={<div className="ws-view-loading" role="status">Loading Policy Sandbox…</div>}>
               <PolicySandboxView
                 sessionMode={sessionMode}
@@ -461,7 +490,7 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
           </div>
         )}
         {activatedViews.includes('copilot') && (
-          <div id="wb-panel-copilot" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-copilot" hidden={view !== 'copilot'}>
+          <div id="wb-panel-copilot" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-copilot" hidden={view !== 'copilot'} onScrollCapture={(e) => handlePanelScrollCapture('copilot', e)}>
             <Suspense fallback={<div className="ws-view-loading" role="status">Loading AI Forensics…</div>}>
               <AiForensicsView
                 packets={packets}
@@ -491,7 +520,7 @@ export const QnxKernelTraceWorkbench = memo(function QnxKernelTraceWorkbench({
           </div>
         )}
         {activatedViews.includes('proof') && (
-          <div id="wb-panel-proof" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-proof" hidden={view !== 'proof'}>
+          <div id="wb-panel-proof" className="trace-view-panel" role="tabpanel" aria-labelledby="wb-tab-proof" hidden={view !== 'proof'} onScrollCapture={(e) => handlePanelScrollCapture('proof', e)}>
             <Suspense fallback={<div className="ws-view-loading" role="status">Loading Target &amp; Proof…</div>}>
               <CryptographicProofView
                 evidence={evidence}

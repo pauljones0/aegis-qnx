@@ -67,8 +67,6 @@ function writeSessionItem(key: string, val: string): void {
   }
 }
 
-const EMPTY_PKTS: Array<Record<string, unknown>> = [];
-
 export function AiForensicsView({
   packets,
   scenario,
@@ -115,9 +113,17 @@ export function AiForensicsView({
   const [byokModel, setByokModel] = useState(() => readSessionItem('aegis_byok_model', 'gpt-4o-mini'));
   const [byokKey, setByokKey] = useState(() => readSessionItem('aegis_byok_key', ''));
 
-  const pktList = isActiveView ? (packets as unknown as Array<Record<string, unknown>>) : EMPTY_PKTS;
-  const activeSourceLabel = isActiveView ? traceSourceLabel : '';
-  const activeScenario = isActiveView ? scenario : 'baseline_cruise';
+  const frozenPktsRef = useRef(packets as unknown as Array<Record<string, unknown>>);
+  const frozenSourceRef = useRef(traceSourceLabel);
+  const frozenScenarioRef = useRef(scenario);
+  if (isActiveView) {
+    frozenPktsRef.current = packets as unknown as Array<Record<string, unknown>>;
+    frozenSourceRef.current = traceSourceLabel;
+    frozenScenarioRef.current = scenario;
+  }
+  const pktList = frozenPktsRef.current;
+  const activeSourceLabel = frozenSourceRef.current;
+  const activeScenario = frozenScenarioRef.current;
   const report = useMemo(
     () => analyzeQnxTrace(pktList, { sourceLabel: activeSourceLabel, scenario: activeScenario }),
     [pktList, activeSourceLabel, activeScenario],

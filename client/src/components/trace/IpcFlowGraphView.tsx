@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import type { QnxTracePacket, TraceSeverity } from '../../data/qnxDissector';
 import type { FaultChipId } from '../../types';
@@ -75,8 +75,14 @@ export function IpcFlowGraphView({
 }: IpcFlowGraphViewProps) {
   const [windowMode, setWindowMode] = useState<'impact' | 'milestones'>('impact');
   const [hoverColId, setHoverColId] = useState<string | null>(null);
-  const activePackets = isActiveView ? packets : EMPTY_FLOW_PACKETS;
-  const activeTick = isActiveView ? currentTick : 1;
+  const frozenPacketsRef = useRef(packets);
+  const frozenTickRef = useRef(currentTick);
+  if (isActiveView) {
+    frozenPacketsRef.current = packets;
+    frozenTickRef.current = currentTick;
+  }
+  const activePackets = frozenPacketsRef.current;
+  const activeTick = frozenTickRef.current;
   const columns = useMemo<SwimlaneColumn[]>(() => {
     const hasAegis = activePackets.some((packet) => /aegis|\/dev\/aegis|monolithic/i.test(`${packet.src} ${packet.dst}`));
     if (hasAegis || activePackets.length === 0) return COLUMNS;

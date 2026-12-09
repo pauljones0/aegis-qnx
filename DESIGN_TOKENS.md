@@ -20,7 +20,7 @@ High-precision automotive systems workbench combining dual-lane 3D WebGL highway
 - Panels (`--panel-solid` / `--panel-card`): `#f1f5f9` / `#ffffff`
 - Borders (`--border-hair` / `--border-strong`): `rgba(15, 23, 42, 0.12)` / `rgba(15, 23, 42, 0.22)`
 - Ink (`--ink-primary` / `--ink-secondary` / `--ink-muted`): `#0f172a` / `#334155` / `#475569`
-- Accents (WCAG AA on light): Teal `#0d5c56`, Amber `#9a3412`, Coral `#b91c1c` (`#ffffff` text on `#b91c1c` / `#9a3412` badges & CTAs `>= 6.47:1`; `#ffffff` pill background on selected light dissector rows)
+- Accents (WCAG AA on light): Teal `#0d5c56`, Amber `#9a3412`, Coral `#b91c1c`, Sky `#075985`, Green diff `#166534` / `#14532d` (`#ffffff` text on `#b91c1c` / `#9a3412` badges & CTAs `>= 6.47:1`; `#ffffff` pill background on selected/severity light dissector rows and light X-Ray `.sb-status` cards; `#0d5c56` Codelab parity)
 - Focus ring (`--focus-ring`): `#0369a1`
 - Scheduler / EV curves (`--sched-*`): darkened `#0284c7`, `#0f766e`, `#15803d`, `#64748b`, `#b45309`, `#b91c1c`
 
@@ -28,7 +28,7 @@ High-precision automotive systems workbench combining dual-lane 3D WebGL highway
 - `2`: Sticky table headers
 - `5`: Sticky IPC swimlane column headers
 - `8–16`: Command deck (`8`), split divider (`15`), pane corner tags (`16`)
-- `20–25`: X-Ray overlay (`20`), narrative strip (`21`), bottom telemetry rails (`22`), canvas drag targets (`25`)
+- `20–26`: X-Ray overlay (`20`), narrative strip (`21`), bottom telemetry rails (`22`), canvas drag targets (`25`), WebGL recovery alert (`26`)
 - `30–45`: Top header & bottom scrubber (`30`), CLI toast (`35`), camera/CLI hints menus (`40`), fault overflow menu (`45`)
 - `60–100`: Filter autocomplete (`60`), Judge Tour spotlight (`70`), Diff/Stream modals (`90`), Packet context menu (`100`)
 - `200`: Keyboard skip links
@@ -37,4 +37,4 @@ High-precision automotive systems workbench combining dual-lane 3D WebGL highway
 - Keyboard focus: global `:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }` (zero bare `outline: none` suppression).
 - Reduced motion: `@media (prefers-reduced-motion: reduce)` collapses transitions and animations.
 - Scrollbars: thin themed scrollbars in both Dark and Light (`scrollbar-width: thin` + `::-webkit-scrollbar*`).
-- Breakpoints: `<= 1640px` compact fault labels, `<= 1480px` command deck overflow menu, `<= 1320px` icon utilities & tighter dissector columns, `<= 1180px` wrapped header transport row (preventing timeline vs utility collisions at `1024px`), `<= 900px` single-column Proof/Copilot/Sandbox/X-Ray, `<= 768px` & `<= 480px` stacked 3-pane debugger + compact telemetry rails with zero viewport clipping at `390px`.
+- Breakpoints: `<= 1640px` compact fault labels, `<= 1480px` command deck overflow menu, `<= 1360px` hide `.rail-ecus` pills to prevent `1280px`/`1024px` telemetry clipping, `<= 1320px` icon utilities & tighter dissector columns, `<= 1180px` wrapped header transport row (preventing timeline vs utility collisions at `1024px`), `<= 900px` single-column Proof/Copilot/Sandbox/X-Ray, `<= 768px` & `<= 480px` stacked 3-pane debugger + compact telemetry rails with zero viewport clipping at `390px`.

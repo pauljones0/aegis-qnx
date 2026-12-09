@@ -1724,12 +1724,42 @@ async function runCodelabSuite(cdp, staticBaseUrl) {
   assert(!rawFence, 'Codelab must contain zero raw triple-backtick fences');
   await assertNoOverflow(cdp, 'CODELAB_1440');
 
-  // Theme toggle Dark <-> Light
+  // Theme toggle Dark <-> Light + Light WCAG AA contrast check on Launch pill
   const initialTheme = await evalJs(cdp, `document.documentElement.dataset.theme`);
   await evalJs(cdp, `document.getElementById('themeToggle')?.click()`);
   await waitUntil(cdp, `document.documentElement.dataset.theme !== ${JSON.stringify(initialTheme)}`, 'Codelab theme toggled');
-  await evalJs(cdp, `document.getElementById('themeToggle')?.click()`);
-  await waitUntil(cdp, `document.documentElement.dataset.theme === ${JSON.stringify(initialTheme)}`, 'Codelab theme restored');
+  const lightPillCr = await evalJs(
+    cdp,
+    `(() => {
+      document.documentElement.dataset.theme = 'light';
+      const pill = document.querySelector('header a.pill');
+      if (!pill) return 0;
+      const parseRgba = (s) => {
+        const m = String(s || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/i);
+        return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])] : [0, 0, 0, 0];
+      };
+      const blend = (fg, bg) => {
+        const a = fg[3];
+        return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a)];
+      };
+      const chain = [];
+      for (let n = pill; n; n = n.parentElement) chain.unshift(parseRgba(getComputedStyle(n).backgroundColor));
+      let bg = [238, 242, 246];
+      for (const layer of chain) if (layer[3] > 0) bg = blend(layer, bg);
+      const fg = parseRgba(getComputedStyle(pill).color).slice(0, 3);
+      const lum = ([r, g, b]) => {
+        const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      };
+      const la = lum(fg), lb = lum(bg);
+      return Number(((Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)).toFixed(2));
+    })()`,
+  );
+  assert(lightPillCr >= 4.5, `Codelab Light .pill WCAG contrast failed (< 4.5): ${lightPillCr}`);
+  if (initialTheme === 'dark') {
+    await evalJs(cdp, `document.getElementById('themeToggle')?.click()`);
+    await waitUntil(cdp, `document.documentElement.dataset.theme === 'dark'`, 'Codelab theme restored');
+  }
 
   // Click sidebar links 1..6 & verify aria-current="step"
   const navCount = await evalJs(cdp, `document.querySelectorAll('.nav-step').length`);
@@ -1783,15 +1813,33 @@ async function runSeason6GateChecks(cdp, liveUrl) {
   assert(sanitizeHref('data:text/html,<svg>') === '#', 'sanitizeHref must block data: URLs');
   assert(sanitizeHref('//evil.example/x') === '#', 'sanitizeHref must block protocol-relative // URLs');
   assert(sanitizeHref('///evil.example') === '#', 'sanitizeHref must block protocol-relative /// URLs');
+  assert(sanitizeHref('/\\evil.example/x') === '#', 'sanitizeHref must block protocol-relative /\\ URLs');
   assert(sanitizeHref('/local/path') === '/local/path', 'sanitizeHref must keep local root-relative paths');
   assert(sanitizeHref('#step-1') === '#step-1', 'sanitizeHref must keep fragment anchors');
   assert(renderInline('[ext](https://example.com)').includes('rel="noopener noreferrer"'), 'renderInline must add rel=noopener noreferrer on external links');
   assert(!renderInline('[proto](//evil.example/p)').includes('evil.example'), 'renderInline must neutralize protocol-relative // links');
+  assert(!renderInline('[bs](/\\evil.example/p)').includes('evil.example'), 'renderInline must neutralize protocol-relative /\\ links');
 
   cdp.clearTelemetry();
   await openReady(cdp, liveUrl, 1440, 900);
 
-  // 1. Landmarks, resolved skip links, valid aria-controls, Spacebar guard, secondary tablist keys & JudgeTour Escape
+  // 1. Landmarks, resolved skip links (including closed debugger), document-wide aria-controls & role="menu" children, Spacebar guard, secondary tablist keys & JudgeTour Escape
+  const assertAriaHealthyExpr = `(() => {
+    const dangling = Array.from(document.querySelectorAll('[aria-controls]')).filter((el) => {
+      const ids = (el.getAttribute('aria-controls') || '').trim().split(/\\s+/).filter(Boolean);
+      return ids.length === 0 || ids.some((id) => !document.getElementById(id));
+    }).map((el) => el.id || el.className || el.tagName);
+    const validMenuRoles = new Set(['menuitem', 'menuitemradio', 'menuitemcheckbox', 'separator', 'group']);
+    const invalidMenuChildren = [];
+    for (const menu of document.querySelectorAll('[role="menu"]')) {
+      for (const ch of menu.children) {
+        const r = ch.getAttribute('role') || '';
+        if (!validMenuRoles.has(r)) invalidMenuChildren.push(ch.className || ch.tagName);
+      }
+    }
+    return { dangling, invalidMenuChildren };
+  })()`;
+
   const a11yDom = await evalJs(
     cdp,
     `(() => {
@@ -1801,11 +1849,7 @@ async function runSeason6GateChecks(cdp, liveUrl) {
         const href = a.getAttribute('href') || '';
         return { href, targetExists: href.startsWith('#') && Boolean(document.querySelector(href)) };
       });
-      const danglingTabs = Array.from(document.querySelectorAll('.wb-tab[aria-controls]')).filter((el) => {
-        const id = el.getAttribute('aria-controls');
-        return Boolean(id && !document.getElementById(id));
-      }).length;
-      return { h1, main, skipLinks, danglingTabs };
+      return { h1, main, skipLinks, ...${assertAriaHealthyExpr} };
     })()`,
   );
   assert(
@@ -1813,9 +1857,98 @@ async function runSeason6GateChecks(cdp, liveUrl) {
       a11yDom.main &&
       a11yDom.skipLinks.length >= 2 &&
       a11yDom.skipLinks.every((s) => s.targetExists) &&
-      a11yDom.danglingTabs === 0,
-    `Semantic landmarks/skip-link/aria-controls check failed: ${JSON.stringify(a11yDom)}`,
+      a11yDom.dangling.length === 0 &&
+      a11yDom.invalidMenuChildren.length === 0,
+    `Semantic landmarks/skip-link/ARIA check failed: ${JSON.stringify(a11yDom)}`,
   );
+
+  // Check Camera menu, CLI hints menu, Context menu, and closed Debugger skip-link focus
+  await evalJs(cdp, `document.querySelector('.camera-picker > button')?.click()`);
+  await waitUntil(cdp, `Boolean(document.getElementById('camera-preset-menu'))`, 'Camera menu opens');
+  const camMenuAria = await evalJs(cdp, assertAriaHealthyExpr);
+  assert(camMenuAria.dangling.length === 0 && camMenuAria.invalidMenuChildren.length === 0, `Camera menu ARIA failed: ${JSON.stringify(camMenuAria)}`);
+  await cdpKey(cdp, 'Escape');
+  await waitUntil(cdp, `!document.getElementById('camera-preset-menu')`, 'Camera menu closes');
+
+  await evalJs(cdp, `document.querySelector('.ws-cli-hints-toggle')?.click()`);
+  await waitUntil(cdp, `Boolean(document.getElementById('ws-cli-hints-menu'))`, 'CLI hints menu opens');
+  const cliMenuAria = await evalJs(cdp, assertAriaHealthyExpr);
+  assert(cliMenuAria.dangling.length === 0 && cliMenuAria.invalidMenuChildren.length === 0, `CLI menu ARIA failed: ${JSON.stringify(cliMenuAria)}`);
+  await cdpKey(cdp, 'Escape');
+  await waitUntil(cdp, `!document.getElementById('ws-cli-hints-menu')`, 'CLI hints menu closes');
+
+  // Filter autocomplete open/close aria-controls check
+  await evalJs(cdp, `document.querySelector('.ws-filter-input')?.focus(); document.querySelector('.ws-filter-input')?.click();`);
+  await waitUntil(cdp, `Boolean(document.getElementById('ws-filter-completions'))`, 'Filter autocomplete opens');
+  const acAria = await evalJs(cdp, assertAriaHealthyExpr);
+  assert(acAria.dangling.length === 0, `Filter autocomplete aria-controls failed: ${JSON.stringify(acAria)}`);
+  await cdpKey(cdp, 'Escape');
+  await waitUntil(cdp, `!document.getElementById('ws-filter-completions')`, 'Filter autocomplete closes');
+  const acClosedAria = await evalJs(cdp, assertAriaHealthyExpr);
+  assert(acClosedAria.dangling.length === 0, `Closed filter autocomplete dangling aria-controls: ${JSON.stringify(acClosedAria)}`);
+  await evalJs(cdp, `document.activeElement?.blur()`);
+
+  const rowPt = await getVisibleRowPoint(cdp, 0);
+  assert(rowPt, 'Expected visible row for context menu check');
+  await cdpClickPoint(cdp, rowPt.x, rowPt.y, 'right');
+  await waitUntil(cdp, `Boolean(document.querySelector('.ws-context-menu'))`, 'Context menu opens');
+  const ctxMenuAria = await evalJs(cdp, assertAriaHealthyExpr);
+  assert(ctxMenuAria.dangling.length === 0 && ctxMenuAria.invalidMenuChildren.length === 0, `Context menu ARIA failed: ${JSON.stringify(ctxMenuAria)}`);
+  await cdpKey(cdp, 'Escape');
+  await waitUntil(cdp, `!document.querySelector('.ws-context-menu')`, 'Context menu closes');
+
+  // Skip link opens closed debugger and focuses #trace-workbench-panel
+  await evalJs(cdp, `document.querySelector('button[title*="Packet Inspector"]')?.click()`);
+  await waitUntil(cdp, `!document.getElementById('trace-workbench-panel')`, 'Debugger closes');
+  await evalJs(cdp, `document.querySelector('a.skip-link[href="#trace-workbench-panel"]')?.click()`);
+  await waitUntil(cdp, `document.activeElement?.id === 'trace-workbench-panel'`, 'Skip link opens closed debugger and focuses workbench');
+
+  // Test Packet Dissector scrollTop & expanded-layer state preserved across tab switches
+  await setSelectValue(cdp, 'select.preset-select', 'chaos_storm');
+  await waitUntil(cdp, `(document.querySelector('.ws-match-count')?.textContent || '').includes('429') && document.querySelectorAll('.ws-pkt-row').length > 10 && Boolean(document.querySelector('.ws-layer-toggle'))`, 'Packet Dissector ready for tab-switch preservation test');
+  await evalJs(
+    cdp,
+    `(() => {
+      const playBtn = document.querySelector('.scrubber-play-btn');
+      if (playBtn?.getAttribute('aria-label') === 'Pause simulation') playBtn.click();
+      document.querySelector('.ws-pkt-row')?.click();
+    })()`,
+  );
+  await delay(80);
+  const beforeExpanded = await evalJs(cdp, `document.querySelector('.ws-layer-toggle')?.getAttribute('aria-expanded')`);
+  const expectedExpanded = beforeExpanded === 'true' ? 'false' : 'true';
+  await evalJs(
+    cdp,
+    `(() => {
+      document.querySelector('.ws-layer-toggle')?.click();
+      const wrap = document.querySelector('.ws-packet-list-wrap');
+      wrap.scrollTop = 360;
+      wrap.dispatchEvent(new Event('scroll', { bubbles: true }));
+    })()`,
+  );
+  await waitUntil(cdp, `document.querySelector('.ws-layer-toggle')?.getAttribute('aria-expanded') === ${JSON.stringify(expectedExpanded)}`, 'Layer toggle flipped before switching tabs');
+  await delay(100);
+  await evalJs(cdp, `document.getElementById('wb-tab-sched')?.click()`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.ws-sched-svg'))`, 'Switch to Scheduler tab');
+  await delay(150);
+  await evalJs(cdp, `document.getElementById('wb-tab-packets')?.click()`);
+  await waitUntil(cdp, `document.querySelectorAll('.ws-pkt-row').length > 0`, 'Switch back to Packet Dissector');
+  await delay(150);
+  const preservedState = await evalJs(
+    cdp,
+    `({
+      scrollTop: document.querySelector('.ws-packet-list-wrap')?.scrollTop ?? 0,
+      rowCount: document.querySelectorAll('.ws-pkt-row').length,
+      firstLayerExpanded: document.querySelector('.ws-layer-toggle')?.getAttribute('aria-expanded'),
+    })`,
+  );
+  assert(
+    preservedState.scrollTop >= 300 &&
+      preservedState.rowCount > 0 &&
+      preservedState.firstLayerExpanded === expectedExpanded,
+    `Packet Dissector lost scroll/layer state across tab switch: ${JSON.stringify({ preservedState, beforeExpanded, expectedExpanded })}`,
+  );
+  await evalJs(cdp, `document.querySelector('.ws-layer-toggle')?.click(); document.querySelector('.ws-packet-list-wrap').scrollTop = 0;`);
 
   // Test secondary Dissection Tree / Packet Crafter tablist keyboard navigation
   await evalJs(cdp, `document.getElementById('ws-subtab-tree')?.focus()`);
@@ -1851,6 +1984,19 @@ async function runSeason6GateChecks(cdp, liveUrl) {
   await delay(120);
   const afterPlayLabel = await evalJs(cdp, `document.querySelector('.scrubber-play-btn')?.getAttribute('aria-label')`);
   assert(beforePlayLabel === afterPlayLabel, 'Spacebar on focused utility button must not toggle simulation playback');
+  // Verify X-Ray overlay clears .pane-corner-tag on both panes without vertical overlap
+  await evalJs(cdp, `if (document.querySelector('button[title*="Kernel X-Ray"]')?.getAttribute('aria-pressed') !== 'true') document.querySelector('button[title*="Kernel X-Ray"]')?.click();`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.xray-overlay'))`, 'X-Ray overlay opens');
+  const xrayClearance = await evalJs(
+    cdp,
+    `(() => {
+      const xo = document.querySelector('.xray-overlay')?.getBoundingClientRect();
+      const tags = Array.from(document.querySelectorAll('.pane-corner-tag'), (el) => el.getBoundingClientRect());
+      if (!xo || tags.length < 2) return { ok: false };
+      return { ok: xo.top >= Math.max(tags[0].bottom, tags[1].bottom) + 1, xoTop: xo.top, tagBottom: Math.max(tags[0].bottom, tags[1].bottom) };
+    })()`,
+  );
+  assert(xrayClearance.ok, `X-Ray overlaps .pane-corner-tag: ${JSON.stringify(xrayClearance)}`);
   await evalJs(cdp, `if (document.querySelector('button[title*="Kernel X-Ray"]')?.getAttribute('aria-pressed') === 'true') document.querySelector('button[title*="Kernel X-Ray"]')?.click(); document.activeElement?.blur();`);
 
   // 2. DPR=2 Retina split canvas pixel variance on BOTH left & right panes
@@ -1942,9 +2088,35 @@ async function runSeason6GateChecks(cdp, liveUrl) {
     'Weakened policy experiment reaches COLLIDED (POLICY WEAKENED) without false SAFE STOP',
     15000,
   );
+  // Open X-Ray first so compromised .down .sb-status renders before measuring Dark & Light contrast
+  await evalJs(cdp, `if (document.querySelector('button[title*="Kernel X-Ray"]')?.getAttribute('aria-pressed') !== 'true') document.querySelector('button[title*="Kernel X-Ray"]')?.click();`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.xray-sandbox-card.down .sb-status'))`, 'Compromised X-Ray card rendered');
+  const measureContrastFnSrc = `(el) => {
+    if (!el) return 0;
+    const parseRgba = (s) => {
+      const m = String(s || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/i);
+      return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])] : [0, 0, 0, 0];
+    };
+    const blend = (fg, bg) => {
+      const a = fg[3];
+      return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a)];
+    };
+    const chain = [];
+    for (let n = el; n; n = n.parentElement) chain.unshift(parseRgba(getComputedStyle(n).backgroundColor));
+    let bg = document.documentElement.dataset.theme === 'light' ? [220, 226, 234] : [13, 16, 21];
+    for (const layer of chain) if (layer[3] > 0) bg = blend(layer, bg);
+    const fg = parseRgba(getComputedStyle(el).color).slice(0, 3);
+    const lum = ([r, g, b]) => {
+      const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const la = lum(fg), lb = lum(bg);
+    return Number(((Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)).toFixed(2));
+  }`;
   const weakenedHud = await evalJs(
     cdp,
     `(() => {
+      const cr = ${measureContrastFnSrc};
       const rm = document.querySelector('.telemetry-rail.right .rail-metrics');
       const motorPill = document.querySelector('button[aria-label="Inject fault on Motor ECU"]');
       const headBadge = document.querySelector('.ws-head-badge')?.textContent || '';
@@ -1956,25 +2128,89 @@ async function runSeason6GateChecks(cdp, liveUrl) {
         motorCrit: Boolean(motorPill?.classList.contains('tone-crit')),
         headBadge,
         alertCount: alertMatch ? Number(alertMatch[1].replace(/,/g, '')) : 999,
+        xrayDownCrDark: cr(document.querySelector('.xray-sandbox-card.down .sb-status')),
       };
     })()`,
   );
+  // Check Light theme contrast on X-Ray down badge & policy diff + Dissector Dark/Light badge contrast + 1024px weakened rail clip
+  await evalJs(cdp, `document.querySelector('button[title*="Studio lighting"]')?.click()`);
+  await delay(180);
+  const lightWeakContrast = await evalJs(
+    cdp,
+    `(() => {
+      const cr = ${measureContrastFnSrc};
+      return {
+        xrayDownCrLight: cr(document.querySelector('.xray-sandbox-card.down .sb-status')),
+        diffStatAddLight: cr(document.querySelector('.policy-diff-stat .add')),
+        diffRowAddLight: cr(document.querySelector('.policy-diff-row.add')),
+      };
+    })()`,
+  );
+  await evalJs(cdp, `document.querySelector('button[title*="Studio lighting"]')?.click()`);
+  await evalJs(cdp, `if (document.querySelector('button[title*="Kernel X-Ray"]')?.getAttribute('aria-pressed') === 'true') document.querySelector('button[title*="Kernel X-Ray"]')?.click();`);
+  // Switch to Packet Dissector, select a sev-crit row, verify Dark + Light badge contrast (including .ws-src-tag if present)
+  await evalJs(cdp, `document.getElementById('wb-tab-packets')?.click()`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.ws-pkt-row.sev-crit'))`, 'Dissector shows sev-crit rows');
+  await evalJs(cdp, `document.querySelector('.ws-pkt-row.sev-crit')?.click()`);
+  await waitUntil(cdp, `Boolean(document.querySelector('.ws-pkt-row.sev-crit.selected'))`, 'sev-crit row selected');
+  const darkBadgeCr = await evalJs(
+    cdp,
+    `(() => {
+      const cr = ${measureContrastFnSrc};
+      return cr(document.querySelector('.ws-pkt-row.sev-crit.selected .ws-proto-badge'));
+    })()`,
+  );
+  await evalJs(cdp, `document.querySelector('button[title*="Studio lighting"]')?.click()`);
+  await delay(180);
+  const lightBadgeCr = await evalJs(
+    cdp,
+    `(() => {
+      const cr = ${measureContrastFnSrc};
+      const tag = document.querySelector('.ws-pkt-row.selected .ws-src-tag') || document.querySelector('.ws-pkt-row .ws-src-tag');
+      return {
+        critSel: cr(document.querySelector('.ws-pkt-row.sev-crit.selected .ws-proto-badge')),
+        critAny: cr(document.querySelector('.ws-pkt-row.sev-crit:not(.selected) .ws-proto-badge') || document.querySelector('.ws-pkt-row.sev-crit .ws-proto-badge')),
+        srcTag: tag ? cr(tag) : 5.0,
+      };
+    })()`,
+  );
+  await evalJs(cdp, `document.querySelector('button[title*="Studio lighting"]')?.click()`);
+  await setViewport(cdp, 1024, 768);
+  const weak1024Clip = await evalJs(
+    cdp,
+    `(() => {
+      const rail = document.querySelector('.telemetry-rail.right');
+      const rm = rail?.querySelector('.rail-metrics');
+      if (!rail || !rm) return 999;
+      return Math.max(rm.scrollWidth - rm.clientWidth, rm.getBoundingClientRect().right - rail.getBoundingClientRect().right);
+    })()`,
+  );
+  await setViewport(cdp, 1440, 900);
   assert(
     !weakenedHud.badge.includes('SAFE STOP') &&
       /COLLIDED.*WEAKENED/i.test(weakenedHud.badge) &&
       /POLICY WEAKENED/i.test(weakenedHud.strip) &&
       weakenedHud.railMetricsClip <= 1 &&
+      weak1024Clip <= 1 &&
       weakenedHud.motorCrit &&
       weakenedHud.alertCount > 0 &&
-      weakenedHud.alertCount <= 75,
-    `Weakened policy check failed: ${JSON.stringify(weakenedHud)}`,
+      weakenedHud.alertCount <= 75 &&
+      weakenedHud.xrayDownCrDark >= 4.5 &&
+      lightWeakContrast.xrayDownCrLight >= 4.5 &&
+      lightWeakContrast.diffStatAddLight >= 4.5 &&
+      lightWeakContrast.diffRowAddLight >= 4.5 &&
+      darkBadgeCr >= 4.5 &&
+      lightBadgeCr.critSel >= 4.5 &&
+      lightBadgeCr.critAny >= 4.5 &&
+      lightBadgeCr.srcTag >= 4.5,
+    `Weakened policy / contrast check failed: ${JSON.stringify({ weakenedHud, lightWeakContrast, darkBadgeCr, lightBadgeCr, weak1024Clip })}`,
   );
   await evalJs(cdp, `document.activeElement?.blur()`);
   await cdpKey(cdp, 'r');
   await waitUntil(cdp, `(document.querySelector('.phase-pill')?.textContent || '').includes('CRUISING')`, 'Reset after Policy Sandbox truth check');
 
-  // 5. Responsive 1024x768, 768x900, 390x844 zero overflow & zero header collisions/clipping
-  for (const [rw, rh] of [[1024, 768], [768, 900], [390, 844]]) {
+  // 5. Responsive 1280x800, 1024x768, 768x900, 390x844 zero overflow, zero rail-metrics clipping & zero header collisions
+  for (const [rw, rh] of [[1280, 800], [1024, 768], [768, 900], [390, 844]]) {
     await setViewport(cdp, rw, rh);
     const resp = await evalJs(
       cdp,
@@ -1987,6 +2223,17 @@ async function runSeason6GateChecks(cdp, liveUrl) {
           if (r.width === 0 || r.height === 0) continue;
           if (r.right > iw + 2 || r.left < -2) clipped.push(el.getAttribute('aria-label') || el.textContent?.trim());
         }
+        for (const railSel of ['.telemetry-rail.left', '.telemetry-rail.right']) {
+          const rail = document.querySelector(railSel);
+          const rm = rail?.querySelector('.rail-metrics');
+          if (rail && rm) {
+            const rr = rail.getBoundingClientRect();
+            const mr = rm.getBoundingClientRect();
+            if (rm.scrollWidth - rm.clientWidth > 1 || mr.right > rr.right + 1) {
+              clipped.push(railSel + '.rail-metrics:' + rm.scrollWidth + '/' + rm.clientWidth);
+            }
+          }
+        }
         const tickR = document.querySelector('.timeline-tick')?.getBoundingClientRect();
         const tourR = document.querySelector('.judge-tour-trigger')?.getBoundingClientRect();
         const overlap = Boolean(tickR && tourR && !(tickR.right <= tourR.left + 1 || tourR.right <= tickR.left + 1 || tickR.bottom <= tourR.top + 1 || tourR.bottom <= tickR.top + 1));
@@ -1997,7 +2244,7 @@ async function runSeason6GateChecks(cdp, liveUrl) {
   }
   await setViewport(cdp, 1440, 900);
 
-  // 6. Real WEBGL_lose_context recovery button & non-blank pixel verification after restore
+  // 6. Real WEBGL_lose_context overlay visibility, real mouse Retry click & non-blank pixel verification after restore
   const usedRealExt = await evalJs(
     cdp,
     `(() => {
@@ -2014,8 +2261,33 @@ async function runSeason6GateChecks(cdp, liveUrl) {
     })()`,
   );
   await waitUntil(cdp, `Boolean(document.querySelector('.webgl-recovery button'))`, 'WebGL recovery overlay renders with Retry button');
+  const retryBox = await evalJs(
+    cdp,
+    `(() => {
+      const box = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      const cont = box(document.querySelector('.split-canvas-container'));
+      const ov = box(document.querySelector('.webgl-recovery'));
+      const btn = box(document.querySelector('.webgl-recovery button'));
+      if (!cont || !ov || !btn) return null;
+      return { cont, ov, btn };
+    })()`,
+  );
+  assert(
+    retryBox &&
+      retryBox.btn.width > 80 &&
+      retryBox.btn.height > 20 &&
+      retryBox.btn.top >= retryBox.cont.top - 1 &&
+      retryBox.btn.bottom <= retryBox.cont.bottom + 1 &&
+      retryBox.btn.left >= retryBox.cont.left - 1 &&
+      retryBox.btn.right <= retryBox.cont.right + 1,
+    `WebGL recovery overlay/Retry button clipped outside viewport: ${JSON.stringify(retryBox)}`,
+  );
   cdp.consoleErrors = cdp.consoleErrors.filter((m) => !/Context Lost|WebGL context lost/i.test(m));
-  await evalJs(cdp, `document.querySelector('.webgl-recovery button')?.click()`);
+  await cdpClickPoint(cdp, retryBox.btn.left + retryBox.btn.width / 2, retryBox.btn.top + retryBox.btn.height / 2);
   if (!usedRealExt) {
     await evalJs(cdp, `document.querySelector('.split-canvas')?.dispatchEvent(new Event('webglcontextrestored'))`);
   }

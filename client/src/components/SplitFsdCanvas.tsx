@@ -453,7 +453,12 @@ export const SplitFsdCanvas = memo(function SplitFsdCanvas({
         monoWorld.camera.quaternion.copy(masterCamera.quaternion);
         monoWorld.camera.fov = masterCamera.fov;
 
-        qnxWorld.camera.position.copy(masterCamera.position);
+        const [qsx, qsy] = qnxWorld.getCrashShakeOffset(nowSec);
+        qnxWorld.camera.position.set(
+          masterCamera.position.x + qsx,
+          masterCamera.position.y + qsy,
+          masterCamera.position.z,
+        );
         qnxWorld.camera.quaternion.copy(masterCamera.quaternion);
         qnxWorld.camera.fov = masterCamera.fov;
       }
