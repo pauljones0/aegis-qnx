@@ -662,12 +662,57 @@ async function testWebSockets(bridge, mock) {
   const injected = mock.requests.find((r) => r.type === 'inject');
   assert.deepEqual(injected, { type: 'inject', action: 'devctl', target: 'motor', uid: 200, torque_nm: 100 });
 
+  const injectRequests = () => mock.requests.filter((r) => r.type === 'inject');
+  const expectInjectForwarded = async (message, expected) => {
+    const before = injectRequests().length;
+    first.send(message);
+    await waitFor(() => injectRequests().length === before + 1);
+    assert.deepEqual(injectRequests().at(-1), expected);
+  };
+  const expectInjectRejected = async (payload, expectedMessage) => {
+    const before = injectRequests().length;
+    first.send({ type: 'inject', payload, autoHazard: false });
+    const error = await first.next((m) => m.type === 'error' && m.message === expectedMessage);
+    assert.equal(error.message, expectedMessage);
+    await delay(30);
+    assert.equal(injectRequests().length, before, `${expectedMessage} must not reach Guardian`);
+  };
+
+  await expectInjectForwarded({
+    type: 'inject',
+    payload: { action: 'segv', proc: 'planner', signal: 11, summary: 'CLI: SIGSEGV aegis-planner' },
+    autoHazard: true,
+  }, { type: 'inject', action: 'segv', proc: 'planner' });
+  for (const signal of [2, 9, 15, 16, 17]) {
+    await expectInjectForwarded({
+      type: 'inject', payload: { action: 'kill', proc: 'planner', signal }, autoHazard: false,
+    }, { type: 'inject', action: 'kill', proc: 'planner', signal });
+  }
+  for (const [action, signal] of [['kill', 10], ['kill', 12], ['kill', 11], ['segv', 9], ['kill', 99]]) {
+    await expectInjectRejected({ action, proc: 'planner', signal }, 'Invalid inject signal');
+  }
+
+  await expectInjectForwarded({
+    type: 'inject', payload: { action: 'devctl', target: 'motor', hex: 'de-ad, be:ef' }, autoHazard: false,
+  }, { type: 'inject', action: 'devctl', target: 'motor', hex: 'deadbeef' });
+  for (const [hex, expectedMessage] of [
+    ['00\n01', 'Invalid inject hex payload'],
+    ['00\r01', 'Invalid inject hex payload'],
+    ['00\t01', 'Invalid inject hex payload'],
+    ['00\x0001', 'Invalid inject hex payload'],
+    ['00\x7f01', 'Invalid inject hex payload'],
+    ['00g1', 'Invalid inject hex payload'],
+    ['de-a', 'Invalid inject hex length'],
+    ['00'.repeat(129), 'Invalid inject hex length'],
+    [`00${':'.repeat(279)}`, 'Invalid inject hex payload'],
+  ]) {
+    await expectInjectRejected({ action: 'devctl', target: 'motor', hex }, expectedMessage);
+  }
+
   first.send({ type: 'user_drive', active: true, throttle: null });
   await first.next((m) => m.type === 'error' && /Invalid throttle/.test(m.message));
   first.send({ type: 'inject', payload: { action: 'devctl', target: 'motor', uid: 1.5 } });
   await first.next((m) => m.type === 'error' && /Invalid uid/.test(m.message));
-  first.send({ type: 'inject', payload: { action: 'devctl', target: 'motor', hex: '00\n01' } });
-  await first.next((m) => m.type === 'error' && /Invalid inject hex/.test(m.message));
   for (let i = 0; i < 100; i += 1) first.send({ type: 'chaos', fault: 'cpu_flood' });
   await first.next((m) => m.type === 'error' && /64 entries/.test(m.message));
 

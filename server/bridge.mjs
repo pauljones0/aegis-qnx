@@ -753,8 +753,11 @@ function sanitizeInjectPayload(payload) {
   }
   if (action === 'devctl' && !clean.target) throw new Error('Devctl requires a target');
   if (payload.signal !== undefined) {
-    if (!Number.isInteger(payload.signal) || ![2, 9, 10, 12, 15].includes(payload.signal)) throw new Error('Invalid inject signal');
-    clean.signal = payload.signal;
+    const allowedSignals = action === 'segv' ? [11] : [2, 9, 15, 16, 17];
+    if (!Number.isInteger(payload.signal) || !allowedSignals.includes(payload.signal)) {
+      throw new Error('Invalid inject signal');
+    }
+    if (action !== 'segv') clean.signal = payload.signal;
   }
   if (payload.uid !== undefined) {
     if (!Number.isInteger(payload.uid) || payload.uid < 0 || payload.uid > 2147483647) throw new Error('Invalid uid');
@@ -768,12 +771,12 @@ function sanitizeInjectPayload(payload) {
     clean.aeb_active = payload.aeb_active;
   }
   if (payload.hex !== undefined) {
-    if (typeof payload.hex !== 'string' || payload.hex.length > 280 || !/^[0-9A-Fa-f :]*$/.test(payload.hex)) {
+    if (typeof payload.hex !== 'string' || payload.hex.length > 280 || !/^[0-9A-Fa-f :,-]*$/.test(payload.hex)) {
       throw new Error('Invalid inject hex payload');
     }
-    const digits = payload.hex.replace(/[ :]/g, '');
+    const digits = payload.hex.replace(/[ :,-]/g, '');
     if (digits.length % 2 !== 0 || digits.length > 256) throw new Error('Invalid inject hex length');
-    clean.hex = payload.hex;
+    clean.hex = digits;
   }
   return clean;
 }
