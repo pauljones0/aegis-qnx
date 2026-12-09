@@ -1,8 +1,19 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script>
+    (function(){
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var q = params.get('theme');
+        var saved = localStorage.getItem('aegis_codelab_theme');
+        var t = (q === 'light' || q === 'dark') ? q : (saved === 'light' || saved === 'dark') ? saved : 'dark';
+        document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
   <link
     rel="icon"
     type="image/svg+xml"
@@ -10,50 +21,139 @@
   />
   <title>Building &amp; Debugging a 5-ECU Autonomous EV Pipeline on QNX 8.0 with AegisQNX</title>
   <style>
-    :root { --bg: #0b0f16; --card: #121822; --ink: #e8eef6; --muted: #93a3b8; --accent: #2dd4bf; --border: rgba(255,255,255,0.1); }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); line-height: 1.55; }
-    header { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; background: rgba(11,15,22,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
-    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: rgba(45,212,191,0.14); color: var(--accent); text-decoration: none; font-size: 12.5px; font-weight: 600; border: 1px solid rgba(45,212,191,0.35); }
-    .layout { max-width: 1200px; margin: 0 auto; display: grid; grid-template-columns: 280px 1fr; gap: 24px; padding: 24px; }
-    aside { position: sticky; top: 72px; align-self: start; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+    :root, [data-theme='dark'] {
+      color-scheme: dark;
+      --bg: #0b0f16;
+      --card: #121822;
+      --code-bg: #070a0f;
+      --code-top: rgba(255,255,255,0.05);
+      --code-inline: rgba(255,255,255,0.09);
+      --header-bg: rgba(11,15,22,0.92);
+      --ink: #e8eef6;
+      --muted: #94a3b8;
+      --accent: #2dd4bf;
+      --accent-soft: rgba(45,212,191,0.14);
+      --accent-border: rgba(45,212,191,0.38);
+      --border: rgba(255,255,255,0.12);
+      --focus-ring: #38bdf8;
+      --scroll-track: rgba(15,23,42,0.45);
+      --scroll-thumb: rgba(148,163,184,0.38);
+    }
+    [data-theme='light'] {
+      color-scheme: light;
+      --bg: #eef2f6;
+      --card: #ffffff;
+      --code-bg: #f8fafc;
+      --code-top: rgba(15,23,42,0.06);
+      --code-inline: rgba(15,23,42,0.08);
+      --header-bg: rgba(248,250,252,0.94);
+      --ink: #0f172a;
+      --muted: #475569;
+      --accent: #0d5c56;
+      --accent-soft: rgba(13,92,86,0.12);
+      --accent-border: rgba(13,92,86,0.34);
+      --border: rgba(15,23,42,0.14);
+      --focus-ring: #0369a1;
+      --scroll-track: rgba(15,23,42,0.06);
+      --scroll-thumb: rgba(15,23,42,0.28);
+    }
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) var(--scroll-track); }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: var(--scroll-track); }
+    ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+    :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; } }
+    html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: clip; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); line-height: 1.55; }
+    .skip-link { position: fixed; top: -80px; left: 12px; z-index: 60; padding: 7px 12px; border-radius: 8px; background: var(--card); color: var(--ink); border: 2px solid var(--focus-ring); text-decoration: none; font-size: 12.5px; font-weight: 600; }
+    .skip-link:focus { top: 10px; }
+    header { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 20px; background: var(--header-bg); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
+    .header-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; color: var(--ink); }
+    .menu-btn { display: none; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; background: var(--card); color: var(--ink); border: 1px solid var(--border); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    .theme-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 999px; background: var(--card); color: var(--ink); border: 1px solid var(--border); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); text-decoration: none; font-size: 12.5px; font-weight: 600; border: 1px solid var(--accent-border); white-space: nowrap; }
+    .layout { max-width: 1200px; margin: 0 auto; display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 24px; padding: 24px; }
+    aside { position: sticky; top: 72px; align-self: start; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; min-width: 0; }
+    .nav-progress-wrap { padding: 4px 6px 10px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
+    .nav-progress-label { font-size: 11.5px; font-weight: 600; color: var(--muted); margin-bottom: 6px; display: flex; justify-content: space-between; }
+    .nav-progress-track { height: 5px; border-radius: 999px; background: var(--code-inline); overflow: hidden; }
+    .nav-progress-fill { height: 100%; width: 0%; background: var(--accent); border-radius: 999px; transition: width 0.2s ease; }
     .nav-step { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 13px; margin-bottom: 4px; }
-    .nav-step:hover, .nav-step.active { background: rgba(45,212,191,0.12); color: var(--ink); }
-    .nav-num, .step-num { width: 22px; height: 22px; border-radius: 999px; display: inline-grid; place-items: center; background: rgba(45,212,191,0.18); color: var(--accent); font-size: 11px; font-weight: 700; flex-shrink: 0; }
-    .hero { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; }
-    .hero h1 { margin: 0 0 8px; font-size: 24px; }
-    .hero-meta { color: var(--muted); font-size: 12.5px; }
-    .step-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; scroll-margin-top: 72px; }
-    .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
-    .step-head h2 { margin: 0; font-size: 18px; flex: 1; }
-    .step-dur { color: var(--muted); font-size: 12px; font-family: monospace; }
-    .code-wrap { margin: 12px 0; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: #070a0f; }
-    .code-top { display: flex; justify-content: space-between; align-items: center; padding: 5px 12px; background: rgba(255,255,255,0.04); font-size: 11px; font-family: monospace; color: var(--muted); }
-    .copy-btn { background: transparent; border: 1px solid var(--border); color: var(--ink); padding: 2px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; }
-    pre { margin: 0; padding: 12px; overflow-x: auto; font-size: 12px; font-family: "JetBrains Mono", ui-monospace, monospace; }
-    code { font-family: "JetBrains Mono", ui-monospace, monospace; background: rgba(255,255,255,0.08); padding: 1px 5px; border-radius: 4px; font-size: 0.9em; }
-    pre code { background: transparent; padding: 0; }
-    .callout { margin: 12px 0; padding: 12px 14px; border-left: 3px solid var(--accent); background: rgba(45,212,191,0.09); border-radius: 6px; font-size: 13.5px; }
+    .nav-step:hover, .nav-step.active { background: var(--accent-soft); color: var(--ink); }
+    .nav-step.done .nav-num { background: var(--accent); color: var(--bg); }
+    .nav-num, .step-num { width: 22px; height: 22px; border-radius: 999px; display: inline-grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 700; flex-shrink: 0; }
+    main { min-width: 0; }
+    .hero { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; min-width: 0; }
+    .hero h1 { margin: 0 0 8px; font-size: 24px; line-height: 1.25; }
+    .hero-meta { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+    .step-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; scroll-margin-top: 76px; min-width: 0; }
+    .step-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+    .step-head h2 { margin: 0; font-size: 18px; flex: 1 1 200px; min-width: 0; }
+    .step-dur { color: var(--muted); font-size: 12px; font-family: monospace; white-space: nowrap; }
+    .step-done-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
+    .step-done-toggle input { accent-color: var(--accent); cursor: pointer; }
+    .code-wrap { margin: 12px 0; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--code-bg); max-width: 100%; }
+    .code-top { display: flex; justify-content: space-between; align-items: center; padding: 5px 12px; background: var(--code-top); font-size: 11px; font-family: monospace; color: var(--muted); }
+    .copy-btn { background: transparent; border: 1px solid var(--border); color: var(--ink); padding: 3px 9px; border-radius: 4px; cursor: pointer; font-size: 11px; }
+    .copy-btn:hover { background: var(--accent-soft); border-color: var(--accent-border); }
+    pre { margin: 0; padding: 12px; max-width: 100%; overflow-x: auto; font-size: 12px; font-family: "JetBrains Mono", ui-monospace, monospace; }
+    code { font-family: "JetBrains Mono", ui-monospace, monospace; background: var(--code-inline); padding: 1px 5px; border-radius: 4px; font-size: 0.9em; overflow-wrap: anywhere; }
+    pre code { background: transparent; padding: 0; overflow-wrap: normal; }
+    .callout { margin: 12px 0; padding: 12px 14px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 6px; font-size: 13.5px; }
+    .step-nav-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12.5px; font-weight: 600; }
+    .step-footer-link { text-decoration: none; color: var(--accent); }
+    .step-footer-link:hover { text-decoration: underline; }
+    .drawer-scrim { display: none; }
     a { color: var(--accent); }
-    @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } aside { position: static; } }
+    @media (max-width: 900px) {
+      .menu-btn { display: inline-flex; }
+      .layout { grid-template-columns: minmax(0, 1fr); padding: 14px; gap: 16px; }
+      aside { position: fixed; top: 0; left: 0; bottom: 0; width: min(300px, 85vw); z-index: 50; border-radius: 0; overflow-y: auto; transform: translateX(-105%); transition: transform 0.2s ease; box-shadow: 0 12px 36px rgba(0,0,0,0.4); }
+      aside.open { transform: translateX(0); }
+      .drawer-scrim.open { display: block; position: fixed; inset: 0; z-index: 45; background: rgba(0,0,0,0.5); border: none; padding: 0; }
+      header { padding: 10px 14px; }
+      .hero, .step-card { padding: 16px; }
+      .hero h1 { font-size: 20px; }
+    }
+    @media (max-width: 480px) {
+      header { padding: 10px 12px; }
+      .brand { font-size: 13.5px; }
+      .pill, .theme-btn, .menu-btn { padding: 5px 9px; font-size: 11.5px; }
+      .hero, .step-card { padding: 14px 12px; }
+    }
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#codelab-main">Skip to codelab steps</a>
   <header>
-    <div class="brand">QNX 8.0 Codelab · AegisQNX</div>
-    <a class="pill" href="../index.html">Launch Live 3D Cockpit →</a>
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="drawerToggle" aria-label="Toggle steps navigation" aria-controls="codelab-sidebar" aria-expanded="false">Steps (6)</button>
+      <div class="brand">QNX 8.0 Codelab · AegisQNX</div>
+    </div>
+    <div class="header-actions">
+      <button type="button" class="theme-btn" id="themeToggle" aria-label="Toggle light or dark theme">Light Theme</button>
+      <a class="pill" href="../index.html">Launch Live 3D Cockpit →</a>
+    </div>
   </header>
+  <button type="button" class="drawer-scrim" id="drawerScrim" aria-label="Close steps navigation" tabindex="-1"></button>
   <div class="layout">
-    <aside>
-      <a class="nav-step active" href="#step-1"><span class="nav-num">1</span><span>Overview &amp; ISO 26262 Freedom From Interference Goals</span></a>
-<a class="nav-step " href="#step-2"><span class="nav-num">2</span><span>Environment &amp; Dual-Architecture QNX 8.0 Build</span></a>
-<a class="nav-step " href="#step-3"><span class="nav-num">3</span><span>Confining 7 Process Identities with Immutable secpol</span></a>
-<a class="nav-step " href="#step-4"><span class="nav-num">4</span><span>Zero-Copy 180-Ray SHM LiDAR &amp; SCHED_SPORADIC Containment</span></a>
-<a class="nav-step " href="#step-5"><span class="nav-num">5</span><span>Dissecting .kev Traces with the qnxshark CLI &amp; PCAPNG Export</span></a>
-<a class="nav-step " href="#step-6"><span class="nav-num">6</span><span>Launch the 3D Autonomous EV Cockpit &amp; Packet Inspector</span></a>
+    <aside id="codelab-sidebar" aria-label="Codelab navigation">
+      <div class="nav-progress-wrap">
+        <div class="nav-progress-label"><span>Progress</span><span id="progressLabel">0 / 6</span></div>
+        <div class="nav-progress-track"><div class="nav-progress-fill" id="progressFill"></div></div>
+      </div>
+      <nav aria-label="Codelab steps">
+        <a class="nav-step active" href="#step-1" data-step-idx="0" aria-current="step"><span class="nav-num">1</span><span class="nav-label">Overview &amp; ISO 26262 Freedom From Interference Goals</span></a>
+<a class="nav-step " href="#step-2" data-step-idx="1"><span class="nav-num">2</span><span class="nav-label">Environment &amp; Dual-Architecture QNX 8.0 Build</span></a>
+<a class="nav-step " href="#step-3" data-step-idx="2"><span class="nav-num">3</span><span class="nav-label">Confining 7 Process Identities with Immutable secpol</span></a>
+<a class="nav-step " href="#step-4" data-step-idx="3"><span class="nav-num">4</span><span class="nav-label">Zero-Copy 180-Ray SHM LiDAR &amp; SCHED_SPORADIC Containment</span></a>
+<a class="nav-step " href="#step-5" data-step-idx="4"><span class="nav-num">5</span><span class="nav-label">Dissecting .kev Traces with the qnxshark CLI &amp; PCAPNG Export</span></a>
+<a class="nav-step " href="#step-6" data-step-idx="5"><span class="nav-num">6</span><span class="nav-label">Launch the 3D Autonomous EV Cockpit &amp; Packet Inspector</span></a>
+      </nav>
     </aside>
-    <main>
+    <main id="codelab-main" tabindex="-1">
       <div class="hero">
         <h1>Building &amp; Debugging a 5-ECU Autonomous EV Pipeline on QNX 8.0 with AegisQNX</h1>
         <div class="hero-meta">ID: qnx8-aegis-ev-fault-isolation · Categories: automotive,developer-tooling · Status: published</div>
@@ -65,11 +165,19 @@
           <span class="step-num">1</span>
           <h2>Overview &amp; ISO 26262 Freedom From Interference Goals</h2>
           <span class="step-dur">Duration 03:00</span>
+          <label class="step-done-toggle">
+            <input type="checkbox" class="step-done-cb" data-step-idx="0" aria-label="Mark step 1 complete" />
+            <span>Done</span>
+          </label>
         </div>
         <p>Autonomous vehicle controllers combine safety-critical loops (<strong>LiDAR ingestion</strong>, <strong>Path Planning</strong>, <strong>Electric Traction Inverter / Motor</strong>, and <strong>Brake Actuator</strong>) with untrusted consumer subsystems (<strong>Infotainment / IVI</strong>). Under <strong>ISO 26262 Freedom From Interference (FFI)</strong>, faults must remain strictly bounded across four axes:</p>
 <ol><li><strong>Spatial (MMU &amp; Shared Memory):</strong> A crash or illegal pointer dereference in one process must never corrupt or inspect memory owned by safety servers.</li><li><strong>Temporal (Scheduling):</strong> CPU bursts in untrusted infotainment workloads must never starve higher-priority braking, motor, LiDAR, or planning loops.</li><li><strong>Privilege (Security Policies &amp; Kernel Abilities):</strong> Untrusted UIDs cannot hijack actuator <code>devctl()</code> commands, forge <code>setuid</code>, or impersonate safety identities.</li><li><strong>Fault &amp; Recovery (Watchdogs &amp; Guardian Respawn):</strong> Upstream sensor or planner failures must trigger bounded fail-safe holds while <code>procmgr</code> death pulses respawn clean servers.</li></ol>
 <p>In this codelab, you build and inspect <strong>AegisQNX</strong>, a C11 QNX 8.0 microkernel ADAS + EV pipeline compared strictly side-by-side against a <strong>Monolithic Single-Process</strong> C11 baseline. Both compile with <code>qcc</code> and run natively inside the same QNX 8.0.0 x86-64 guest. This exercise examines four FFI axes in the recorded scenarios.</p>
 <div class="callout">Everything in this codelab works with free <strong>QNX Everywhere SDP 8.0</strong> (<code>$HOME/qnx800</code>). Where optional commercial APS (<code>sched_aps</code>) is absent from SDP 8.0, AegisQNX demonstrates native <code>SCHED_SPORADIC</code> replenishment policing cleanly supported by <code>procnto-smp-instr</code>.</div>
+        <div class="step-nav-footer">
+          <span></span>
+          <a class="step-footer-link" href="#step-2">Next: Step 2 →</a>
+        </div>
       </section>
 
       <section class="step-card" id="step-2" data-step="1">
@@ -77,13 +185,21 @@
           <span class="step-num">2</span>
           <h2>Environment &amp; Dual-Architecture QNX 8.0 Build</h2>
           <span class="step-dur">Duration 04:00</span>
+          <label class="step-done-toggle">
+            <input type="checkbox" class="step-done-cb" data-step-idx="1" aria-label="Mark step 2 complete" />
+            <span>Done</span>
+          </label>
         </div>
         <p>Verify your QNX SDP 8.0 environment and compile all 7 C11 QNX targets (<code>aegis-guardian</code>, <code>aegis-brake</code>, <code>aegis-motor</code>, <code>aegis-lidar</code>, <code>aegis-planner</code>, <code>aegis-infotainment</code>, and <code>aegis-mono</code>) for both <strong>x86_64</strong> (QEMU verification) and <strong>aarch64le</strong> (embedded ARM64 EV compute targets) with <code>-Wall -Wextra -Werror</code>.</p>
-<div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>source &quot;$HOME/qnx800/qnxsdp-env.sh&quot;
+<div class="code-wrap"><div class="code-top"><span>bash</span><button type="button" class="copy-btn" aria-label="Copy code snippet" onclick="copyCode(this)">Copy</button></div><pre><code>source &quot;$HOME/qnx800/qnxsdp-env.sh&quot;
 cd aegis-qnx
 ./scripts/build-qnx.sh --check-aarch64</code></pre></div>
 <p>What <code>build-qnx.sh --check-aarch64</code> performs:</p>
 <ol><li>Compiles every binary in <code>qnx/</code> using <code>qcc -Vgcc_ntox86_64</code> and <code>qcc -Vgcc_ntoaarch64le</code>.</li><li>Compiles <code>qnx/aegis.secpol</code> into a binary kernel security policy via <code>secpolcompile</code>.</li><li>Builds an immutable QNX 8.0 QEMU image via <code>mkqnximage --secpol=secure --policy=qnx/aegis.secpol</code>.</li></ol>
+        <div class="step-nav-footer">
+          <a class="step-footer-link" href="#step-1">← Previous: Step 1</a>
+          <a class="step-footer-link" href="#step-3">Next: Step 3 →</a>
+        </div>
       </section>
 
       <section class="step-card" id="step-3" data-step="2">
@@ -91,12 +207,16 @@ cd aegis-qnx
           <span class="step-num">3</span>
           <h2>Confining 7 Process Identities with Immutable secpol</h2>
           <span class="step-dur">Duration 05:00</span>
+          <label class="step-done-toggle">
+            <input type="checkbox" class="step-done-cb" data-step-idx="2" aria-label="Mark step 3 complete" />
+            <span>Done</span>
+          </label>
         </div>
         <p>Rather than running resource managers under default root types, <code>qnx/aegis.secpol</code> defines dedicated least-privilege types (<code>aegis_guardian_t</code>, <code>aegis_brake_t</code>, <code>aegis_motor_t</code>, <code>aegis_lidar_t</code>, <code>aegis_planner_t</code>, <code>aegis_ivi_t</code>, <code>aegis_mono_t</code>) plus 6 custom abilities (<code>aegis/brake_write</code>, <code>aegis/motor_write</code>, <code>aegis/lidar_write</code>, <code>aegis/lidar_read</code>, <code>aegis/actuator_status</code>, <code>aegis/motor_status</code>).</p>
 <p>Inside <code>qnx/aegis_guardian.c</code>, each child process is spawned using <code>posix_spawnattr_setcred()</code> and <code>secpol_posix_spawnattr_settypeid()</code> rather than post-fork <code>setuid()</code>, preserving strict parent/child type isolation without granting <code>nonroot</code> self-promotion.</p>
 <p>Inside a live QEMU guest or verification log, verify the active immutable security policy and process types:</p>
-<div class="code-wrap"><div class="code-top"><span>text</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>secpol -Q
-# Expected: policy id:e98c034c (immutable)
+<div class="code-wrap"><div class="code-top"><span>text</span><button type="button" class="copy-btn" aria-label="Copy code snippet" onclick="copyCode(this)">Copy</button></div><pre><code>secpol -Q
+# Expected: policy id:&lt;hex&gt; (immutable), e.g. e98c034c in checked-in captures
 
 pidin -f antw_ | grep aegis
 # Shows distinct confined types: aegis_brake_t .. aegis_ivi_t
@@ -104,6 +224,10 @@ pidin -f antw_ | grep aegis
 pidin abilities
 # Confirms UID-200 infotainment lacks aegis/brake_write &amp; aegis/motor_write</code></pre></div>
 <p>Inside <code>qnx/aegis_brake.c</code> and <code>qnx/aegis_motor.c</code>, every <code>DCMD_AEGIS_SET_CMD</code> / <code>DCMD_AEGIS_SET_TORQUE</code> call runs <code>iofunc_client_info_able()</code>. When compromised UID-200 infotainment sends a spoofed <code>+350 N*m</code> acceleration command or <code>0%</code> brake release, the QNX kernel rejects the request with <code>EPERM</code>, logs it to <code>slog2f</code>, and increments <code>rogue_blocks</code>.</p>
+        <div class="step-nav-footer">
+          <a class="step-footer-link" href="#step-2">← Previous: Step 2</a>
+          <a class="step-footer-link" href="#step-4">Next: Step 4 →</a>
+        </div>
       </section>
 
       <section class="step-card" id="step-4" data-step="3">
@@ -111,9 +235,13 @@ pidin abilities
           <span class="step-num">4</span>
           <h2>Zero-Copy 180-Ray SHM LiDAR &amp; SCHED_SPORADIC Containment</h2>
           <span class="step-dur">Duration 05:00</span>
+          <label class="step-done-toggle">
+            <input type="checkbox" class="step-done-cb" data-step-idx="3" aria-label="Mark step 4 complete" />
+            <span>Done</span>
+          </label>
         </div>
         <p>Instead of copying full point clouds over small <code>devctl()</code> structs, <code>qnx/aegis_lidar.c</code> allocates an anonymous <code>SHM_ANON</code> object holding <strong>180 LiDAR rays (<code>1,480 B</code>, rendered as 900 vertices across five rings)</strong> and mints a handle scoped <strong>exclusively</strong> to <code>aegis-planner</code>'s PID:</p>
-<div class="code-wrap"><div class="code-top"><span>c</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>/* qnx/aegis_lidar.c */
+<div class="code-wrap"><div class="code-top"><span>c</span><button type="button" class="copy-btn" aria-label="Copy code snippet" onclick="copyCode(this)">Copy</button></div><pre><code>/* qnx/aegis_lidar.c */
 shm_handle_t handle = 0;
 if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &amp;handle, 0) != 0) {
   return errno ? errno : EACCES;
@@ -122,6 +250,10 @@ if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &amp;handle, 0) != 0) {
 <p>Meanwhile, <code>qnx/aegis_infotainment.c</code> configures <code>SCHED_SPORADIC</code> (<code>hi=10 -&gt; lo=2</code>, <code>8 ms / 50 ms</code> replenishment budget). When <code>cpu_flood</code> runs at full CPU load, the QNX Neutrino kernel demotes infotainment to priority <strong>2 (<code>2s</code>)</strong> while safety servers remain pinned on <code>_NTO_CHF_FIXED_PRIORITY</code> channels (<code>18f &gt; 17f &gt; 16f &gt; 14f</code>).</p>
 <p>In the <strong>Chaos Storm → Fused</strong> capture, confirm seven <code>10 → 2</code> budget-exhaustion demotions (first <strong>#2385 · T7</strong>) and seven <code>2 → 10</code> replenishments (first <strong>#470 · T5</strong>) in AI Forensics. Compare their direction before attributing a priority change to the CPU flood.</p>
 <p>Both <strong>Brake (<code>aegis-brake</code>)</strong> and <strong>Motor (<code>aegis-motor</code>)</strong> also attach 35 ms <code>CLOCK_MONOTONIC</code> kernel pulse timers (<code>SIGEV_PULSE_INIT</code>). Any upstream <code>SIGKILL</code> (LiDAR) or <code>SIGSEGV</code> (Planner) trips hardware-like AEB clamping (<code>100%</code> brake, <code>0.0 N*m</code> motor torque cut) while <code>aegis-guardian</code> handles <code>PROCMGR_EVENT_PROCESS_DEATH</code> pulses and respawns clean servers.</p>
+        <div class="step-nav-footer">
+          <a class="step-footer-link" href="#step-3">← Previous: Step 3</a>
+          <a class="step-footer-link" href="#step-5">Next: Step 5 →</a>
+        </div>
       </section>
 
       <section class="step-card" id="step-5" data-step="4">
@@ -129,9 +261,13 @@ if (shm_create_handle(g_shm_fd, scope_pid, O_RDONLY, &amp;handle, 0) != 0) {
           <span class="step-num">5</span>
           <h2>Dissecting .kev Traces with the qnxshark CLI &amp; PCAPNG Export</h2>
           <span class="step-dur">Duration 06:00</span>
+          <label class="step-done-toggle">
+            <input type="checkbox" class="step-done-cb" data-step-idx="4" aria-label="Mark step 5 complete" />
+            <span>Done</span>
+          </label>
         </div>
         <p>Verify the 14 checked-in artifacts (seven scenario pairs of <code>.jsonl</code> wire taps and native <code>.kev</code> traces). Then inspect or convert the Chaos Storm trace on your workstation:</p>
-<div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code># 1. Verify the checked-in SHA-256 digests
+<div class="code-wrap"><div class="code-top"><span>bash</span><button type="button" class="copy-btn" aria-label="Copy code snippet" onclick="copyCode(this)">Copy</button></div><pre><code># 1. Verify the checked-in SHA-256 digests
 (cd captures &amp;&amp; sha256sum -c SHA256SUMS)
 
 # 2. Query kernel security denials &amp; signals from the CLI
@@ -146,10 +282,14 @@ node bin/qnxshark.mjs convert captures/chaos_storm.kev --out /tmp/aegis-chaos.pc
 <p>To regenerate the captures, run <code>/usr/bin/python3 scripts/spike-verify.py</code> after Step 2. Regeneration replaces the scenario files and their digests.</p>
 <p>Optional interoperability: if your team already uses Wireshark®, the bundled extcap plugin streams the same trace into it:</p>
 <ol><li>Symlink <code>tools/wireshark/qnxshark_extcap.py</code> into <code>~/.config/wireshark/extcap/</code> (or copy with <code>AEGIS_QNX_ROOT</code> set to your repo path):</li></ol>
-<div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>mkdir -p ~/.config/wireshark/extcap ~/.config/wireshark/plugins
+<div class="code-wrap"><div class="code-top"><span>bash</span><button type="button" class="copy-btn" aria-label="Copy code snippet" onclick="copyCode(this)">Copy</button></div><pre><code>mkdir -p ~/.config/wireshark/extcap ~/.config/wireshark/plugins
 ln -sf &quot;$(pwd)/tools/wireshark/qnxshark_extcap.py&quot; ~/.config/wireshark/extcap/qnxshark_extcap.py
 cp tools/wireshark/qnx_ipc.lua ~/.config/wireshark/plugins/qnx_ipc.lua</code></pre></div>
 <ol start="2"><li>Launch Wireshark® and select the <strong>QNX 8.0 Kernel &amp; IPC Trace (AegisQNX)</strong> capture interface.</li></ol>
+        <div class="step-nav-footer">
+          <a class="step-footer-link" href="#step-4">← Previous: Step 4</a>
+          <a class="step-footer-link" href="#step-6">Next: Step 6 →</a>
+        </div>
       </section>
 
       <section class="step-card" id="step-6" data-step="5">
@@ -157,15 +297,23 @@ cp tools/wireshark/qnx_ipc.lua ~/.config/wireshark/plugins/qnx_ipc.lua</code></p
           <span class="step-num">6</span>
           <h2>Launch the 3D Autonomous EV Cockpit &amp; Packet Inspector</h2>
           <span class="step-dur">Duration 04:00</span>
+          <label class="step-done-toggle">
+            <input type="checkbox" class="step-done-cb" data-step-idx="5" aria-label="Mark step 6 complete" />
+            <span>Done</span>
+          </label>
         </div>
         <p>Start the interactive Node/WebSocket bridge + React 19 + Three.js cockpit (or attach to live QEMU):</p>
-<div class="code-wrap"><div class="code-top"><span>bash</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code>npm install
+<div class="code-wrap"><div class="code-top"><span>bash</span><button type="button" class="copy-btn" aria-label="Copy code snippet" onclick="copyCode(this)">Copy</button></div><pre><code>npm install
 npm run build
 npm run live   # Boots disposable QNX 8.0 QEMU + attaches Cockpit at http://127.0.0.1:4173</code></pre></div>
-<p>For the recorded evidence, open the <a href="https://pauljones0.github.io/aegis-qnx/">hosted cockpit</a>. It replays the guest captures and runs the calibrated browser sandbox. Use the local bridge above to attach to a live QNX guest.</p>
+<p>For the recorded evidence, open the <a href="https://pauljones0.github.io/aegis-qnx/" rel="noopener noreferrer">hosted cockpit</a>. It replays the guest captures and runs the calibrated browser sandbox. Use the local bridge above to attach to a live QNX guest.</p>
 <ol><li><strong>Orient with Judge Tour.</strong> Open <strong>Judge Tour</strong> and advance through five stops. Open <strong>X-Ray</strong> for the sky-docked ECU cards. Choose <strong>Wheel &amp; Brake Detail</strong> for a close-up. The 3D LiDAR displays <strong>180 rays (900 vertices)</strong>.</li><li><strong>Change one permission.</strong> Select <strong>Policy Sandbox</strong>, use <strong>Split</strong> layout, then turn off <strong>Omit aegis/motor_write from aegis_ivi_t</strong>. Check the allow-list addition, the privilege axis, and the simulated impact speeds of 35 mph in the weakened isolated lane and 73 mph in the monolithic reference. Use <strong>Test Policy in Live Sandbox</strong> to play the counterfactual and <strong>Restore Secure</strong> to restore the defaults. The immutable guest image retains its compiled policy.</li><li><strong>Trace the stopped vehicle.</strong> Select the verified <strong>Chaos Storm</strong> capture, <strong>Fused</strong>, then <strong>Scheduler &amp; EV Curves</strong>. Brush T1 to T75 and compare velocity, braking, and torque. Switch to the <strong>Packet Dissector</strong> at T22 and apply <code>err == EPERM || err == ESRCH || op contains SHM_OPEN</code>. Select a row and a decoded field to find the corresponding hex bytes.</li><li><strong>Check the diagnoses.</strong> Open <strong>AI Forensics</strong> and find <strong>#2385 · T7</strong> and <strong>#470 · T5</strong> in the scheduling explanation. Select a citation to return to its packet. Then select <strong>Try generic .kev</strong>. In the synthetic fixture, find <code>sensor_hub</code> → <code>nav_daemon</code>, <code>nav_daemon</code> → <code>log_sink</code>, and <code>watchdogd</code> → <code>rogue_app</code>. Check the five trace-derived prompts, then return to <strong>Chaos Storm</strong> for the verified guest capture.</li></ol>
-<div class="callout">You can now compile the image, verify its policy, reproduce the architecture comparison, and trace a vehicle outcome to an individual QNX packet. The two-minute <a href="https://github.com/pauljones0/aegis-qnx/blob/main/assets/aegis-qnx-demo.mp4">AegisQNX launch film</a> walks the same path from the crash to the packet.</div>
+<div class="callout">You can now compile the image, verify its policy, reproduce the architecture comparison, and trace a vehicle outcome to an individual QNX packet. The two-minute <a href="https://github.com/pauljones0/aegis-qnx/blob/main/assets/aegis-qnx-demo.mp4" rel="noopener noreferrer">AegisQNX launch film</a> walks the same path from the crash to the packet.</div>
 <p>Wireshark® is a registered trademark of the Wireshark Foundation. AegisQNX is an independent project and is not affiliated with or endorsed by the Wireshark Foundation.</p>
+        <div class="step-nav-footer">
+          <a class="step-footer-link" href="#step-5">← Previous: Step 5</a>
+          <a class="step-footer-link" href="../index.html">Open Live 3D Cockpit →</a>
+        </div>
       </section>
     </main>
   </div>
@@ -197,9 +345,83 @@ npm run live   # Boots disposable QNX 8.0 QEMU + attaches Cockpit at http://127.
     }
     const navLinks = Array.from(document.querySelectorAll('.nav-step'));
     const sections = Array.from(document.querySelectorAll('.step-card'));
+    const themeToggle = document.getElementById('themeToggle');
+    const drawerToggle = document.getElementById('drawerToggle');
+    const sidebar = document.getElementById('codelab-sidebar');
+    const drawerScrim = document.getElementById('drawerScrim');
+    const checkboxes = Array.from(document.querySelectorAll('.step-done-cb'));
+    const progressLabel = document.getElementById('progressLabel');
+    const progressFill = document.getElementById('progressFill');
     let clickLockUntil = 0;
+
+    function syncThemeBtn() {
+      if (!themeToggle) return;
+      const cur = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+      themeToggle.textContent = cur === 'light' ? 'Dark Theme' : 'Light Theme';
+    }
+    syncThemeBtn();
+    themeToggle?.addEventListener('click', () => {
+      const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem('aegis_codelab_theme', next); } catch {}
+      syncThemeBtn();
+    });
+
+    function setDrawerOpen(open) {
+      sidebar?.classList.toggle('open', open);
+      drawerScrim?.classList.toggle('open', open);
+      drawerToggle?.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    drawerToggle?.addEventListener('click', () => {
+      const isOpen = sidebar?.classList.contains('open');
+      setDrawerOpen(!isOpen);
+    });
+    drawerScrim?.addEventListener('click', () => setDrawerOpen(false));
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && sidebar?.classList.contains('open')) {
+        setDrawerOpen(false);
+        drawerToggle?.focus();
+      }
+    });
+
+    function loadDoneSteps() {
+      try {
+        const raw = localStorage.getItem('aegis_codelab_done');
+        const arr = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(arr) ? arr.filter((n) => Number.isInteger(n)) : []);
+      } catch { return new Set(); }
+    }
+    const doneSteps = loadDoneSteps();
+    function syncProgress() {
+      const count = doneSteps.size;
+      if (progressLabel) progressLabel.textContent = count + ' / ' + 6;
+      if (progressFill) progressFill.style.width = (6 > 0 ? Math.round((count / 6) * 100) : 0) + '%';
+      checkboxes.forEach((cb) => {
+        const idx = Number(cb.dataset.stepIdx);
+        cb.checked = doneSteps.has(idx);
+      });
+      navLinks.forEach((a) => {
+        const idx = Number(a.dataset.stepIdx);
+        a.classList.toggle('done', doneSteps.has(idx));
+      });
+    }
+    syncProgress();
+    checkboxes.forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const idx = Number(cb.dataset.stepIdx);
+        if (cb.checked) doneSteps.add(idx); else doneSteps.delete(idx);
+        try { localStorage.setItem('aegis_codelab_done', JSON.stringify(Array.from(doneSteps))); } catch {}
+        syncProgress();
+      });
+    });
+
     function setActiveStepById(id) {
-      navLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + id));
+      navLinks.forEach((a) => {
+        const active = a.getAttribute('href') === '#' + id;
+        a.classList.toggle('active', active);
+        if (active) a.setAttribute('aria-current', 'step');
+        else a.removeAttribute('aria-current');
+      });
     }
     navLinks.forEach((a) => {
       a.addEventListener('click', () => {
@@ -208,6 +430,7 @@ npm run live   # Boots disposable QNX 8.0 QEMU + attaches Cockpit at http://127.
           clickLockUntil = Date.now() + 300;
           setActiveStepById(href.slice(1));
         }
+        setDrawerOpen(false);
       });
     });
     window.addEventListener('hashchange', () => {
