@@ -282,9 +282,10 @@ async function cmdAttach(positionals, flags) {
     throw new CliUsageError('Specify port either in host:port or via --port, not both.');
   }
   const port = portPart !== undefined ? parsePortValue(portPart) : flags.port !== undefined ? parsePortValue(flags.port) : defaultPort;
-  const seconds = flags.seconds === undefined ? 2 : Number(flags.seconds);
-  if (!Number.isFinite(seconds) || seconds <= 0) {
-    throw new CliUsageError(`Invalid --seconds value '${flags.seconds}': expected a positive number.`);
+  const rawSeconds = flags.seconds === undefined ? '2' : String(flags.seconds).trim();
+  const seconds = /^\d+(?:\.\d+)?$/.test(rawSeconds) ? Number(rawSeconds) : NaN;
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 30) {
+    throw new CliUsageError(`Invalid --seconds value '${flags.seconds}': expected a number in (0, 30].`);
   }
   if (flags.filter) {
     const compiled = compileDisplayFilter(flags.filter);

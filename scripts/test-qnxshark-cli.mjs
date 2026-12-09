@@ -85,7 +85,9 @@ async function testAttachPorts(nodeBin) {
   }
 
   const sockets = new Set();
+  let connections = 0;
   const server = net.createServer((socket) => {
+    connections += 1;
     sockets.add(socket);
     socket.on('error', () => {});
     socket.on('close', () => sockets.delete(socket));
@@ -111,6 +113,17 @@ async function testAttachPorts(nodeBin) {
   });
   const livePort = await listen(server);
   try {
+    for (const seconds of ['31', '999', '0', '-1', '', '0x10', '0b10', '0o10', '+2', '1e1', '.5', '1.']) {
+      const result = await runCli(nodeBin, ['attach', '--mode', 'qconn', '--port', String(livePort), '--seconds', seconds]);
+      assert.equal(result.status, 2, `--seconds=${JSON.stringify(seconds)} must be rejected before dialing: ${result.stderr}`);
+      assert.match(result.stderr, /expected a number in \(0, 30\]\./);
+      assert.equal(connections, 0, `--seconds=${JSON.stringify(seconds)} must not open a TCP connection`);
+    }
+    for (const seconds of ['0.1', '30']) {
+      const boundary = await runCli(nodeBin, ['attach', '--mode', 'qconn', '--port', String(livePort), '--seconds', seconds, '--json']);
+      assert.equal(boundary.status, 0, `--seconds=${seconds} must be accepted: ${boundary.stderr}`);
+      assert.equal(JSON.parse(boundary.stdout).port, livePort);
+    }
     const live = await runCli(nodeBin, ['attach', '--mode', 'qconn', '--port', String(livePort), '--json']);
     assert.equal(live.status, 0, live.stderr);
     const snapshot = JSON.parse(live.stdout);
@@ -128,7 +141,7 @@ async function testAttachPorts(nodeBin) {
   assert.equal(defaultQconn.status, 1, defaultQconn.stderr);
   assert.match(defaultQconn.stderr, /127\.0\.0\.1:8000/);
   assert.doesNotMatch(defaultQconn.stderr, /9101/);
-  console.log('[PASS] qnxshark attach strict pre-dial port/filter validation, live --port routing, and qconn default :8000');
+  console.log('[PASS] qnxshark attach strict pre-dial port/filter/seconds validation, live seconds boundaries and --port routing, and qconn default :8000');
 }
 
 async function main() {
