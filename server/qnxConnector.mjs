@@ -588,9 +588,11 @@ export class QnxTargetConnector extends EventEmitter {
 
   async canReachGuardian() {
     if (this.explicitOffline || this.mode === 'qconn' || this.mode === 'ssh_tracelogger') return false;
-    if (this.guardian.isConnected) return true;
+    const guardian = this.guardian;
+    if (guardian.isConnected) return true;
     try {
-      await this.guardian.connect(800);
+      await guardian.connect(800);
+      if (this.explicitOffline || this.guardian !== guardian || !guardian.isConnected) return false;
       this.ready = true;
       if (this.mode === 'offline') this.mode = 'qemu';
       return true;
@@ -651,138 +653,145 @@ export class QnxTargetConnector extends EventEmitter {
       rejectCurrentBoot(new Error(reason));
     };
 
-    try {
-      const reachable = await this.canReachGuardian();
-      if (!settled) {
+    void (async () => {
+      try {
+        const reachable = await this.canReachGuardian();
+        if (settled) return;
         if (reachable) {
+          if (this.explicitOffline || this.guardian !== guardian) {
+            settled = true;
+            rejectCurrentBoot(new Error('QEMU boot cancelled'));
+            return;
+          }
           settled = true;
           this.host = '127.0.0.1';
           this.port = this.qnxPort;
           resolveCurrentBoot();
-        } else {
-          if (this.child) {
-            terminateProcessGroup(this.child);
-            this.child = null;
-          }
-          const pyBin = resolvePythonBin();
-          const qemuScript = path.join(this.rootDir, 'scripts', 'qemu-live.py');
-          child = spawn(pyBin, [qemuScript, '--port', String(this.qnxPort)], {
-            cwd: this.rootDir,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            detached: true,
-          });
-          this.child = child;
-          let stdoutBuf = '';
-          let stderrBuf = '';
-          let markerSeen = false;
-
-          timer = setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            const isCurrent = this.child === child;
-            const message = isCurrent ? 'Timed out booting QNX 8.0 QEMU guest' : 'QEMU boot cancelled';
-            if (isCurrent) {
-              this.ready = false;
-              this.lastError = message;
-            }
-            terminateProcessGroup(child);
-            guardian.close();
-            rejectCurrentBoot(new Error(message));
-          }, 180000);
-
-          child.stdout.on('data', (chunk) => {
-            if (this.child !== child || settled) return;
-            stdoutBuf = appendTail(stdoutBuf, chunk);
-            if (stdoutBuf.includes('AEGIS_QEMU_LIVE') && !markerSeen && !settled) {
-              markerSeen = true;
-              clearTimeout(timer);
-              this.mode = 'qemu';
-              this.host = '127.0.0.1';
-              this.port = this.qnxPort;
-              guardian.connect(5000).then(() => {
-                if (settled) return;
-                if (this.child !== child) {
-                  settled = true;
-                  guardian.close();
-                  rejectCurrentBoot(new Error('QEMU boot cancelled'));
-                  return;
-                }
-                settled = true;
-                this.ready = true;
-                resolveCurrentBoot();
-              }, (err) => {
-                if (settled) return;
-                settled = true;
-                const isCurrent = this.child === child;
-                const message = isCurrent
-                  ? `QNX guardian did not connect after QEMU boot: ${err.message}`
-                  : 'QEMU boot cancelled';
-                if (isCurrent) {
-                  this.ready = false;
-                  this.lastError = message;
-                }
-                terminateProcessGroup(child);
-                guardian.close();
-                rejectCurrentBoot(new Error(message));
-              });
-            }
-          });
-
-          child.stderr.on('data', (chunk) => {
-            stderrBuf = appendTail(stderrBuf, chunk);
-          });
-
-          child.on('error', (err) => {
-            clearTimeout(timer);
-            const isCurrent = this.child === child;
-            const message = isCurrent ? err.message : 'QEMU boot cancelled';
-            if (isCurrent) {
-              this.ready = false;
-              this.child = null;
-              if (!settled || this.lastError === null) this.lastError = message;
-              if (this.guardian === guardian) guardian.close();
-            }
-            if (!settled) {
-              settled = true;
-              rejectCurrentBoot(new Error(message));
-            }
-          });
-
-          child.on('exit', (code, sig) => {
-            clearTimeout(timer);
-            const isCurrent = this.child === child;
-            const message = isCurrent
-              ? stderrBuf.trim() || `qemu-live.py exited (code=${code}, sig=${sig})`
-              : 'QEMU boot cancelled';
-            if (isCurrent) {
-              this.ready = false;
-              this.child = null;
-              if (!settled || this.lastError === null) this.lastError = message;
-              if (this.guardian === guardian) guardian.close();
-            }
-            if (!settled) {
-              settled = true;
-              rejectCurrentBoot(new Error(message));
-            }
-          });
+          return;
         }
-      }
-    } catch (err) {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        const isCurrent = this.child === child;
-        const message = err instanceof Error ? err.message : String(err);
-        if (isCurrent) {
-          this.ready = false;
+
+        if (this.child) {
+          terminateProcessGroup(this.child);
           this.child = null;
-          this.lastError = message;
         }
-        if (child) terminateProcessGroup(child);
-        guardian.close();
-        rejectCurrentBoot(err instanceof Error ? err : new Error(message));
+        const pyBin = resolvePythonBin();
+        const qemuScript = path.join(this.rootDir, 'scripts', 'qemu-live.py');
+        child = spawn(pyBin, [qemuScript, '--port', String(this.qnxPort)], {
+          cwd: this.rootDir,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          detached: true,
+        });
+        this.child = child;
+        let stdoutBuf = '';
+        let stderrBuf = '';
+        let markerSeen = false;
+
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          const isCurrent = this.child === child;
+          const message = isCurrent ? 'Timed out booting QNX 8.0 QEMU guest' : 'QEMU boot cancelled';
+          if (isCurrent) {
+            this.ready = false;
+            this.lastError = message;
+          }
+          terminateProcessGroup(child);
+          guardian.close();
+          rejectCurrentBoot(new Error(message));
+        }, 180000);
+
+        child.stdout.on('data', (chunk) => {
+          if (this.child !== child || settled) return;
+          stdoutBuf = appendTail(stdoutBuf, chunk);
+          if (stdoutBuf.includes('AEGIS_QEMU_LIVE') && !markerSeen && !settled) {
+            markerSeen = true;
+            clearTimeout(timer);
+            this.mode = 'qemu';
+            this.host = '127.0.0.1';
+            this.port = this.qnxPort;
+            guardian.connect(5000).then(() => {
+              if (settled) return;
+              if (this.child !== child) {
+                settled = true;
+                guardian.close();
+                rejectCurrentBoot(new Error('QEMU boot cancelled'));
+                return;
+              }
+              settled = true;
+              this.ready = true;
+              resolveCurrentBoot();
+            }, (err) => {
+              if (settled) return;
+              settled = true;
+              const isCurrent = this.child === child;
+              const message = isCurrent
+                ? `QNX guardian did not connect after QEMU boot: ${err.message}`
+                : 'QEMU boot cancelled';
+              if (isCurrent) {
+                this.ready = false;
+                this.lastError = message;
+              }
+              terminateProcessGroup(child);
+              guardian.close();
+              rejectCurrentBoot(new Error(message));
+            });
+          }
+        });
+
+        child.stderr.on('data', (chunk) => {
+          stderrBuf = appendTail(stderrBuf, chunk);
+        });
+
+        child.on('error', (err) => {
+          clearTimeout(timer);
+          const isCurrent = this.child === child;
+          const message = isCurrent ? err.message : 'QEMU boot cancelled';
+          if (isCurrent) {
+            this.ready = false;
+            this.child = null;
+            if (!settled || this.lastError === null) this.lastError = message;
+            if (this.guardian === guardian) guardian.close();
+          }
+          if (!settled) {
+            settled = true;
+            rejectCurrentBoot(new Error(message));
+          }
+        });
+
+        child.on('exit', (code, sig) => {
+          clearTimeout(timer);
+          const isCurrent = this.child === child;
+          const message = isCurrent
+            ? stderrBuf.trim() || `qemu-live.py exited (code=${code}, sig=${sig})`
+            : 'QEMU boot cancelled';
+          if (isCurrent) {
+            this.ready = false;
+            this.child = null;
+            if (!settled || this.lastError === null) this.lastError = message;
+            if (this.guardian === guardian) guardian.close();
+          }
+          if (!settled) {
+            settled = true;
+            rejectCurrentBoot(new Error(message));
+          }
+        });
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          const isCurrent = this.child === child;
+          const message = err instanceof Error ? err.message : String(err);
+          if (isCurrent) {
+            this.ready = false;
+            this.child = null;
+            this.lastError = message;
+          }
+          if (child) terminateProcessGroup(child);
+          guardian.close();
+          rejectCurrentBoot(err instanceof Error ? err : new Error(message));
+        }
       }
-    }
+    })();
 
     try {
       await currentBootPromise;

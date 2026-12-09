@@ -90,6 +90,17 @@ function parseNonNegIntFlag(val, name, fallback) {
   return n;
 }
 
+function parsePortValue(raw) {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) {
+    throw new CliUsageError(`Invalid port '${raw}': expected 1..65535.`);
+  }
+  const port = Number(raw.trim());
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new CliUsageError(`Invalid port '${raw}': expected 1..65535.`);
+  }
+  return port;
+}
+
 function sourceLabel(filePath) {
   return filePath === '-' ? 'stdin' : path.basename(filePath);
 }
@@ -243,7 +254,7 @@ async function cmdConvert(positionals, flags) {
 
 async function cmdAttach(positionals, flags) {
   if (positionals.length > 1) throw new CliUsageError('Usage: qnxshark attach [host[:port]] [options]');
-  const targetArg = positionals[0] ?? '127.0.0.1:9101';
+  const targetArg = positionals[0] ?? '127.0.0.1';
   let hostPart = targetArg;
   let portPart;
   const ipv6Match = targetArg.match(/^\[([^\]]+)\](?::(\d+))?$/);
@@ -267,13 +278,17 @@ async function cmdAttach(positionals, flags) {
   const user = flags.user ?? 'root';
   if (!/^[A-Za-z0-9._-]+$/.test(user) || user.startsWith('-')) throw new CliUsageError('Invalid --user value');
   const defaultPort = mode === 'qconn' ? 8000 : mode === 'ssh' || mode === 'ssh_tracelogger' ? 22 : 9101;
-  const port = Number(portPart ?? flags.port ?? defaultPort);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new CliUsageError(`Invalid port '${portPart ?? flags.port}': expected 1..65535.`);
+  if (portPart !== undefined && flags.port !== undefined) {
+    throw new CliUsageError('Specify port either in host:port or via --port, not both.');
   }
+  const port = portPart !== undefined ? parsePortValue(portPart) : flags.port !== undefined ? parsePortValue(flags.port) : defaultPort;
   const seconds = flags.seconds === undefined ? 2 : Number(flags.seconds);
   if (!Number.isFinite(seconds) || seconds <= 0) {
     throw new CliUsageError(`Invalid --seconds value '${flags.seconds}': expected a positive number.`);
+  }
+  if (flags.filter) {
+    const compiled = compileDisplayFilter(flags.filter);
+    if (!compiled.valid) throw new CliUsageError(`Invalid display filter '${flags.filter}': ${compiled.error}`);
   }
 
   if (mode === 'qconn') {

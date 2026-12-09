@@ -1306,6 +1306,49 @@ async function testMidBootModeSwitch() {
   const connector = new QnxTargetConnector({ rootDir: fixture, qnxPort: guardianPort });
   const children = [];
   try {
+    const singleConnector = new QnxTargetConnector({ rootDir: fixture, qnxPort: guardianPort });
+    let releaseProbe;
+    let releaseFreshProbe;
+    let singleProbeCalls = 0;
+    let unhandled = 0;
+    const onUnhandled = () => { unhandled += 1; };
+    singleConnector.canReachGuardian = () => {
+      singleProbeCalls += 1;
+      return new Promise((resolve) => {
+        if (singleProbeCalls === 1) releaseProbe = resolve;
+        else releaseFreshProbe = resolve;
+      });
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const singleProbeBoot = singleConnector.ensureQemuBooted();
+      assert.equal(singleProbeCalls, 1);
+      const offStatus = await singleConnector.connectTarget({ mode: 'offline' });
+      assert.equal(offStatus.qemuBooting, false);
+      assert.equal(offStatus.mode, 'offline');
+      await assert.rejects(within(singleProbeBoot, 200, 'single-caller probe cancel must reject immediately'), /QEMU boot cancelled/);
+      assert.equal(unhandled, 0);
+
+      const freshBoot = singleConnector.ensureQemuBooted();
+      assert.equal(singleProbeCalls, 2);
+      releaseFreshProbe(true);
+      await within(freshBoot, 200, 'Fresh boot after single-caller probe cancellation did not succeed');
+      assert.equal(singleConnector.status().qemuBooting, false);
+      const freshOffline = await singleConnector.connectTarget({ mode: 'offline' });
+      assert.equal(freshOffline.qemuBooting, false);
+      releaseProbe(false);
+      await delay(20);
+      assert.equal(unhandled, 0);
+      assert.equal(singleConnector.child, null);
+      assert.equal(fs.existsSync(launchFile), false);
+    } finally {
+      releaseProbe?.(false);
+      releaseFreshProbe?.(false);
+      singleConnector.shutdown();
+      process.off('unhandledRejection', onUnhandled);
+    }
+    console.log('[PASS] Single-caller probe cancellation rejects in <200 ms with zero unhandled rejections and immediate recovery');
+
     const originalCanReachGuardian = connector.canReachGuardian.bind(connector);
     let releaseFirstProbe;
     let releaseReplacementProbe;
@@ -1371,6 +1414,73 @@ async function testMidBootModeSwitch() {
     for (const socket of sockets) socket.destroy();
     await closeNet(guardianServer);
     await fsp.rm(fixture, { recursive: true, force: true });
+  }
+}
+
+async function testLiveBridgeBootCancellation() {
+  const bridgeReservation = net.createServer();
+  const bridgePort = await listen(bridgeReservation);
+  await closeNet(bridgeReservation);
+  const qnxReservation = net.createServer();
+  const qnxPort = await listen(qnxReservation);
+  await closeNet(qnxReservation);
+
+  const bridgeProcess = spawn(process.execPath, [
+    path.join(ROOT, 'server', 'bridge.mjs'),
+    '--port', String(bridgePort),
+    '--qnx-port', String(qnxPort),
+  ], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  bridgeProcess.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+  bridgeProcess.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  const exited = new Promise((resolve, reject) => {
+    bridgeProcess.once('error', reject);
+    bridgeProcess.once('exit', (code, signal) => resolve({ code, signal }));
+  });
+  const base = `http://127.0.0.1:${bridgePort}`;
+  const post = (pathname, body) => response(`${base}${pathname}`, {
+    method: 'POST',
+    headers: body === undefined ? { origin: base } : { 'content-type': 'application/json', origin: base },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  try {
+    await within(waitFor(() => stdout.includes('[aegis-bridge] Listening on')), 4000, `Live bridge did not listen: ${stderr}`);
+
+    const bootRequest = post('/api/qemu/boot');
+    await delay(5);
+    const disconnected = await post('/api/target/disconnect');
+    assert.equal(disconnected.res.status, 200, disconnected.text);
+    assert.equal(disconnected.body.qemuBooting, false);
+    assert.equal(disconnected.body.mode, 'offline');
+    const bootResult = await within(bootRequest, 2000, 'Cancelled /api/qemu/boot request did not settle');
+    assert.equal(bootResult.res.status, 500, bootResult.text);
+    assert.equal(bridgeProcess.exitCode, null, `Bridge crashed after /api/qemu/boot cancellation: ${stderr}`);
+    assert.equal(bridgeProcess.signalCode, null);
+    const firstHealth = await response(`${base}/api/health`);
+    assert.equal(firstHealth.res.status, 200, firstHealth.text);
+
+    const qemuConnect = post('/api/target/connect', { mode: 'qemu' });
+    await delay(5);
+    const offline = await post('/api/target/connect', { mode: 'offline' });
+    assert.equal(offline.res.status, 200, offline.text);
+    assert.equal(offline.body.qemuBooting, false);
+    assert.equal(offline.body.mode, 'offline');
+    const connectResult = await within(qemuConnect, 2000, 'Cancelled qemu connect request did not settle');
+    assert.equal(connectResult.res.status, 500, connectResult.text);
+    assert.equal(bridgeProcess.exitCode, null, `Bridge crashed after qemu connect cancellation: ${stderr}`);
+    assert.equal(bridgeProcess.signalCode, null);
+    const secondHealth = await response(`${base}/api/health`);
+    assert.equal(secondHealth.res.status, 200, secondHealth.text);
+    assert.doesNotMatch(stderr, /UnhandledPromiseRejection/);
+    console.log('[PASS] Zero-mock live bridge survives boot/disconnect and qemu/offline cancellation with healthy HTTP 200 responses');
+  } finally {
+    if (bridgeProcess.exitCode === null && bridgeProcess.signalCode === null) {
+      bridgeProcess.kill('SIGTERM');
+      const result = await within(exited, 4000, `Live bridge did not terminate cleanly: ${stderr}`);
+      assert.equal(result.code, 0, stderr);
+      assert.equal(result.signal, null, stderr);
+    }
   }
 }
 
@@ -1541,6 +1651,7 @@ async function main() {
     await testPullLiveKevBounds();
     await testQemuLifecycle();
     await testMidBootModeSwitch();
+    await testLiveBridgeBootCancellation();
     console.log('ALL BACKEND HTTP/WS/CONNECTOR SECURITY TESTS PASSED!');
   } finally {
     if (bridge) await bridge.close();

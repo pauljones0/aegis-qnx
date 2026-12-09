@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +38,99 @@ async function testEpipe(nodeBin) {
   });
 }
 
+async function listen(server, port = 0) {
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  return server.address().port;
+}
+
+async function closeServer(server, sockets = new Set()) {
+  for (const socket of sockets) socket.destroy();
+  if (!server.listening) return;
+  await new Promise((resolve) => server.close(resolve));
+}
+
+async function runCli(nodeBin, args) {
+  const child = spawn(nodeBin, [QNXSHARK, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+  child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`qnxshark ${args.join(' ')} timed out: ${stderr}`));
+    }, 10000);
+    child.once('error', reject);
+    child.on('close', (status, signal) => {
+      clearTimeout(timer);
+      resolve({ status, signal, stdout, stderr });
+    });
+  });
+}
+
+async function testAttachPorts(nodeBin) {
+  for (const args of [
+    ['attach', '--port', ''],
+    ['attach', '--port', 'notaport'],
+    ['attach', '127.0.0.1:1', '--port', ''],
+    ['attach', '127.0.0.1:1', '--port', '99999'],
+    ['attach', '127.0.0.1:1', '--port', '12345'],
+    ['attach', '127.0.0.1:1', '--filter', '((('],
+  ]) {
+    const result = spawnSync(nodeBin, [QNXSHARK, ...args], { encoding: 'utf8', timeout: 3000 });
+    assert.equal(result.status, 2, `${args.join(' ')} must be rejected before dialing: ${result.stderr}`);
+  }
+
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.on('close', () => sockets.delete(socket));
+    let input = '';
+    let stage = 'info';
+    socket.write('QCONN 1.0\r\n');
+    socket.on('data', (chunk) => {
+      input += chunk.toString('utf8');
+      if (stage === 'info' && input.includes('Info\r\n')) {
+        input = '';
+        stage = 'sinfo';
+        socket.write('OS=QNX VERSION=8.0.0\r\n');
+      } else if (stage === 'sinfo' && input.includes('service sinfo\r\n')) {
+        input = '';
+        stage = 'pids';
+        socket.write('OK\r\n');
+      } else if (stage === 'pids' && input.includes('get pids\r\n')) {
+        input = '';
+        stage = 'done';
+        socket.end('header\0/proc/boot/aegis-guardian');
+      }
+    });
+  });
+  const livePort = await listen(server);
+  try {
+    const live = await runCli(nodeBin, ['attach', '--mode', 'qconn', '--port', String(livePort), '--json']);
+    assert.equal(live.status, 0, live.stderr);
+    const snapshot = JSON.parse(live.stdout);
+    assert.equal(snapshot.host, '127.0.0.1');
+    assert.equal(snapshot.port, livePort);
+    assert.equal(snapshot.banner, 'QCONN');
+  } finally {
+    await closeServer(server, sockets);
+  }
+
+  const reservation = net.createServer();
+  await listen(reservation, 8000);
+  await closeServer(reservation);
+  const defaultQconn = spawnSync(nodeBin, [QNXSHARK, 'attach', '--mode', 'qconn'], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(defaultQconn.status, 1, defaultQconn.stderr);
+  assert.match(defaultQconn.stderr, /127\.0\.0\.1:8000/);
+  assert.doesNotMatch(defaultQconn.stderr, /9101/);
+  console.log('[PASS] qnxshark attach strict pre-dial port/filter validation, live --port routing, and qconn default :8000');
+}
+
 async function main() {
   const nodeBin = process.execPath;
 
@@ -61,6 +155,7 @@ async function main() {
     assert.equal(spawnSync(nodeBin, [QNXSHARK, ...args], { encoding: 'utf8' }).status, 2, args.join(' '));
   }
   console.log('[PASS] qnxshark version, strict empty/numeric flags, attach host/user validation, usage exit=2');
+  await testAttachPorts(nodeBin);
 
   // 2. Inspect with display filter (--json)
   const inspRaw = execFileSync(
