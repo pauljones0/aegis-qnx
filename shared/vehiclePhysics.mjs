@@ -114,7 +114,8 @@ export function stepEvLane(lane, act, env) {
     }
     obstacleDistM = Math.min(obstacleDistM, postHazDist);
   }
-  const sameCenterAsCutIn = !env.hazard || Math.abs(nextLaneX) < 1.35;
+  const hazardLaneX = Number.isFinite(env.hazardLaneX) ? env.hazardLaneX : 0;
+  const sameCenterAsCutIn = !env.hazard || Math.abs(nextLaneX - hazardLaneX) < 1.35;
   let collided = false;
   let impactSpeedMps = 0;
   if ((env.hazard && sameCenterAsCutIn) || hasInLaneRoadHazard) {
@@ -239,9 +240,11 @@ export function clearRoadHazards(world) {
 /**
  * Trigger a realistic highway cut-in hazard ahead of both vehicles (38m ahead at 4 m/s).
  */
-export function triggerCutInHazard(world, distM = 38.0, leadSpeedMps = 4.0) {
+export function triggerCutInHazard(world, distM = 38.0, leadSpeedMps = 4.0, laneX = 0) {
   if (world.hazard) return;
   world.hazard = true;
+  // Lane the SUV merges into (centre by default; Drive mode targets the player's lane)
+  world.hazardLaneX = Number.isFinite(laneX) ? Math.max(-3.8, Math.min(3.8, laneX)) : 0;
   world.hazardTick = world.tick;
   world.cutInLeadSpeedMps = leadSpeedMps;
   world.mono.obstacleDistM = distM;
@@ -285,6 +288,16 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
       }
     : undefined;
   const manualBraking = Boolean(manual?.active && (world.qnx.speedMps < 1.5 || manual.brake > 0));
+  const hazLaneX = Number.isFinite(world.hazardLaneX) ? world.hazardLaneX : 0;
+  const inHazLane = (x) => Math.abs((x ?? 0) - hazLaneX) < 1.35;
+  const monoManualRaw = options.monoManualInput;
+  const monoManual = monoManualRaw && monoManualRaw.active
+    ? {
+        throttle: Number.isFinite(monoManualRaw.throttle) ? Math.max(0, Math.min(1, monoManualRaw.throttle)) : 0,
+        brake: Number.isFinite(monoManualRaw.brake) ? Math.max(0, Math.min(1, monoManualRaw.brake)) : 0,
+        steer: Number.isFinite(monoManualRaw.steer) ? Math.max(-1, Math.min(1, monoManualRaw.steer)) : 0,
+      }
+    : null;
 
   const findInLaneRoadHazard = (laneObj, isMono) => {
     const lx = laneObj.laneX ?? 0;
@@ -346,6 +359,8 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
     } else if (manual.throttle > 0) {
       effectiveQnxAct.torqueNm = 165 * manual.throttle;
       effectiveQnxAct.brakePct = 0;
+    } else if (options.trafficCollisions && world.qnx.speedMps >= 0.8) {
+      // Drive mode: no pedal = cruise control (planner holds speed), so you only steer through traffic
     } else {
       // Neutral coast/hold when no pedal key is pressed so braking to 0 stays stopped
       effectiveQnxAct.torqueNm = 0;
@@ -353,9 +368,16 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
     }
     const qnxRoadHazard = findInLaneRoadHazard(world.qnx, false);
     const inLaneThreat =
-      (world.hazard && Math.abs(world.qnx.laneX ?? 0) < 1.35 && world.qnx.obstacleDistM < 22) ||
+      (world.hazard && inHazLane(world.qnx.laneX) && world.qnx.obstacleDistM < 22) ||
       (qnxRoadHazard !== null && qnxRoadHazard.distM < 22);
-    if (inLaneThreat) {
+    // Drive mode: last-ditch AEB only (time-to-collision based) so a human can still crash by steering
+    const closing = world.qnx.speedMps - (world.hazard && inHazLane(world.qnx.laneX) ? (world.cutInLeadSpeedMps ?? 4) : (qnxRoadHazard?.speedMps ?? 0));
+    const threatDist = Math.min(
+      world.hazard && inHazLane(world.qnx.laneX) ? world.qnx.obstacleDistM : Infinity,
+      qnxRoadHazard ? qnxRoadHazard.distM : Infinity,
+    );
+    const lastDitch = threatDist < Math.max(7, closing * 1.15);
+    if (options.trafficCollisions ? (options.aebAssist !== false && lastDitch) : inLaneThreat) {
       // QNX safety actuator envelope holds AEB down to 0.0 m/s when obstacle is imminent
       effectiveQnxAct.torqueNm = 0;
       effectiveQnxAct.brakePct = 100;
@@ -363,7 +385,7 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
   } else if (options.evasiveEnabled && motorFunctional) {
     const qnxRoadHazard = findInLaneRoadHazard(world.qnx, false);
     const blockedHere =
-      (world.hazard && Math.abs(world.qnx.laneX ?? 0) < 1.35 && world.qnx.obstacleDistM < 42) ||
+      (world.hazard && inHazLane(world.qnx.laneX) && world.qnx.obstacleDistM < 42) ||
       (qnxRoadHazard !== null && qnxRoadHazard.distM < 42);
     if (blockedHere && Math.abs(world.qnx.laneX ?? 0) < 1.2) {
       if (qnxAdjLeft >= 36) effectiveQnxAct.targetLaneX = -3.8;
@@ -371,10 +393,30 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
     }
   }
 
+  // Same human driving the single-process car: inputs only reach the wheels while its one process is alive
+  if (monoManual && effectiveMonoAct.alive !== false) {
+    effectiveMonoAct.targetLaneX = Math.max(-3.8, Math.min(3.8, (world.mono.targetLaneX ?? 0) + monoManual.steer * 4.5 * dt));
+    const surging = (effectiveMonoAct.torqueNm ?? 0) >= 200;
+    if (!surging) {
+      const plannerBrake = effectiveMonoAct.brakePct ?? 0;
+      if (monoManual.brake > 0) {
+        effectiveMonoAct.torqueNm = -45;
+        effectiveMonoAct.brakePct = Math.max(plannerBrake, monoManual.brake * 100);
+      } else if (monoManual.throttle > 0) {
+        effectiveMonoAct.torqueNm = 165 * monoManual.throttle;
+        effectiveMonoAct.brakePct = 0;
+      } else if (world.mono.speedMps < 0.8) {
+        effectiveMonoAct.torqueNm = 0;
+        effectiveMonoAct.brakePct = 35;
+      }
+    }
+  }
+
   const qnxRoadDist = findInLaneRoadHazard(world.qnx, false);
   const monoRoadDist = findInLaneRoadHazard(world.mono, true);
 
   world.qnx = stepEvLane(world.qnx, effectiveQnxAct, {
+    hazardLaneX: hazLaneX,
     hazard: world.hazard,
     leadSpeedMps: cruiseLeadSpeed,
     dt,
@@ -382,6 +424,7 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
     inLaneHazardSpeedMps: qnxRoadDist?.speedMps ?? 0,
   });
   world.mono = stepEvLane(world.mono, effectiveMonoAct, {
+    hazardLaneX: hazLaneX,
     hazard: world.hazard,
     leadSpeedMps: cruiseLeadSpeed,
     dt,
@@ -401,7 +444,7 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
 
   for (const v of world.vehicles) {
     if (v.isCutInTarget && world.hazard) {
-      v.laneX = v.laneX + (0 - v.laneX) * 0.28;
+      v.laneX = v.laneX + (hazLaneX - v.laneX) * 0.28;
       v.relZ = world.qnx.obstacleDistM;
       v.speedMps = world.cutInLeadSpeedMps;
     } else {
@@ -425,6 +468,29 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
       if (v.laneX < -1.5 && v.relZ < adjLeft) adjLeft = round2(v.relZ);
       if (v.laneX > 1.5 && v.relZ < adjRight) adjRight = round2(v.relZ);
     }
+  }
+
+  // Drive mode: side-swipes and rear-ends against any traffic car count as crashes
+  if (options.trafficCollisions) {
+    const swipe = (car, isMono) => {
+      if (car.collided) return;
+      for (const v of world.vehicles) {
+        const dz = isMono ? v.relZ + (world.qnx.posM - car.posM) : v.relZ;
+        if (v.isCutInTarget && world.hazard) continue;
+        if (Math.abs(v.laneX - (car.laneX ?? 0)) < 1.8 && dz > -4.4 && dz < 4.4) {
+          car.impactSpeedMps = round3(car.speedMps);
+          car.collided = true;
+          car.speedMps = 0;
+          car.obstacleDistM = 0;
+          car.rpm = 0;
+          car.powerKw = 0;
+          car.yawRad = 0;
+          return;
+        }
+      }
+    };
+    swipe(world.qnx, false);
+    swipe(world.mono, true);
   }
 
   return {

@@ -7,7 +7,7 @@
   "engines": {
     "node": ">=20"
   },
-  "description": "AegisQNX — QNX 8.0 Microkernel vs. Monolithic ADAS Fault-Isolation Cockpit",
+  "description": "AegisQNX — isolated vs. single-process ADAS builds on QNX 8.0: fault-isolation cockpit",
   "bin": {
     "qnxshark": "./bin/qnxshark.mjs"
   },

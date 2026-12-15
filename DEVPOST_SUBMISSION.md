@@ -39,6 +39,7 @@ I built AegisQNX so I could start with the stopped car, follow the exact packet 
 
 **Follow a fault from the road to the packet.** In the verified Chaos Storm recording, the monolithic single-process car collides with zero clearance. The car backed by five isolated controllers stops **12.76 m** short. Both C11 application architectures execute in the same QNX 8.0.0 guest.
 
+- **Drive it yourself.** Press W or an arrow key on the live site to take the wheel of both cars at once and weave through traffic. After eight seconds a random software fault hits. The single-process car's one program goes down, so your steering and brakes stop reaching its wheels; the QNX car loses only one isolated part, so you keep control and its watchdogs help you stop. Crashing into traffic counts, so you can still wreck the QNX car yourself. This mode is a browser simulation calibrated from the recordings.
 - Scrub the 3D replay and its synchronized Kernel & IPC Packet Inspector from T1 through T75.
 - Filter **50,661 Fused Chaos Storm packets**, click a decoded field to highlight its bytes, and reopen packet citations from AI Forensics.
 - Turn off **Omit aegis/motor_write from aegis_ivi_t** in Policy Sandbox. The allow-list diff flips, the weakened QNX lane shows `COLLIDED (POLICY WEAKENED)` and `Hijacked +350`, and the calibrated browser predicts **35 mph** versus **73 mph** impacts. Restore the rule to recover the denial.

@@ -126,7 +126,7 @@ export function ViewportHudOverlay({
     narrative = statusBanner && !statusBanner.includes('Autonomous EV Highway') ? `${statusBanner} — ${spec.faultStory}` : spec.faultStory;
     narrativeTone = brakeWatchdog ? 'warn' : 'good';
   } else if (frame?.hazard || phase === 'hazard') {
-    narrative = 'SUV cut-in 38m ahead — both EVs apply emergency braking (drop or click any Fault below to break Monolithic).';
+    narrative = 'SUV cut-in 38m ahead — both EVs apply emergency braking (drop or click any Fault below to break the single-process car).';
     narrativeTone = 'warn';
   }
 
@@ -137,7 +137,7 @@ export function ViewportHudOverlay({
 
       {/* Ultra-slim Left Pane Watermark Label */}
       <div className="pane-corner-tag left">
-        <span>MONOLITHIC SINGLE-PROCESS (SHARED HEAP)</span>
+        <span>SINGLE-PROCESS BUILD · SAME QNX 8.0 GUEST</span>
       </div>
 
       {/* Ultra-slim Right Pane Watermark Label */}
@@ -155,7 +155,7 @@ export function ViewportHudOverlay({
 
         {/* Flush Bottom-Edge 34px Telemetry Rails */}
         <div className="stage-bottom-rails">
-          {/* Left Car Telemetry Rail (Monolithic) */}
+          {/* Left Car Telemetry Rail (Single-process) */}
           <div className="telemetry-rail left">
             <div className={`rail-status tone-${monoTone}`}>
               <span className="status-dot" />

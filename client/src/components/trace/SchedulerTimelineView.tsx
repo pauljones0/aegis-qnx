@@ -469,7 +469,7 @@ export function SchedulerTimelineView({
           </div>
           <div className="sched-insight coral">
             <b className="mono">{monoCrashFrame ? `T${monoCrashFrame.tick}` : '—'}</b>
-            <span>Monolithic lost all 5 ADAS roles</span>
+            <span>Single-process lost all 5 ADAS roles</span>
           </div>
           <div className="sched-insight teal">
             <b className="mono">
@@ -573,7 +573,7 @@ export function SchedulerTimelineView({
           <div className="chart-legend-row">
             <span><i className="swatch qnx" /> QNX Speed (m/s)</span>
             <span><i className="swatch aeb" /> AEB Brake %</span>
-            <span><i className="swatch mono-s" /> Monolithic Speed</span>
+            <span><i className="swatch mono-s" /> Single-process Speed</span>
             {hazardIdx >= 0 && <span><i className="swatch hazard-m" /> Cut-In Hazard</span>}
             {faultIdx >= 0 && <span><i className="swatch fault-m" /> Fault Injected</span>}
           </div>
@@ -660,7 +660,7 @@ export function SchedulerTimelineView({
             <span><i className="swatch qnx" /> QNX Motor (0 N·m Torque Cut)</span>
             <span>
               <i className="swatch mono-s" />{' '}
-              {hasMonoSurge ? 'Monolithic Surge (+350 N·m Rogue)' : 'Monolithic Motor (N·m)'}
+              {hasMonoSurge ? 'Single-process Surge (+350 N·m Rogue)' : 'Single-process Motor (N·m)'}
             </span>
             {hazardIdx >= 0 && <span><i className="swatch hazard-m" /> Cut-In Hazard</span>}
             {faultIdx >= 0 && <span><i className="swatch fault-m" /> Fault Injected</span>}

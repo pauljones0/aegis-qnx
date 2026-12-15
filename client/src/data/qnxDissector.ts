@@ -1175,10 +1175,10 @@ export function dissectQnxTraceWithState(
           len: rec.bytes.length,
           info: `Single-process crash pid=${mPid} sig=${sig} (${sigLabel}) — all EV threads killed`,
           rawBytes: rec.bytes,
-          abiLabel: 'Monolithic Baseline Fault Record',
+          abiLabel: 'Single-process Baseline Fault Record',
           defaultSlice: { offset: 0, length: rec.bytes.length, name: 'event_record' },
           layers: [
-            makeFrameMetaLayer(f, 'Monolithic Baseline Crash'),
+            makeFrameMetaLayer(f, 'Single-process Baseline Crash'),
             buildCredentialLayer(index, 'aegis-mono', mPid, f.mono.uid ?? 104, f.mono.prio, f.mono.prio, 'DEAD'),
             { id: 'payload', title: 'Crash Record', defaultOpen: true, fields: rec.fields },
           ],
@@ -1219,7 +1219,7 @@ export function dissectQnxTraceWithState(
       }
     }
 
-    // 2. Monolithic baseline anomalies (rogue motor unintended acceleration / rogue brake / lock stall / impact)
+    // 2. Single-process baseline anomalies (rogue motor unintended acceleration / rogue brake / lock stall / impact)
     const monoTorque = f.mono.motor_torque_nm ?? 0;
     const prevMonoTorque = prev?.mono.motor_torque_nm ?? 0;
     if (monoTorque >= 200 && prevMonoTorque < 200) {
@@ -1330,7 +1330,7 @@ export function dissectQnxTraceWithState(
         abilityName: 'none (equal prio 10 starvation)',
         abilityMask: 'STALLED',
         len: rec.bytes.length,
-        info: `Monolithic safety loop stalled behind equal-priority CPU flood (prio=${f.mono.prio})`,
+        info: `Single-process safety loop stalled behind equal-priority CPU flood (prio=${f.mono.prio})`,
         rawBytes: rec.bytes,
         abiLabel: 'DCMD_PROC_TIDSTATUS Record',
         defaultSlice: { offset: 0, length: rec.bytes.length, name: 'event_record' },
@@ -1362,12 +1362,12 @@ export function dissectQnxTraceWithState(
         abilityName: 'none',
         abilityMask: 'FAILED',
         len: rec.bytes.length,
-        info: `Monolithic vehicle impacted lead SUV at ${f.mono_world.speed_mps.toFixed(1)} m/s`,
+        info: `Single-process vehicle impacted lead SUV at ${f.mono_world.speed_mps.toFixed(1)} m/s`,
         rawBytes: rec.bytes,
         abiLabel: 'Collision Outcome',
         defaultSlice: { offset: 0, length: rec.bytes.length, name: 'event_record' },
         layers: [
-          makeFrameMetaLayer(f, 'Monolithic Collision State'),
+          makeFrameMetaLayer(f, 'Single-process Collision State'),
           { id: 'payload', title: 'Collision Record', defaultOpen: true, fields: rec.fields },
         ],
       });

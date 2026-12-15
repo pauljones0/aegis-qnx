@@ -8,7 +8,7 @@ export interface JudgeTourStep {
 export const JUDGE_TOUR_STEPS: JudgeTourStep[] = [
   {
     kicker: 'Architecture',
-    title: 'Monolithic vs. 5-ECU QNX microkernel',
+    title: 'Single-process vs. 5 isolated processes (same QNX 8.0 guest)',
     body: [
       'Left: aegis-mono runs LiDAR, Planner, Motor, Brake & IVI in ONE address space (UID 104).',
       'Right: 5 isolated QNX 8.0 processes, each with its own MMU space, UID, fixed priority & secpol type.',
@@ -18,10 +18,10 @@ export const JUDGE_TOUR_STEPS: JudgeTourStep[] = [
   },
   {
     kicker: 'Compound chaos_storm',
-    title: 'Monolithic crash vs. 12.76 m QNX safe stop',
+    title: 'Single-process crash vs. 12.76 m QNX safe stop',
     body: [
       'SHA-256 verified QEMU capture: SIGKILL LiDAR + SIGSEGV Planner + UID-200 brake & +350 N·m motor spoofs + CPU flood.',
-      'Monolithic: one fault kills every ADAS role → no AEB → collision shockwave.',
+      'Single-process: one fault kills every ADAS role → no AEB → collision shockwave.',
       'QNX: EPERM/ESRCH denials, 35 ms watchdog AEB hold, torque cut and Guardian respawn → stops 12.76 m short.',
     ],
     target: '.split-stage',
@@ -42,7 +42,7 @@ export const JUDGE_TOUR_STEPS: JudgeTourStep[] = [
     body: [
       'aegis-infotainment (UID 200) is a sporadic server: prio 10 for 8 ms / 50 ms, then demoted to 2.',
       'White dots mark PROCMGR_EVENT_PROCESS_DEATH respawns of LiDAR & Planner by aegis-guardian.',
-      'Velocity / AEB and motor-torque curves show QNX braking to 0 while the Monolithic lane keeps speed.',
+      'Velocity / AEB and motor-torque curves show QNX braking to 0 while the Single-process lane keeps speed.',
     ],
     target: '.trace-wb-body',
   },

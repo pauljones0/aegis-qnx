@@ -22,6 +22,7 @@ import { JUDGE_TOUR_STEPS } from './components/judgeTourSteps';
 import { PaneErrorBoundary } from './components/PaneErrorBoundary';
 import { SplitFsdCanvas } from './components/SplitFsdCanvas';
 import { ViewportHudOverlay } from './components/ViewportHudOverlay';
+import { DriveChallengeHud } from './components/DriveChallengeHud';
 import {
   QnxKernelTraceWorkbench,
   type TraceLayoutMode,
@@ -149,6 +150,8 @@ export function App() {
     setEvasiveEnabled,
     manualDrive,
     setManualDrive,
+    driveMode,
+    setDriveMode,
     addRoadHazard,
     loadVerifiedCapturePreset,
     triggerFaults,
@@ -169,6 +172,7 @@ export function App() {
   const [lidarCloudVisible, setLidarCloudVisible] = useState(true);
   const [dropHazardMode, setDropHazardMode] = useState(false);
   const [manualDriveEnabled, setManualDriveEnabled] = useState(false);
+  const [driveRun, setDriveRun] = useState(0);
   const [brushedRange, setBrushedRange] = useState<[number, number] | null>(null);
   const [theme, setTheme] = useState<StudioTheme>(initial.theme);
 
@@ -272,6 +276,15 @@ export function App() {
 
   useEffect(() => () => splitterCleanupRef.current?.(), []);
 
+  const startDrive = useCallback(() => {
+    pressedKeysRef.current.clear();
+    setDriveRun((n) => n + 1);
+    setDriveMode(true);
+    setManualDriveEnabled(true);
+    setManualDrive({ active: true, throttle: 0, brake: 0, steer: 0 });
+    cockpitRef.current?.focus?.();
+  }, [setDriveMode, setManualDrive]);
+
   const cycleCamera = useCallback(() => {
     setCameraPreset((prev) => CAMERA_ORDER[(CAMERA_ORDER.indexOf(prev) + 1) % CAMERA_ORDER.length]);
   }, []);
@@ -317,10 +330,10 @@ export function App() {
   useEffect(() => {
     const syncDriveFromKeys = (forceActive = false) => {
       const ks = pressedKeysRef.current;
-      const w = ks.has('w') || (manualDriveEnabled && ks.has('arrowup'));
-      const s = ks.has('s') || (manualDriveEnabled && ks.has('arrowdown'));
-      const a = ks.has('a') || (manualDriveEnabled && ks.has('arrowleft'));
-      const d = ks.has('d') || (manualDriveEnabled && ks.has('arrowright'));
+      const w = ks.has('w') || ks.has('arrowup');
+      const s = ks.has('s') || ks.has('arrowdown');
+      const a = ks.has('a') || ks.has('arrowleft');
+      const d = ks.has('d') || ks.has('arrowright');
       const anyActive = forceActive || manualDriveEnabled || w || s || a || d;
       setManualDrive({
         active: anyActive,
@@ -354,9 +367,7 @@ export function App() {
 
       if (kl === 'w' || kl === 'a' || kl === 's' || kl === 'd') {
         if (isInteractiveWidget || inOverlayWidget || e.repeat) return;
-        if (sessionMode === 'verified_replay') {
-          void executeCommand({ action: 'reset', summary: 'WASD manual drive resumed in Interactive Sandbox' });
-        }
+        if (!driveMode) startDrive();
         if (!manualDriveEnabled) setManualDriveEnabled(true);
         pressedKeysRef.current.add(kl);
         syncDriveFromKeys(true);
@@ -364,12 +375,15 @@ export function App() {
       }
 
       if (
-        manualDriveEnabled &&
-        sessionMode !== 'verified_replay' &&
+        (manualDriveEnabled || driveMode || sessionMode === 'interactive_sandbox') &&
+        (sessionMode !== 'verified_replay' || driveMode) &&
         !inOverlayWidget &&
+        !targetEl?.closest('input[type="range"], [role="slider"], [role="tablist"], [role="menu"]') &&
         (kl === 'arrowup' || kl === 'arrowdown' || kl === 'arrowleft' || kl === 'arrowright')
       ) {
         e.preventDefault();
+        if (!driveMode) startDrive();
+        if (!manualDriveEnabled) setManualDriveEnabled(true);
         if (!e.repeat) {
           pressedKeysRef.current.add(kl);
           syncDriveFromKeys();
@@ -455,6 +469,8 @@ export function App() {
     manualDriveEnabled,
     setManualDrive,
     sessionMode,
+    driveMode,
+    startDrive,
     executeCommand,
     handleFullReset,
     togglePlay,
@@ -788,18 +804,14 @@ export function App() {
 
           <button
             type="button"
-            className={`pill-btn ${manualDriveEnabled || manualDrive.active ? 'active-pill' : ''}`}
+            className={`pill-btn ${driveMode ? 'active-pill' : ''}`}
             onClick={() => {
-              const next = !manualDriveEnabled;
-              if (next && sessionMode === 'verified_replay') {
-                void executeCommand({ action: 'reset' });
-              }
-              setManualDriveEnabled(next);
-              setManualDrive({ active: next, throttle: 0, brake: 0, steer: 0 });
+              if (driveMode) void executeCommand({ action: 'reset', summary: 'Drive mode ended' });
+              else startDrive();
             }}
-            aria-pressed={manualDriveEnabled || manualDrive.active}
-            aria-label="Toggle manual WASD driving"
-            title="Drive QNX EV manually using WASD or Arrow keys (with QNX AEB override safety envelope)"
+            aria-pressed={driveMode}
+            aria-label="Toggle drive mode"
+            title="Drive both cars yourself with WASD or arrow keys; a software fault hits mid-traffic"
           >
             <Gamepad2 size={12} aria-hidden="true" />
             <span className="util-lbl">WASD</span>
@@ -956,7 +968,7 @@ export function App() {
                 if (target === 'highway') {
                   void triggerFaults(['cutin_hazard'], 'Dropped Highway Cut-In Hazard');
                 } else if (target === 'mono') {
-                  void triggerFaults([fault], `Dropped ${fault} onto Monolithic EV`);
+                  void triggerFaults([fault], `Dropped ${fault} onto Single-process EV`);
                 } else {
                   const ecuFault = mapSandboxToFault(target);
                   const pair = ecuFault === fault || fault === 'cutin_hazard' ? [ecuFault] : [fault, ecuFault];
@@ -965,6 +977,14 @@ export function App() {
               }}
             />
 
+            <DriveChallengeHud
+              key={driveRun}
+              frame={currentFrame}
+              driveMode={driveMode}
+              driving={manualDrive.active && (manualDrive.throttle > 0 || manualDrive.steer !== 0 || manualDrive.brake > 0)}
+              onStart={startDrive}
+              onFault={(f, label) => void triggerFaults([f], label)}
+            />
             <ViewportHudOverlay
               frame={currentFrame}
               scenario={scenario}

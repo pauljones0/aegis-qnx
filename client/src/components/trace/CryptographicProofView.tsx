@@ -477,7 +477,7 @@ export function CryptographicProofView({
           <p className="compliance-text">
             Every packet, UID, PID, ability bitmask, EPERM denial, and scheduler transition is decoded directly from C11 binaries compiled with{' '}
             <code>qcc</code> inside QNX 8.0.0 x86-64 QEMU under an ISO 26262 Freedom From Interference framework contrasting{' '}
-            <strong>Monolithic Single-Process</strong> vs. <strong>QNX Microkernel-Isolated</strong> architectures (zero cross-OS comparisons or raw OS benchmarks).
+            <strong>single-process</strong> vs. <strong>QNX Microkernel-Isolated</strong> architectures (zero cross-OS comparisons or raw OS benchmarks).
           </p>
         </div>
 

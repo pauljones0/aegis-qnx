@@ -301,6 +301,9 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const [evasiveEnabled, setEvasiveEnabledState] = useState<boolean>(true);
   const [manualDrive, setManualDriveState] = useState<ManualDriveInput>({ active: false, throttle: 0, brake: 0, steer: 0 });
   const manualDriveRef = useRef<ManualDriveInput>(manualDrive);
+  // Drive mode: the human drives both cars with the same hands; traffic crashes count
+  const [driveMode, setDriveModeState] = useState<boolean>(false);
+  const driveModeRef = useRef<boolean>(false);
   const evasiveRef = useRef<boolean>(evasiveEnabled);
 
   const [evidence, setEvidence] = useState<EvidenceData | null>(null);
@@ -596,14 +599,15 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       const qnxRoadThreats = (world.roadHazards ?? []).some(
         (h) => Math.abs(h.laneX - (world.qnx.laneX ?? 0)) < 1.35 && h.relZ > 0 && h.relZ < 55,
       );
-      const qnxCutInThreat = world.hazard && Math.abs(world.qnx.laneX ?? 0) < 1.35;
+      const hazLaneX = world.hazardLaneX ?? 0;
+      const qnxCutInThreat = world.hazard && Math.abs((world.qnx.laneX ?? 0) - hazLaneX) < 1.35;
       const qnxThreat = qnxCutInThreat || qnxRoadThreats;
 
       const monoRoadThreats = (world.roadHazards ?? []).some((h) => {
         const mz = h.monoRelZ ?? h.worldZ - world.mono.posM;
         return Math.abs(h.laneX - (world.mono.laneX ?? 0)) < 1.35 && mz > 0 && mz < 55;
       });
-      const monoCutInThreat = world.hazard && Math.abs(world.mono.laneX ?? 0) < 1.35;
+      const monoCutInThreat = world.hazard && Math.abs((world.mono.laneX ?? 0) - hazLaneX) < 1.35;
       const monoThreat = monoCutInThreat || monoRoadThreats;
 
       // QNX planner control law (or Packet Crafter authorized EOK override)
@@ -637,7 +641,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         sb.craftedMotor.ttl -= 1;
       }
 
-      // Monolithic shared-heap behavior (collapses on injected faults or spoof overrides)
+      // Single-process shared-heap behavior (collapses on injected faults or spoof overrides)
       let monoBrk = monoThreat ? 96 : 0;
       let monoTq = monoThreat ? 0 : Math.max(-40, Math.min(90, 17.5 + (25.6 - world.mono.speedMps) * 24));
       if (!sb.monoAlive || sb.monoStalled) {
@@ -656,6 +660,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
         {
           evasiveEnabled: evasiveRef.current,
           manualInput: manualDriveRef.current,
+          monoManualInput: driveModeRef.current && sb.monoAlive && !sb.monoStalled ? manualDriveRef.current : null,
+          trafficCollisions: driveModeRef.current,
           qnxMotorAlive: motorAlive,
           qnxWatchdogTripped: watchdogTripped,
         },
@@ -1254,7 +1260,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     }
     const sb = sandboxRef.current;
     if (!worldRef.current.hazard) {
-      triggerCutInHazard(worldRef.current, 38.0, 4.0);
+      triggerCutInHazard(worldRef.current, 38.0, 4.0, driveModeRef.current ? worldRef.current.qnx.laneX ?? 0 : 0);
     }
     const curTick = (worldRef.current.tick || 14) + 1;
     for (const f of faults) {
@@ -1410,6 +1416,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     setExternalPackets(null);
     setCraftedPackets([]);
     setPolicyExperimentLabel(null);
+    driveModeRef.current = false;
+    setDriveModeState(false);
     sandboxRef.current = createInitialSandboxEngine();
     faultPlaybackRef.current.active = true;
     setScenario(sc);
@@ -1439,6 +1447,34 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
       wsRef.current.send(JSON.stringify({ type: 'set_evasive', enabled }));
     }
   }, []);
+
+  const setDriveMode = useCallback((on: boolean) => {
+    driveModeRef.current = on;
+    setDriveModeState(on);
+    if (on) {
+      // Fresh road for a fair run: both cars side by side, same lane, same speed
+      faultPlaybackRef.current.active = false;
+      presetSeqRef.current += 1;
+      cancelPendingTrace();
+      setExternalPackets(null);
+      setKevOverlayPackets(null);
+      setPolicyExperimentLabel(null);
+      setCraftedPackets([]);
+      setTraceSource('live_ipc');
+      setTraceSourceLabel('C11 Wire IPC Pipeline');
+      const fresh = createHighwayWorld(Math.floor(Date.now() % 100000) || 2026);
+      worldRef.current = fresh;
+      sandboxRef.current = createInitialSandboxEngine();
+      const seeded = buildCruiseSeedFrames(baselineCacheRef.current, fresh, 12);
+      sandboxRef.current.lastCmdTick = fresh.tick;
+      commitPlayback(seeded, Math.max(0, seeded.length - 1));
+      setScenario('baseline_cruise');
+      setSessionMode('interactive_sandbox');
+      setPlaying(true);
+      bumpTraceEpoch();
+      setStatusBanner('Drive mode: you are driving both cars');
+    }
+  }, [bumpTraceEpoch, cancelPendingTrace, commitPlayback]);
 
   const setManualDrive = useCallback((next: ManualDriveInput) => {
     setManualDriveState(next);
@@ -1538,6 +1574,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
   const injectCustomCommand = useCallback(
     async (spec: InjectedCommandSpec): Promise<string> => {
       if (spec.action === 'reset') {
+        driveModeRef.current = false;
+        setDriveModeState(false);
         presetSeqRef.current += 1;
         cancelPendingTrace();
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -1577,7 +1615,7 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
 
       if (spec.action === 'storm') {
         await triggerFaults(['kill_lidar', 'segv_planner', 'rogue_brake', 'rogue_motor', 'cpu_flood'], 'Debugger Storm Ignited');
-        return 'Chaos Storm injected across all 5 QNX domains & Monolithic baseline.';
+        return 'Chaos Storm injected across all 5 QNX domains & Single-process baseline.';
       }
 
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -2087,6 +2125,8 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     evasiveEnabled,
     setEvasiveEnabled,
     manualDrive,
+    driveMode,
+    setDriveMode,
     setManualDrive,
     addRoadHazard,
     loadVerifiedCapturePreset,

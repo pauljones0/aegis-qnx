@@ -44,7 +44,7 @@ The same QNX 8.0.0 guest runs both C11 architectures. AegisQNX docks its own **K
 
 <table>
 <tr>
-<td valign="top" width="50%"><strong>Replay a fault from the driver's seat.</strong><br>Run the five-step Judge Tour, inspect the sky-docked ECU X-Ray, and scrub velocity, AEB, and torque from T1 to T75. Switch to Wheel &amp; Brake Detail for the brake assembly.</td>
+<td valign="top" width="50%"><strong>Drive it yourself.</strong><br>Press <kbd>W</kbd> or an arrow key to steer both cars through traffic; a random software fault hits after eight seconds. The single-process car stops responding, while the QNX car keeps your inputs. Traffic crashes count (browser simulation calibrated from the recordings).<br><br><strong>Replay a fault from the driver's seat.</strong><br>Run the five-step Judge Tour, inspect the sky-docked ECU X-Ray, and scrub velocity, AEB, and torque from T1 to T75. Switch to Wheel &amp; Brake Detail for the brake assembly.</td>
 <td valign="top" width="50%"><strong>Make one policy change and see the consequence.</strong><br>Turn off <code>Omit aegis/motor_write from aegis_ivi_t</code> in the Policy Sandbox. Watch the allow-list diff, the privilege verdict, and the isolated lane’s simulated 35 mph impact alongside the monolithic lane’s 73 mph impact.</td>
 </tr>
 <tr>

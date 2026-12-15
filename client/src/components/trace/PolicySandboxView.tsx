@@ -150,7 +150,7 @@ export function PolicySandboxView({
 
   return (
     <div className="secpol-sandbox" aria-label="Interactive secpol policy sandbox">
-      {/* Column 1: policy protections + Monolithic vs QNX comparison */}
+      {/* Column 1: policy protections + Single-process vs QNX comparison */}
       <div className="policy-col">
         <div className="evidence-card">
           <div className="card-head-row">
@@ -226,14 +226,14 @@ export function PolicySandboxView({
 
         <div className="evidence-card policy-compare-card">
           <div className="card-head-row">
-            <div className="card-kicker">Monolithic vs. QNX 8.0 Attack-Outcome Telemetry</div>
+            <div className="card-kicker">Single-process vs. isolated build (both QNX 8.0) Attack-Outcome Telemetry</div>
             <span className="mono muted-caption">Shared EV Physics · 38 m cut-in</span>
           </div>
           <table className="policy-compare-table mono">
             <thead>
               <tr>
                 <th>Control Axis</th>
-                <th>Monolithic (u104)</th>
+                <th>Single-process (u104)</th>
                 <th>QNX 8.0 (Active Policy)</th>
               </tr>
             </thead>

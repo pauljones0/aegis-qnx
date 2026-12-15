@@ -8,7 +8,7 @@ export const SCENARIOS: Record<ScenarioId, ScenarioSpec> = {
     title: 'Continuous Highway ACC + EV Drive',
     faultTag: 'Nominal multi-lane cruising (0 injected faults)',
     ffiAxis: 'Nominal Parity Baseline',
-    approachStory: 'Cruising at 57 mph — Monolithic runs 5 tasks in 1 shared heap; QNX 8.0 isolates 5 ECUs with kernel abilities. Click or drag any fault below!',
+    approachStory: 'Cruising at 57 mph — Single-process car runs 5 tasks in 1 shared heap; QNX 8.0 isolates 5 ECUs with kernel abilities. Click or drag any fault below!',
     faultStory: 'Normal ACC traction + LiDAR/Motor/Brake IPC operating smoothly.',
     safeStopStory: 'Continuous autonomous cruising nominal.',
     shieldTag: '5 Isolated ECU Processes',
@@ -25,8 +25,8 @@ export const SCENARIOS: Record<ScenarioId, ScenarioSpec> = {
     ffiAxis: 'Fault & Crash Containment',
     approachStory: 'Both vehicles cruise at 57 mph ahead of a sudden lane cut-in.',
     faultStory:
-      'LiDAR killed — Monolithic dies whole; QNX Motor & Brake 35ms watchdogs cut torque and hold 100% AEB while Guardian respawns LiDAR.',
-    safeStopStory: 'QNX stopped cleanly after respawning LiDAR; Monolithic died on SIGKILL (0.00 m).',
+      'LiDAR killed — Single-process car dies whole; QNX Motor & Brake 35ms watchdogs cut torque and hold 100% AEB while Guardian respawns LiDAR.',
+    safeStopStory: 'QNX stopped cleanly after respawning LiDAR; the single-process car died on SIGKILL (0.00 m).',
     shieldTag: '35ms Watchdog Hold',
     activeSandbox: 'lidar',
     chapters: [
@@ -46,8 +46,8 @@ export const SCENARIOS: Record<ScenarioId, ScenarioSpec> = {
     ffiAxis: 'Spatial Memory Isolation',
     approachStory: 'Both vehicles approach the merging crossover at 57 mph.',
     faultStory:
-      'Memory crash in Planner — Monolithic crashes whole; QNX MMU isolates the fault, cuts motor torque, and restarts Planner.',
-    safeStopStory: 'QNX MMU contained the memory fault and stopped cleanly; Monolithic crashed on SIGSEGV (0.00 m).',
+      'Memory crash in Planner — Single-process car crashes whole; QNX MMU isolates the fault, cuts motor torque, and restarts Planner.',
+    safeStopStory: 'QNX MMU contained the memory fault and stopped cleanly; the single-process car crashed on SIGSEGV (0.00 m).',
     shieldTag: 'MMU Memory Sandbox',
     activeSandbox: 'planner',
     chapters: [
@@ -67,8 +67,8 @@ export const SCENARIOS: Record<ScenarioId, ScenarioSpec> = {
     ffiAxis: 'Temporal / Scheduling Isolation',
     approachStory: 'Both infotainment workloads prepare a high-load compute burst.',
     faultStory:
-      'Infotainment maxes CPU — Monolithic freezes on a shared lock; QNX fixed priorities (18/17/16/14 > 10) keep braking & motor responsive.',
-    safeStopStory: 'QNX fixed priorities kept AEB active for a clean safe stop; Monolithic stalled (0.00 m).',
+      'Infotainment maxes CPU — Single-process car freezes on a shared lock; QNX fixed priorities (18/17/16/14 > 10) keep braking & motor responsive.',
+    safeStopStory: 'QNX fixed priorities kept AEB active for a clean safe stop; the single-process car stalled (0.00 m).',
     shieldTag: 'Priority 18>17 Lock',
     activeSandbox: 'infotainment',
     chapters: [
@@ -88,8 +88,8 @@ export const SCENARIOS: Record<ScenarioId, ScenarioSpec> = {
     ffiAxis: 'Privilege & Capability Isolation',
     approachStory: 'Compromised infotainment prepares an unauthorized actuator write.',
     faultStory:
-      'Compromised infotainment sends 0% brake — Monolithic obeys; QNX capability firewall blocks it (EPERM).',
-    safeStopStory: 'Kernel capability blocked spoofed release (EPERM) for a safe stop; Monolithic zeroed brakes (0.00 m).',
+      'Compromised infotainment sends 0% brake — Single-process obeys; QNX capability firewall blocks it (EPERM).',
+    safeStopStory: 'Kernel capability blocked spoofed release (EPERM) for a safe stop; the single-process car zeroed brakes (0.00 m).',
     shieldTag: 'EPERM Brake Firewall',
     activeSandbox: 'brake',
     chapters: [
@@ -109,8 +109,8 @@ export const SCENARIOS: Record<ScenarioId, ScenarioSpec> = {
     ffiAxis: 'Privilege & Drivetrain Isolation',
     approachStory: 'Compromised infotainment attempts an unauthorized inverter torque command.',
     faultStory:
-      'Compromised UID-200 commands +350 N·m — Monolithic surges forward into hazard; QNX aegis-motor rejects with EPERM & AEB holds torque cut.',
-    safeStopStory: 'aegis-motor enforced aegis/motor_write (EPERM) & stopped safely while Monolithic accelerated to impact.',
+      'Compromised UID-200 commands +350 N·m — Single-process car surges forward into hazard; QNX aegis-motor rejects with EPERM & AEB holds torque cut.',
+    safeStopStory: 'aegis-motor enforced aegis/motor_write (EPERM) & stopped safely while Single-process car accelerated to impact.',
     shieldTag: 'EPERM Motor Firewall',
     activeSandbox: 'motor',
     chapters: [
@@ -130,9 +130,9 @@ export const SCENARIOS: Record<ScenarioId, ScenarioSpec> = {
     ffiAxis: 'Full ISO 26262 FFI Compound Faults',
     approachStory: 'Cruising at 57 mph — multi-ECU Chaos Storm armed.',
     faultStory:
-      'Simultaneous attacks — Monolithic dies; QNX blocks brake & motor spoofs, cuts torque, holds AEB, and respawns servers.',
+      'Simultaneous attacks — Single-process dies; QNX blocks brake & motor spoofs, cuts torque, holds AEB, and respawns servers.',
     safeStopStory:
-      'QNX survived 2 crashes, 2 EPERM spoofs & CPU flood — safe stop at 12.76 m; Monolithic crashed (0.00 m).',
+      'QNX survived 2 crashes, 2 EPERM spoofs & CPU flood — safe stop at 12.76 m; the single-process car crashed (0.00 m).',
     shieldTag: 'Full 4-Layer FFI Shield',
     activeSandbox: 'brake',
     chapters: [

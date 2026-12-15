@@ -6348,3 +6348,64 @@ body,
     padding: 6px 10px;
   }
 }
+
+/* Drive mode HUD (visitor drives both cars; a software fault hits mid-traffic) */
+.drive-hud {
+  position: absolute;
+  top: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  max-width: min(760px, 92%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 14px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border-hair);
+  background: var(--glass-bg, rgba(10, 11, 13, 0.82));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--text-primary, #e6edf5);
+  font-size: 13px;
+  line-height: 1.4;
+  pointer-events: auto;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+.drive-hud kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px 6px;
+  margin: 0 2px;
+  border-radius: 5px;
+  border: 1px solid var(--border-hair);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  text-align: center;
+}
+.drive-start-btn {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 0;
+  background: #2dd4bf;
+  color: #05110f;
+  font-weight: 800;
+  font-size: 13px;
+  cursor: pointer;
+}
+.drive-start-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.drive-count { color: #f2bc69; font-family: var(--font-mono, ui-monospace, monospace); }
+.drive-hud.tone-warn { border-color: #f2bc69; }
+.drive-hud.tone-crit { border-color: #ff5d6c; }
+.drive-hud.tone-good { border-color: #5be38a; }
+.drive-fault { flex-direction: column; }
+.drive-fault-name { color: #f2bc69; letter-spacing: 0.04em; }
+.drive-fault-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 12px; }
+.drive-fault-cols i { display: block; font-style: normal; font-weight: 700; opacity: 0.75; text-transform: uppercase; font-size: 10px; letter-spacing: 0.08em; }
+.drive-result { flex-direction: column; }
+.drive-result-row { display: flex; gap: 12px; align-items: baseline; }
+.drive-car { min-width: 140px; opacity: 0.75; }
+.drive-result .crit { color: #ff5d6c; }
+.drive-result .good { color: #5be38a; }

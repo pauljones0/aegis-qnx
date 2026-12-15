@@ -37,7 +37,7 @@ interface SplitFsdCanvasProps {
 }
 
 const DROP_TARGETS: Array<{ id: QnxSandboxId | 'highway' | 'mono'; label: string; hint: string }> = [
-  { id: 'mono', label: 'Monolithic EV (Left)', hint: 'Crash/stall shared address space' },
+  { id: 'mono', label: 'Single-process EV (Left)', hint: 'Crash/stall shared address space' },
   { id: 'highway', label: 'Highway Traffic', hint: 'Trigger SUV cut-in' },
   { id: 'lidar', label: 'QNX LiDAR Roof', hint: 'SIGKILL (-9) · 1-tick respawn' },
   { id: 'planner', label: 'QNX Planner ECU', hint: 'SIGSEGV / CPU Flood' },
@@ -654,7 +654,7 @@ export const SplitFsdCanvas = memo(function SplitFsdCanvas({
       {draggingFault && !xrayOpen && (
         <div className="split-drop-zones" role="region" aria-label="3D Subsystem Fault Drop Targets">
           <div className="split-drop-banner mono">
-            Drop fault onto Monolithic (left), Highway Traffic, or QNX ECU subsystem
+            Drop fault onto Single-process (left), Highway Traffic, or QNX ECU subsystem
           </div>
           <div className="split-drop-grid">
             {DROP_TARGETS.map((dt) => (

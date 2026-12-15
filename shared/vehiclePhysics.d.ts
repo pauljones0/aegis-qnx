@@ -36,6 +36,7 @@ export interface HighwayWorld {
   seed: number;
   hazard: boolean;
   hazardTick: number | null;
+  hazardLaneX?: number;
   faultInjected: boolean;
   cutInLeadSpeedMps: number;
   mono: EvLanePhysicsState;
@@ -71,7 +72,7 @@ export function placeRoadHazard(
 
 export function clearRoadHazards(world: HighwayWorld): void;
 
-export function triggerCutInHazard(world: HighwayWorld, distM?: number, leadSpeedMps?: number): void;
+export function triggerCutInHazard(world: HighwayWorld, distM?: number, leadSpeedMps?: number, laneX?: number): void;
 
 export function stepHighwayWorld(
   world: HighwayWorld,
@@ -81,6 +82,9 @@ export function stepHighwayWorld(
   options?: {
     evasiveEnabled?: boolean;
     manualInput?: { active: boolean; throttle: number; brake: number; steer: number };
+    monoManualInput?: { active: boolean; throttle: number; brake: number; steer: number } | null;
+    trafficCollisions?: boolean;
+    aebAssist?: boolean;
     qnxMotorAlive?: boolean;
     qnxWatchdogTripped?: boolean;
   },

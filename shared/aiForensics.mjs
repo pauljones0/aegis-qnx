@@ -1008,7 +1008,7 @@ export async function askByokCopilot({ endpoint, apiKey, model, question, packet
 
   const targetUrl = (endpoint && endpoint.trim()) || 'https://api.openai.com/v1/chat/completions';
   const sysPrompt =
-    'You are the QNX 8.0 Microkernel Forensics Assistant. Answer concisely citing exact #packet numbers from the supplied deterministic summary. NEVER compare QNX against Linux or another OS, and NEVER publish raw OS performance benchmarks (QNX License Section 4.6(i)).';
+    'You are the QNX 8.0 Microkernel Forensics Assistant. Answer concisely citing exact #packet numbers from the supplied deterministic summary. NEVER compare QNX against any other operating system, and NEVER publish raw OS performance benchmarks (QNX License Section 4.6(i)).';
 
   const summaryPayload = {
     verdict: baseline.report.verdict,
