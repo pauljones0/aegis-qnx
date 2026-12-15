@@ -11,7 +11,7 @@ export const QUICK_FILTERS = [
   { id: 'signals', label: 'Signals & Respawns', expr: 'proto == SIGNAL || proto == PROCMGR', tone: 'crit' },
   { id: 'uid200', label: 'UID 200 Spoof', expr: 'uid == 200', tone: 'warn' },
   { id: 'wire', label: 'C11 Wire Taps', expr: 'source == wire', tone: 'allow' },
-  { id: 'mono', label: 'Monolithic', expr: 'arch == mono', tone: 'crit' },
+  { id: 'mono', label: 'Single-process', expr: 'arch == mono', tone: 'crit' },
 ];
 
 export const FILTER_FIELD_SPECS = [

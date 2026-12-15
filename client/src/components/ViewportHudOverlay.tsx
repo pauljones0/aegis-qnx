@@ -10,6 +10,7 @@ interface ViewportHudOverlayProps {
   policyExperimentLabel?: string | null;
   draggingFault?: FaultChipId | null;
   onTriggerSubsystemFault?: (sub: QnxSandboxId, droppedFault?: FaultChipId) => void;
+  driveMode?: boolean;
 }
 
 const RAIL_ECUS: Array<{ id: QnxSandboxId; label: string }> = [
@@ -28,6 +29,7 @@ export function ViewportHudOverlay({
   policyExperimentLabel,
   draggingFault,
   onTriggerSubsystemFault,
+  driveMode = false,
 }: ViewportHudOverlayProps) {
   const [hoverRail, setHoverRail] = useState<string | null>(null);
   const spec = SCENARIOS[scenario];
@@ -97,7 +99,7 @@ export function ViewportHudOverlay({
   let qnxBadge = '5 ISOLATED ECUs';
   let qnxTone: 'nominal' | 'good' | 'warn' | 'crit' = 'nominal';
   if (qnxCollided) {
-    qnxBadge = 'COLLIDED (POLICY WEAKENED)';
+    qnxBadge = driveMode ? 'CRASHED (DRIVER)' : 'COLLIDED (POLICY WEAKENED)';
     qnxTone = 'crit';
   } else if (qnxStopped && frame?.fault_injected) {
     qnxBadge = `SAFE STOP ${qnxDist}m`;
@@ -117,7 +119,9 @@ export function ViewportHudOverlay({
   let narrative = spec.approachStory;
   let narrativeTone: 'nominal' | 'good' | 'warn' | 'crit' = 'nominal';
   if (qnxCollided) {
-    narrative = `POLICY WEAKENED: ${policyExperimentLabel ?? 'protection disabled'} — QNX-lane collision; the hardened fault story does not apply.`;
+    narrative = driveMode
+      ? 'You crashed the QNX car into traffic. Isolation keeps your controls working; it cannot steer for you. Press R or Drive again.'
+      : `POLICY WEAKENED: ${policyExperimentLabel ?? 'protection disabled'} — QNX-lane collision; the hardened fault story does not apply.`;
     narrativeTone = 'crit';
   } else if (phase === 'safe_stop' || (qnxStopped && frame?.fault_injected)) {
     narrative = spec.safeStopStory;

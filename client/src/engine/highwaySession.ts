@@ -1260,7 +1260,18 @@ export function useHighwaySession(opts: HighwaySessionOptions = {}) {
     }
     const sb = sandboxRef.current;
     if (!worldRef.current.hazard) {
-      triggerCutInHazard(worldRef.current, 38.0, 4.0, driveModeRef.current ? worldRef.current.qnx.laneX ?? 0 : 0);
+      const w0 = worldRef.current;
+      // Drive mode: SUV merges into the player's lane ~2.2 s ahead so braking can still work at speed
+      if (driveModeRef.current) {
+        const dist = Math.max(38.0, Math.min(95, w0.qnx.speedMps * 2.2));
+        const lane = w0.qnx.laneX ?? 0;
+        triggerCutInHazard(w0, dist, 4.0, lane);
+        // Clear the player's lane between the car and the SUV so the threat is the SUV itself
+        for (const v of w0.vehicles) {
+          if (!v.isCutInTarget && Math.abs(v.laneX - lane) < 1.8 && v.relZ > -6 && v.relZ < dist + 15) v.relZ = dist + 60 + v.id * 15;
+        }
+      }
+      else triggerCutInHazard(w0, 38.0, 4.0);
     }
     const curTick = (worldRef.current.tick || 14) + 1;
     for (const f of faults) {

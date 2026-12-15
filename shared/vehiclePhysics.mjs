@@ -103,7 +103,7 @@ export function stepEvLane(lane, act, env) {
   const posM = (Number.isFinite(lane.posM) ? lane.posM : 0) + v * dt;
   const prevDist = Number.isFinite(lane.obstacleDistM) ? lane.obstacleDistM : 68;
   const leadV = Number.isFinite(env.leadSpeedMps) ? env.leadSpeedMps : 0;
-  let obstacleDistM = prevDist - (v - leadV) * dt;
+  let obstacleDistM = env.fresh ? 110 : prevDist - (v - leadV) * dt;
   const hasInLaneRoadHazard = typeof env.inLaneHazardDistM === 'number' && Number.isFinite(env.inLaneHazardDistM);
   let roadHazCrossed = false;
   if (hasInLaneRoadHazard) {
@@ -289,6 +289,9 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
     : undefined;
   const manualBraking = Boolean(manual?.active && (world.qnx.speedMps < 1.5 || manual.brake > 0));
   const hazLaneX = Number.isFinite(world.hazardLaneX) ? world.hazardLaneX : 0;
+  // Drive mode: the cut-in SUV is a real car with its own position (not tied to the ego gap)
+  const driveMode = Boolean(options.trafficCollisions);
+  const scriptedHazard = world.hazard && !driveMode;
   const inHazLane = (x) => Math.abs((x ?? 0) - hazLaneX) < 1.35;
   const monoManualRaw = options.monoManualInput;
   const monoManual = monoManualRaw && monoManualRaw.active
@@ -312,11 +315,11 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
       }
     }
     for (const v of world.vehicles) {
-      if (v.isCutInTarget && world.hazard) continue;
+      if (v.isCutInTarget && world.hazard && !driveMode) continue;
       if (isMono && manualBraking && Math.abs(v.laneX) < 1.35) continue;
       if (Math.abs(v.laneX - lx) < 1.35) {
         const d = isMono ? v.relZ + (world.qnx.posM - laneObj.posM) : v.relZ;
-        if (d > -2.5 && d < 32.0 && (best === null || d < best.distM)) {
+        if (d > -2.5 && d < (driveMode ? 120 : 32.0) && (best === null || d < best.distM)) {
           best = { distM: d, speedMps: v.speedMps };
         }
       }
@@ -368,15 +371,16 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
     }
     const qnxRoadHazard = findInLaneRoadHazard(world.qnx, false);
     const inLaneThreat =
-      (world.hazard && inHazLane(world.qnx.laneX) && world.qnx.obstacleDistM < 22) ||
+      (scriptedHazard && inHazLane(world.qnx.laneX) && world.qnx.obstacleDistM < 22) ||
       (qnxRoadHazard !== null && qnxRoadHazard.distM < 22);
     // Drive mode: last-ditch AEB only (time-to-collision based) so a human can still crash by steering
-    const closing = world.qnx.speedMps - (world.hazard && inHazLane(world.qnx.laneX) ? (world.cutInLeadSpeedMps ?? 4) : (qnxRoadHazard?.speedMps ?? 0));
+    const closing = world.qnx.speedMps - (scriptedHazard && inHazLane(world.qnx.laneX) ? (world.cutInLeadSpeedMps ?? 4) : (qnxRoadHazard?.speedMps ?? 0));
     const threatDist = Math.min(
-      world.hazard && inHazLane(world.qnx.laneX) ? world.qnx.obstacleDistM : Infinity,
+      scriptedHazard && inHazLane(world.qnx.laneX) ? world.qnx.obstacleDistM : Infinity,
       qnxRoadHazard ? qnxRoadHazard.distM : Infinity,
     );
-    const lastDitch = threatDist < Math.max(7, closing * 1.15);
+    // Brake when the remaining gap is about the stopping distance at full braking (plus a 5 m margin)
+    const lastDitch = threatDist < Math.max(7, (Math.max(0, closing) ** 2) / (2 * EV_PARAMS.maxBrakeDecelMps2 * 0.85) + 5);
     if (options.trafficCollisions ? (options.aebAssist !== false && lastDitch) : inLaneThreat) {
       // QNX safety actuator envelope holds AEB down to 0.0 m/s when obstacle is imminent
       effectiveQnxAct.torqueNm = 0;
@@ -417,7 +421,8 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
 
   world.qnx = stepEvLane(world.qnx, effectiveQnxAct, {
     hazardLaneX: hazLaneX,
-    hazard: world.hazard,
+    hazard: scriptedHazard,
+    fresh: driveMode,
     leadSpeedMps: cruiseLeadSpeed,
     dt,
     inLaneHazardDistM: qnxRoadDist?.distM ?? null,
@@ -425,7 +430,8 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
   });
   world.mono = stepEvLane(world.mono, effectiveMonoAct, {
     hazardLaneX: hazLaneX,
-    hazard: world.hazard,
+    hazard: scriptedHazard,
+    fresh: driveMode,
     leadSpeedMps: cruiseLeadSpeed,
     dt,
     inLaneHazardDistM: monoRoadDist?.distM ?? null,
@@ -443,7 +449,11 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
   let trackCount = 0;
 
   for (const v of world.vehicles) {
-    if (v.isCutInTarget && world.hazard) {
+    if (v.isCutInTarget && world.hazard && driveMode) {
+      v.laneX = v.laneX + (hazLaneX - v.laneX) * 0.28;
+      v.speedMps = world.cutInLeadSpeedMps;
+      v.relZ += (v.speedMps - qnxVel) * dt;
+    } else if (v.isCutInTarget && world.hazard) {
       v.laneX = v.laneX + (hazLaneX - v.laneX) * 0.28;
       v.relZ = world.qnx.obstacleDistM;
       v.speedMps = world.cutInLeadSpeedMps;
@@ -458,7 +468,7 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
       // Subtle speed wave on adjacent cars
       if (v.laneX !== 0) {
         v.speedMps = Math.max(18.0, Math.min(31.0, v.speedMps + Math.sin(world.tick * 0.05 + v.id) * 0.04));
-      } else if (!world.hazard) {
+      } else if (!world.hazard && !driveMode) {
         v.relZ = Math.max(world.qnx.obstacleDistM + (v.id === 6 ? 55 : 0), 30);
       }
     }
@@ -476,7 +486,6 @@ export function stepHighwayWorld(world, qnxAct, monoAct, rawDt = EV_PARAMS.dtSec
       if (car.collided) return;
       for (const v of world.vehicles) {
         const dz = isMono ? v.relZ + (world.qnx.posM - car.posM) : v.relZ;
-        if (v.isCutInTarget && world.hazard) continue;
         if (Math.abs(v.laneX - (car.laneX ?? 0)) < 1.8 && dz > -4.4 && dz < 4.4) {
           car.impactSpeedMps = round3(car.speedMps);
           car.collided = true;

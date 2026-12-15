@@ -71,7 +71,7 @@ export function DriveChallengeHud({ frame, driveMode, driving, onStart, onFault 
         <button type="button" className="drive-start-btn" onClick={onStart}>
           Take the wheel
         </button>
-        <span>
+        <span className="drive-prompt-text">
           Press <kbd>W</kbd>/<kbd>↑</kbd> to drive. You steer <b>both</b> cars at once, then a software fault hits mid-traffic.
         </span>
       </div>
@@ -113,19 +113,22 @@ export function DriveChallengeHud({ frame, driveMode, driving, onStart, onFault 
         </div>
         <div className="drive-result-row">
           <span className="drive-car">QNX car</span>
-          <b className={qnxCrash ? 'crit' : 'good'}>{qnxCrash ? 'CRASHED: that one was you' : qnxSpeed < 0.3 ? 'SAVED: stopped safely' : `SAVED: still driving, ${mph(qnxSpeed)} mph`}</b>
+          <b className={qnxCrash ? 'crit' : 'good'}>{qnxCrash ? 'CRASHED: too fast or too close. Try braking or swerving' : qnxSpeed < 0.3 ? 'SAVED: stopped safely' : `SAVED: still driving, ${mph(qnxSpeed)} mph`}</b>
         </div>
         <button type="button" className="drive-start-btn" onClick={onStart}>Drive again</button>
       </div>
     );
   }
   return (
-    <div className="drive-hud drive-fault tone-warn" role="alert">
-      <b className="drive-fault-name">FAULT: {fault.name}</b>
-      <div className="drive-fault-cols">
-        <span><i>Single-process car</i> {fault.left}</span>
-        <span><i>QNX car</i> {fault.right} <b>Save it!</b></span>
+    <>
+      <div className="drive-hud drive-side left tone-crit" role="alert">
+        <b className="drive-fault-name">FAULT: {fault.name}</b>
+        <span>{fault.left}</span>
       </div>
-    </div>
+      <div className="drive-hud drive-side right tone-good" role="status">
+        <b className="drive-fault-name ok">Same fault, isolated</b>
+        <span>{fault.right} <b>Save it!</b></span>
+      </div>
+    </>
   );
 }

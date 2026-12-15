@@ -280,6 +280,7 @@ export function App() {
     pressedKeysRef.current.clear();
     setDriveRun((n) => n + 1);
     setDriveMode(true);
+    setXrayOpen(false);
     setManualDriveEnabled(true);
     setManualDrive({ active: true, throttle: 0, brake: 0, steer: 0 });
     cockpitRef.current?.focus?.();
@@ -991,6 +992,7 @@ export function App() {
               phase={phase}
               statusBanner={statusBanner}
               policyExperimentLabel={policyExperimentLabel}
+              driveMode={driveMode}
               draggingFault={draggingFault}
               onTriggerSubsystemFault={(sub, dropped) => {
                 const f = dropped ?? mapSandboxToFault(sub);
