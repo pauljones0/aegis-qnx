@@ -163,7 +163,7 @@ export function ViewportHudOverlay({
           <div className="telemetry-rail left">
             <div className={`rail-status tone-${monoTone}`}>
               <span className="status-dot" />
-              <strong className="rail-arch">Mono</strong>
+              <strong className="rail-arch">Single-proc</strong>
               <span className="rail-badge mono">{monoBadge}</span>
             </div>
 

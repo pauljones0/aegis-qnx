@@ -715,7 +715,7 @@ async function captureChampionshipScreens(cdp, baseUrl) {
 
   await openReady(cdp, scenario);
   await evalJs(cdp, `document.querySelector('.judge-tour-trigger')?.click()`);
-  await waitUntil(cdp, `Boolean(document.querySelector('.judge-tour-spotlight')) && document.querySelector('.judge-tour-step')?.textContent.trim() === '1/5'`, 'Judge Tour dock rendered');
+  await waitUntil(cdp, `Boolean(document.querySelector('.judge-tour-spotlight')) && document.querySelector('.judge-tour-step')?.textContent.trim() === '1/6'`, 'Judge Tour dock rendered');
   await assertTourDock(cdp);
   await assertXraySkyDock();
   await capture('04-judge-tour.png');
@@ -1642,15 +1642,15 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   await evalJs(cdp, `document.querySelector('button[title*="evasive lane change"]')?.getAttribute('aria-pressed') === 'false' && document.querySelector('button[title*="evasive lane change"]')?.click()`);
 
   // ---- SECTION 7: 60-SECOND GUIDED JUDGE TOUR ----
-  console.log(`[ui-e2e] [${tag}] 7. Judge Tour: 5 steps drive the live cockpit, Prev/Next/Exit + Escape`);
+  console.log(`[ui-e2e] [${tag}] 7. Judge Tour: 6 steps drive the live cockpit, Prev/Next/Exit + Escape`);
   await evalJs(cdp, `document.querySelector('.judge-tour-trigger')?.click()`);
-  await waitUntil(cdp, `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '1/5' && Boolean(document.querySelector('.xray-overlay')) && Boolean(document.querySelector('.judge-tour-spotlight'))`, 'Tour step 1/5: architecture + X-Ray + spotlight');
+  await waitUntil(cdp, `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '1/6' && Boolean(document.querySelector('.xray-overlay')) && Boolean(document.querySelector('.judge-tour-spotlight'))`, 'Tour step 1/6: architecture + X-Ray + spotlight');
   await assertTourDock(cdp);
   assert((await evalJs(cdp, `document.querySelector('.judge-tour-prev')?.disabled`)) === true, 'Prev disabled on step 1');
   await evalJs(cdp, `document.querySelector('.judge-tour-next')?.click()`);
   await waitUntil(
     cdp,
-    `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '2/5' &&
+    `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '2/6' &&
      document.querySelector('select.preset-select')?.value === 'chaos_storm' &&
      (document.querySelector('.phase-pill')?.textContent || '').includes('SAFE STOP')`,
     'Tour step 2/5: chaos_storm seeks to QNX SAFE STOP',
@@ -1660,7 +1660,7 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   await evalJs(cdp, `document.querySelector('.judge-tour-next')?.click()`);
   await waitUntil(
     cdp,
-    `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '3/5' &&
+    `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '3/6' &&
      document.querySelector('.ws-filter-input')?.value === 'err == EPERM || err == ESRCH' &&
      ['EPERM', 'ESRCH'].includes(document.querySelector('tr.ws-pkt-row.selected .col-err')?.textContent?.trim())`,
     'Tour step 3/5: EPERM/ESRCH filter + selected fault packet',
@@ -1669,11 +1669,11 @@ async function runCockpitSuite(cdp, baseUrl, isStatic) {
   assert(await hasEl(cdp, '.ws-field-row'), 'Step 3 shows decoded C11 struct fields');
   await assertTourDock(cdp, true);
   await evalJs(cdp, `document.querySelector('.judge-tour-next')?.click()`);
-  await waitUntil(cdp, `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '4/5' && Boolean(document.querySelector('.ws-sched-svg')) && document.querySelectorAll('.sched-respawn-dot').length >= 1`, 'Tour step 4/5: Scheduler + Guardian respawn markers');
+  await waitUntil(cdp, `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '4/6' && Boolean(document.querySelector('.ws-sched-svg')) && document.querySelectorAll('.sched-respawn-dot').length >= 1`, 'Tour step 4/6: Scheduler + Guardian respawn markers');
   await evalJs(cdp, `document.querySelector('.judge-tour-next')?.click()`);
-  await waitUntil(cdp, `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '5/5' && Boolean(document.querySelector('.secpol-sandbox'))`, 'Tour step 5/5: Policy Sandbox');
+  await waitUntil(cdp, `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '5/6' && Boolean(document.querySelector('.secpol-sandbox'))`, 'Tour step 5/6: Policy Sandbox');
   await evalJs(cdp, `document.querySelector('.judge-tour-prev')?.click()`);
-  await waitUntil(cdp, `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '4/5'`, 'Tour Prev returns to 4/5');
+  await waitUntil(cdp, `(document.querySelector('.judge-tour-step')?.textContent || '').trim() === '4/6'`, 'Tour Prev returns to 4/6');
   await evalJs(cdp, `document.activeElement?.blur()`);
   await cdpKey(cdp, 'Escape');
   await waitUntil(cdp, `!document.querySelector('.judge-tour-card') && !document.querySelector('.judge-tour-spotlight')`, 'Escape exits the Judge Tour');

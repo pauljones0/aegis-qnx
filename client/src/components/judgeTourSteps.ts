@@ -56,4 +56,14 @@ export const JUDGE_TOUR_STEPS: JudgeTourStep[] = [
     ],
     target: '.trace-wb-body',
   },
+  {
+    kicker: 'Drive mode',
+    title: 'Now drive it yourself',
+    body: [
+      'Press W or ↑ after the tour: you steer both cars at once through traffic.',
+      'After 8 s a random software fault hits. The single-process car stops obeying you; the QNX car keeps your inputs.',
+      'Crashing into traffic counts, so the QNX car can still be wrecked by its driver.',
+    ],
+    target: '.split-stage',
+  },
 ];

@@ -545,10 +545,16 @@ export function App() {
         setFollowPlayhead(true);
         setTraceView('sched');
         setTourSeek({ tick: 30 });
-      } else {
+      } else if (idx === 4) {
         setXrayOpen(false);
         setFilterExpr('');
         setTraceView('policy');
+        setTourSeek(null);
+      } else {
+        setXrayOpen(false);
+        setFilterExpr('');
+        setTraceView('packets');
+        setFollowPlayhead(true);
         setTourSeek(null);
       }
     },
@@ -773,7 +779,7 @@ export function App() {
             className={`pill-btn judge-tour-trigger ${tourStep !== null ? 'active-pill' : ''}`}
             onClick={() => (tourStep === null ? applyTourStep(0) : exitTour())}
             aria-pressed={tourStep !== null}
-            title="60-second guided Judge Tour (5 steps · Esc to exit)"
+            title="Guided Judge Tour (6 steps · Esc to exit)"
           >
             <Compass size={12} />
             <span>Judge Tour</span>
@@ -941,6 +947,10 @@ export function App() {
             onNext={() => applyTourStep(Math.min(JUDGE_TOUR_STEPS.length - 1, tourStep + 1))}
             onJump={applyTourStep}
             onExit={exitTour}
+            onFinish={() => {
+              exitTour();
+              startDrive();
+            }}
           />
         </Suspense>
       )}
@@ -978,6 +988,7 @@ export function App() {
               }}
             />
 
+            {(driveMode || (tourStep === null && !xrayOpen)) && (
             <DriveChallengeHud
               key={driveRun}
               frame={currentFrame}
@@ -986,6 +997,7 @@ export function App() {
               onStart={startDrive}
               onFault={(f, label) => void triggerFaults([f], label)}
             />
+            )}
             <ViewportHudOverlay
               frame={currentFrame}
               scenario={scenario}

@@ -6422,3 +6422,11 @@ body,
 .drive-hud { z-index: 40; }
 .drive-result { min-width: min(440px, 92%); }
 @media (max-width: 720px) { .drive-prompt-text { display: none; } .drive-hud-prompt { padding: 4px 6px; } }
+@media (max-width: 720px) {
+  .judge-tour-card { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px 10px 8px; }
+  .judge-tour-title { font-size: 13px; line-height: 1.25; }
+  .judge-tour-body { grid-row: auto; font-size: 11px; max-height: 5.6em; overflow-y: auto; }
+  .judge-tour-foot { justify-content: space-between; flex-wrap: wrap; row-gap: 6px; }
+  .judge-tour-exit { margin-left: auto; }
+}
+.judge-tour-title:focus, .judge-tour-title:focus-visible { outline: none; }

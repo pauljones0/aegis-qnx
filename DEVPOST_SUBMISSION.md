@@ -37,7 +37,7 @@ I built AegisQNX so I could start with the stopped car, follow the exact packet 
 
 ## What it does
 
-**Follow a fault from the road to the packet.** In the verified Chaos Storm recording, the monolithic single-process car collides with zero clearance. The car backed by five isolated controllers stops **12.76 m** short. Both C11 application architectures execute in the same QNX 8.0.0 guest.
+**Follow a fault from the road to the packet.** In the verified Chaos Storm recording, the single-process car collides with zero clearance. The car backed by five isolated controllers stops **12.76 m** short. Both C11 application architectures execute in the same QNX 8.0.0 guest.
 
 - **Drive it yourself.** Press W or an arrow key on the live site to take the wheel of both cars at once and weave through traffic. After eight seconds a random software fault hits. The single-process car's one program goes down, so your steering and brakes stop reaching its wheels; the QNX car loses only one isolated part, so you keep control and its watchdogs help you stop. Crashing into traffic counts, so you can still wreck the QNX car yourself. This mode is a browser simulation calibrated from the recordings.
 - Scrub the 3D replay and its synchronized Kernel & IPC Packet Inspector from T1 through T75.
@@ -50,7 +50,7 @@ The result is a complete debugging product rather than a road animation: the roa
 
 ## How I built it
 
-**Native QNX target.** I build seven C11 binaries with `qcc -std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror`: five ECU processes, Guardian, and the monolithic reference. `qcc -Vgcc_ntox86_64` targets the x86_64 QEMU guest; `qcc -Vgcc_ntoaarch64le` performs the Raspberry Pi 5 architecture compile check.
+**Native QNX target.** I build seven C11 binaries with `qcc -std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror`: five ECU processes, Guardian, and the single-process reference. `qcc -Vgcc_ntox86_64` targets the x86_64 QEMU guest; `qcc -Vgcc_ntoaarch64le` performs the Raspberry Pi 5 architecture compile check.
 
 - `secpolcompile` compiles the seven-type policy, and `mkqnximage --type=qemu --secpol=secure` embeds it in the secure image. Six custom abilities gate actuator writes, LiDAR access, and status calls.
 - Resource managers use Neutrino IPC and `iofunc_client_info_able()` to reject unauthorized requests. Brake and Motor use 35 ms monotonic pulse watchdogs. Guardian receives process-death pulses and respawns failed servers.
@@ -72,7 +72,7 @@ Finally, a visually plausible stop was not enough. I linked every causal claim t
 ## Accomplishments I'm proud of
 
 - **Working native implementation:** seven C11 binaries execute on QNX 8.0.0, with seven confined process types and six custom abilities.
-- **Auditable vehicle outcome:** Chaos Storm contains **118,415** raw kernel events and **50,661** Fused packets. Rogue Motor separately records `EPERM`, a **12.65 m** native stop margin, and a **30.50 m/s** monolithic peak before collision.
+- **Auditable vehicle outcome:** Chaos Storm contains **118,415** raw kernel events and **50,661** Fused packets. Rogue Motor separately records `EPERM`, a **12.65 m** native stop margin, and a **30.50 m/s** single-process peak before collision.
 - **Useful counterfactual design:** Policy Sandbox connects one allow-list change to the diff, privilege verdict, compromised 3D collision, and outcome table while labeling the 35 mph / 73 mph results as browser predictions.
 - **Interoperability:** the built-in inspector needs no external application. `qnxshark`, PCAPNG USER0, extcap, and Lua make the same evidence portable.
 - **Reproducibility and learning:** the hosted cockpit, 14 verified files, explicit capture/rebuild policy-ID distinction, and free six-step codelab give a reviewer a practical path from a recorded fault to a fresh QNX build.

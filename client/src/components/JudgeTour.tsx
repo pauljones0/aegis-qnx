@@ -10,6 +10,7 @@ interface JudgeTourProps {
   onPrev: () => void;
   onNext: () => void;
   onExit: () => void;
+  onFinish?: () => void;
   onJump: (idx: number) => void;
 }
 
@@ -31,7 +32,7 @@ function renderTourText(line: string) {
   );
 }
 
-export function JudgeTour({ step, onPrev, onNext, onExit, onJump }: JudgeTourProps) {
+export function JudgeTour({ step, onPrev, onNext, onExit, onJump, onFinish }: JudgeTourProps) {
   const spec = JUDGE_TOUR_STEPS[step];
   const [rect, setRect] = useState<SpotRect | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -146,8 +147,8 @@ export function JudgeTour({ step, onPrev, onNext, onExit, onJump }: JudgeTourPro
           <button type="button" className="pill-btn subtle judge-tour-prev" onClick={onPrev} disabled={step === 0}>
             <ChevronLeft size={12} /><span>Prev</span>
           </button>
-          <button type="button" className="pill-btn judge-tour-next active-pill" onClick={last ? onExit : onNext}>
-            <span>{last ? 'Finish' : 'Next'}</span>{!last && <ChevronRight size={12} />}
+          <button type="button" className="pill-btn judge-tour-next active-pill" onClick={last ? (onFinish ?? onExit) : onNext}>
+            <span>{last ? (onFinish ? 'Drive it' : 'Finish') : 'Next'}</span>{!last && <ChevronRight size={12} />}
           </button>
           <button type="button" className="judge-tour-exit" onClick={onExit} aria-label="Exit judge tour (Escape)" title="Exit (Esc)">
             <X size={14} />

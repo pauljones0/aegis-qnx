@@ -35,7 +35,7 @@ The test holds the vehicle scenario constant and gives each side its own C11 con
 
 ```mermaid
 flowchart LR
-    road["Shared scenario · Highway cut-in"] --> mono["Monolithic C11 process"]
+    road["Shared scenario · Highway cut-in"] --> mono["Single-process C11 build"]
     road --> ecus["Five QNX 8.0 ECU processes"]
     guardian["Guardian · Death pulses and respawn"] --> ecus
     mono --> evidence["Vehicle state and wire taps"]
@@ -51,7 +51,7 @@ The Chaos Storm run exercises four ISO 26262 Freedom From Interference axes. **S
 
 ## Make actuator privilege visible
 
-UID 200 represents Infotainment. Its shipped `aegis_ivi_t` allow-list omits `aegis/motor_write` and `aegis/brake_write`. Brake and Motor use `iofunc_client_info_able()` to check the caller's custom ability for the corresponding requests. In the Rogue Motor recording, a +350 N·m request returns `EPERM` on the isolated side. The vehicle stops **12.65 m** short. The monolithic run accepts the torque and reaches **30.50 m/s** before colliding. [Actuator implementation](./qnx/aegis_motor.c) · [Compiled policy source](./qnx/aegis.secpol)
+UID 200 represents Infotainment. Its shipped `aegis_ivi_t` allow-list omits `aegis/motor_write` and `aegis/brake_write`. Brake and Motor use `iofunc_client_info_able()` to check the caller's custom ability for the corresponding requests. In the Rogue Motor recording, a +350 N·m request returns `EPERM` on the isolated side. The vehicle stops **12.65 m** short. The single-process run accepts the torque and reaches **30.50 m/s** before colliding. [Actuator implementation](./qnx/aegis_motor.c) · [Compiled policy source](./qnx/aegis.secpol)
 
 ```text
 secpol -Q
@@ -60,7 +60,7 @@ policy id:e98c034c (immutable)
 
 That ID belongs to the checked-in capture set and its guest log. Rebuilding the current hardened `qnx/aegis.secpol` yields **`policy id:a550b69f (immutable)`**. `secpolcompile` hashes policy contents per build, so the capture ID and current rebuild ID are intentionally distinct.
 
-In the calibrated browser **Policy Sandbox**, turn off **Omit aegis/motor_write from aegis_ivi_t**. The allow-list gains the permission, the privilege verdict flips, and the isolated lane is predicted to hit at **35 mph** after **47 ticks**. The browser predicts **73 mph** after **31 ticks** for the monolithic reference. With the protection restored, the Chaos Storm Policy Sandbox predicts **13.97 m** of clearance (13.966 m before rounding) after **57 ticks**. The secure Rogue Motor Policy Sandbox predicts **13.86 m**. The verified QNX Rogue Motor capture records **12.65 m** with its immutable compiled policy. [Policy Sandbox](https://pauljones0.github.io/aegis-qnx/?scenario=chaos_storm&tick=32&paused=1&trace=1&traceView=policy&traceLayout=split)
+In the calibrated browser **Policy Sandbox**, turn off **Omit aegis/motor_write from aegis_ivi_t**. The allow-list gains the permission, the privilege verdict flips, and the isolated lane is predicted to hit at **35 mph** after **47 ticks**. The browser predicts **73 mph** after **31 ticks** for the single-process reference. With the protection restored, the Chaos Storm Policy Sandbox predicts **13.97 m** of clearance (13.966 m before rounding) after **57 ticks**. The secure Rogue Motor Policy Sandbox predicts **13.86 m**. The verified QNX Rogue Motor capture records **12.65 m** with its immutable compiled policy. [Policy Sandbox](https://pauljones0.github.io/aegis-qnx/?scenario=chaos_storm&tick=32&paused=1&trace=1&traceView=policy&traceLayout=split)
 
 ![Weakened Policy Sandbox showing the QNX collision, Hijacked +350 status, allow-list diff, and 35 mph versus 73 mph predictions](./assets/gallery/06-policy-sandbox-weakened.png)
 

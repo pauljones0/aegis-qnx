@@ -22,13 +22,13 @@
 
 | C11 binaries | SHA-256 verified files | Largest decoded trace | Chaos Storm clearance | QNX §4.6(i) benchmarks |
 | :---: | :---: | :---: | :---: | :---: |
-| **7** | **14** | **470,880** `.kev` events | **12.76 m** isolated / **0.00 m** monolithic | **0** |
+| **7** | **14** | **470,880** `.kev` events | **12.76 m** isolated / **0.00 m** single-process | **0** |
 
 The same QNX 8.0.0 guest runs both C11 architectures. AegisQNX docks its own **Kernel & IPC Packet Inspector** beneath the 3D EV replay so you can follow a fault from a vehicle outcome to the IPC request, scheduler event, or process restart that explains it. The capture demonstrates the four ISO 26262 Freedom From Interference (FFI) axes in the test scenarios. [Guest verification log](./SPIKE_LOG.md) · [Capture checksums](./captures/SHA256SUMS)
 
 ### Verified QNX 8.0 evidence
 
-| Scenario | Decoded `.kev` events | Monolithic outcome | Five-ECU outcome | Evidence |
+| Scenario | Decoded `.kev` events | Single-process outcome | Five-ECU outcome | Evidence |
 | --- | ---: | --- | --- | --- |
 | `baseline_cruise` | 470,880 | Normal cruise, 68.01 m gap | Normal cruise, 68.01 m gap | Steady ACC and baseline IPC |
 | `kill_lidar` | 106,349 | SIGKILL, collision | Safe stop, 12.67 m clearance | LiDAR respawn and watchdog torque cut |
@@ -44,8 +44,8 @@ The same QNX 8.0.0 guest runs both C11 architectures. AegisQNX docks its own **K
 
 <table>
 <tr>
-<td valign="top" width="50%"><strong>Drive it yourself.</strong><br>Press <kbd>W</kbd> or an arrow key to steer both cars through traffic; a random software fault hits after eight seconds. The single-process car stops responding, while the QNX car keeps your inputs. Traffic crashes count (browser simulation calibrated from the recordings).<br><br><strong>Replay a fault from the driver's seat.</strong><br>Run the five-step Judge Tour, inspect the sky-docked ECU X-Ray, and scrub velocity, AEB, and torque from T1 to T75. Switch to Wheel &amp; Brake Detail for the brake assembly.</td>
-<td valign="top" width="50%"><strong>Make one policy change and see the consequence.</strong><br>Turn off <code>Omit aegis/motor_write from aegis_ivi_t</code> in the Policy Sandbox. Watch the allow-list diff, the privilege verdict, and the isolated lane’s simulated 35 mph impact alongside the monolithic lane’s 73 mph impact.</td>
+<td valign="top" width="50%"><strong>Drive it yourself.</strong><br>Press <kbd>W</kbd> or an arrow key to steer both cars through traffic; a random software fault hits after eight seconds. The single-process car stops responding, while the QNX car keeps your inputs. Traffic crashes count (browser simulation calibrated from the recordings).<br><br><strong>Replay a fault from the driver's seat.</strong><br>Run the six-step Judge Tour, inspect the sky-docked ECU X-Ray, and scrub velocity, AEB, and torque from T1 to T75. Switch to Wheel &amp; Brake Detail for the brake assembly.</td>
+<td valign="top" width="50%"><strong>Make one policy change and see the consequence.</strong><br>Turn off <code>Omit aegis/motor_write from aegis_ivi_t</code> in the Policy Sandbox. Watch the allow-list diff, the privilege verdict, and the isolated lane’s simulated 35 mph impact alongside the single-process lane’s 73 mph impact.</td>
 </tr>
 <tr>
 <td valign="top"><strong>Cross from the road to the bytes.</strong><br>Filter 50,661 Fused Chaos Storm packets, follow an IPC stream, or select a field to highlight its C11 hex slice. Reopen a packet cited by AI Forensics.</td>
@@ -198,7 +198,7 @@ python3 scripts/verify-codelab-qemu.py
 
 ## License and disclosure
 
-- **QNX Non-Commercial License §4.6(i).** Published comparisons cover the monolithic single-process and five-ECU isolated C11 architectures executing on QNX 8.0.0. Reported outcomes are scenario evidence.
+- **QNX Non-Commercial License §4.6(i).** Published comparisons cover the single-process and five-ECU isolated C11 architectures executing on QNX 8.0.0. Reported outcomes are scenario evidence.
 - **Repository license.** AegisQNX is released under the [MIT License](./LICENSE). QNX SDP components are governed by the QNX Non-Commercial License.
 - **AI disclosure.** AI assisted development, verification tooling, and submission editing. The native evidence comes from QNX guest execution. The offline forensic path cites parsed packets, and the optional bring-your-own-key assistant uses the same trace context.
 - **Launch film audio.** The checked-in master uses ElevenLabs `Eleven v4` narration with the Liam voice for all 16 beats, supplied through `AEGIS_VOICE_DIR`; `edge-tts` is the reproducible fallback. The music bed and every sound effect are synthesized by `scripts/demo-studio-audio.py`, with no third-party samples.
